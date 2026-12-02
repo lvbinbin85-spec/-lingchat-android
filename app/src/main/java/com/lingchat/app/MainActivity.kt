@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -104,7 +105,7 @@ private fun LingChatApp() {
 }
 
 @Composable
-private fun QuickAction(symbol: String, label: String) {
+private fun RowScope.QuickAction(symbol: String, label: String) {
     Surface(color = Panel, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(vertical = 14.dp)) {
             Text(symbol, color = Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
