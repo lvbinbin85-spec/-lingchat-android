@@ -25,6 +25,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -1666,6 +1667,7 @@ private fun ChatScreen(
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var draft by remember(conversation.id) { mutableStateOf("") }
     var messages by remember(conversation.id) { mutableStateOf(initial) }
+    val messageListState = rememberLazyListState()
     var sending by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
     var chatError by remember { mutableStateOf("") }
@@ -1792,6 +1794,11 @@ private fun ChatScreen(
             onMessagesLoaded(loaded)
         } catch (e: Exception) { chatError = e.message ?: "消息加载失败" }
     }
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            messageListState.animateScrollToItem(messages.lastIndex)
+        }
+    }
     Column(Modifier.fillMaxSize().background(AppBg)) {
         var chatMenuExpanded by remember { mutableStateOf(false) }
         TopBar(conversation.name, "···", onRight = { chatMenuExpanded = true }, showBack = true, onBack = onBack)
@@ -1801,7 +1808,8 @@ private fun ChatScreen(
         }
         DividerLine()
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
+            state = messageListState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 13.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
