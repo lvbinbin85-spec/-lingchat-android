@@ -1,6 +1,7 @@
 package com.lingchat.app
 
 import android.os.Bundle
+import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -13,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -21,6 +23,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val AppBg = Color(0xFFF5F6F7)
 private val Ink = Color(0xFF191B1F)
@@ -110,21 +114,19 @@ private val initialMessages = mapOf(
 
 @Composable
 private fun XiaXiaoJiApp() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
     var activeChat by remember { mutableStateOf<Conversation?>(null) }
     var showWallet by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
-    var conversations by remember { mutableStateOf(initialConversations) }
-    var messagesByChat by remember { mutableStateOf(initialMessages) }
-    var moments by remember {
-        mutableStateOf(
-            listOf(
-                Moment(1, "林间晚风", "林", "把忙碌放慢一点，给生活留一点空白。", "今天 09:42", 3),
-                Moment(2, "小周", "周", "周末想去海边走走，看看日落。", "昨天 18:20", 6),
-                Moment(3, "夏小集体验账号", "夏", "不求满世界相识，只愿一颗真心相知。", "昨天 12:06", 2)
-            )
-        )
-    }
+    var conversations by remember { mutableStateOf(loadConversations(prefs)) }
+    var messagesByChat by remember { mutableStateOf(loadMessages(prefs)) }
+    var moments by remember { mutableStateOf(loadMoments(prefs)) }
+
+    LaunchedEffect(conversations) { prefs.edit().putString("conversations", encodeConversations(conversations)).apply() }
+    LaunchedEffect(messagesByChat) { prefs.edit().putString("messages", encodeMessages(messagesByChat)).apply() }
+    LaunchedEffect(moments) { prefs.edit().putString("moments", encodeMoments(moments)).apply() }
 
     when {
         activeChat != null -> {
@@ -728,3 +730,146 @@ private fun avatarColor(key: String): Color {
 }
 
 private fun Int.absoluteValueCompat(): Int = if (this == Int.MIN_VALUE) 0 else kotlin.math.abs(this)
+
+
+/*
+ * Local persistence for the first usable Android build.
+ * This is device-only storage, not a replacement for a synced server database.
+ */
+private fun loadConversations(prefs: android.content.SharedPreferences): List<Conversation> {
+    val raw = prefs.getString("conversations", null) ?: return initialConversations
+    return runCatching {
+        val array = JSONArray(raw)
+        buildList {
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                add(
+                    Conversation(
+                        id = item.optString("id"),
+                        name = item.optString("name"),
+                        preview = item.optString("preview"),
+                        time = item.optString("time"),
+                        avatar = item.optString("avatar"),
+                        unread = item.optInt("unread"),
+                        group = item.optBoolean("group")
+                    )
+                )
+            }
+        }.ifEmpty { initialConversations }
+    }.getOrDefault(initialConversations)
+}
+
+private fun encodeConversations(items: List<Conversation>): String {
+    val array = JSONArray()
+    items.forEach { item ->
+        array.put(
+            JSONObject()
+                .put("id", item.id)
+                .put("name", item.name)
+                .put("preview", item.preview)
+                .put("time", item.time)
+                .put("avatar", item.avatar)
+                .put("unread", item.unread)
+                .put("group", item.group)
+        )
+    }
+    return array.toString()
+}
+
+private fun loadMessages(prefs: android.content.SharedPreferences): Map<String, List<ChatMessage>> {
+    val raw = prefs.getString("messages", null) ?: return initialMessages
+    return runCatching {
+        val root = JSONObject(raw)
+        val result = mutableMapOf<String, List<ChatMessage>>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val array = root.optJSONArray(key) ?: JSONArray()
+            val messages = buildList {
+                for (i in 0 until array.length()) {
+                    val item = array.getJSONObject(i)
+                    add(
+                        ChatMessage(
+                            text = item.optString("text"),
+                            fromMe = item.optBoolean("fromMe"),
+                            time = item.optString("time")
+                        )
+                    )
+                }
+            }
+            result[key] = messages
+        }
+        if (result.isEmpty()) initialMessages else result
+    }.getOrDefault(initialMessages)
+}
+
+private fun encodeMessages(items: Map<String, List<ChatMessage>>): String {
+    val root = JSONObject()
+    items.forEach { (key, messages) ->
+        val array = JSONArray()
+        messages.forEach { message ->
+            array.put(
+                JSONObject()
+                    .put("text", message.text)
+                    .put("fromMe", message.fromMe)
+                    .put("time", message.time)
+            )
+        }
+        root.put(key, array)
+    }
+    return root.toString()
+}
+
+private fun loadMoments(prefs: android.content.SharedPreferences): List<Moment> {
+    val raw = prefs.getString("moments", null) ?: return initialMoments
+    return runCatching {
+        val array = JSONArray(raw)
+        buildList {
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                val commentArray = item.optJSONArray("comments") ?: JSONArray()
+                val comments = buildList {
+                    for (j in 0 until commentArray.length()) add(commentArray.optString(j))
+                }
+                add(
+                    Moment(
+                        id = item.optInt("id"),
+                        name = item.optString("name"),
+                        avatar = item.optString("avatar"),
+                        text = item.optString("text"),
+                        time = item.optString("time"),
+                        likes = item.optInt("likes"),
+                        liked = item.optBoolean("liked"),
+                        comments = comments
+                    )
+                )
+            }
+        }.ifEmpty { initialMoments }
+    }.getOrDefault(initialMoments)
+}
+
+private fun encodeMoments(items: List<Moment>): String {
+    val array = JSONArray()
+    items.forEach { moment ->
+        val comments = JSONArray()
+        moment.comments.forEach { comments.put(it) }
+        array.put(
+            JSONObject()
+                .put("id", moment.id)
+                .put("name", moment.name)
+                .put("avatar", moment.avatar)
+                .put("text", moment.text)
+                .put("time", moment.time)
+                .put("likes", moment.likes)
+                .put("liked", moment.liked)
+                .put("comments", comments)
+        )
+    }
+    return array.toString()
+}
+
+private val initialMoments = listOf(
+    Moment(1, "林间晚风", "林", "把忙碌放慢一点，给生活留一点空白。", "今天 09:42", 3),
+    Moment(2, "小周", "周", "周末想去海边走走，看看日落。", "昨天 18:20", 6),
+    Moment(3, "夏小集体验账号", "夏", "不求满世界相识，只愿一颗真心相知。", "昨天 12:06", 2)
+)
