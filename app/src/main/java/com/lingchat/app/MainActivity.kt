@@ -1754,6 +1754,114 @@ private fun WalletScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
 }
 
 @Composable
+private fun ProfileEditorScreen(session: CloudSession, onBack: () -> Unit, onSaved: (String) -> Unit) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var displayName by remember { mutableStateOf(session.displayName) }
+    var bio by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var saving by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    LaunchedEffect(session.accessToken) {
+        try {
+            val data = cloudRequest("/v1/me", session.accessToken).optJSONObject("user")
+            if (data != null) { displayName = data.optString("displayName", session.displayName); bio = data.optString("bio") }
+        } catch (e: Exception) { notice = e.message ?: "资料加载失败" }
+        finally { loading = false }
+    }
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar("个人资料", "返回", onRight = onBack, showBack = true, onBack = onBack)
+        Column(Modifier.fillMaxWidth().background(White).padding(18.dp)) {
+            Text("昵称", color = Sub, fontSize = 12.sp)
+            OutlinedTextField(value = displayName, onValueChange = { displayName = it }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Spacer(Modifier.height(14.dp))
+            Text("个性签名", color = Sub, fontSize = 12.sp)
+            OutlinedTextField(value = bio, onValueChange = { bio = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp), maxLines = 4, placeholder = { Text("写一句介绍自己…") })
+            Spacer(Modifier.height(16.dp))
+            Text("账号：" + session.identifier, color = Sub, fontSize = 12.sp)
+            if (notice.isNotBlank()) Text(notice, color = Color(0xFFD84A43), fontSize = 12.sp)
+            Spacer(Modifier.height(12.dp))
+            Button(enabled = !loading && !saving && displayName.isNotBlank(), onClick = {
+                saving = true
+                scope.launch {
+                    try {
+                        cloudRequest("/v1/me", session.accessToken, "PATCH", JSONObject().put("displayName", displayName.trim()).put("bio", bio.trim()))
+                        onSaved(displayName.trim())
+                    } catch (e: Exception) { notice = e.message ?: "保存失败" }
+                    finally { saving = false }
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text(if (saving) "保存中…" else "保存资料") }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesScreen(session: CloudSession, onBack: () -> Unit) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var favorites by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var notice by remember { mutableStateOf("") }
+    LaunchedEffect(session.accessToken) {
+        try {
+            val data = cloudRequest("/v1/favorites", session.accessToken)
+            val array = data.optJSONArray("favorites") ?: JSONArray()
+            favorites = buildList { for (i in 0 until array.length()) add(array.getJSONObject(i)) }
+        } catch (e: Exception) { notice = e.message ?: "收藏加载失败" }
+    }
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar("我的收藏", showBack = true, onBack = onBack)
+        if (notice.isNotBlank()) Text(notice, color = Color(0xFFD84A43), fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+        if (favorites.isEmpty()) EmptyMessage("还没有收藏内容")
+        else LazyColumn {
+            items(favorites, key = { it.optString("id") }) { favorite ->
+                Row(Modifier.fillMaxWidth().background(White).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(favorite.optString("kind"), color = Green, fontSize = 11.sp)
+                        Text(favorite.optString("content"), color = Ink, fontSize = 14.sp)
+                        Text(favorite.optString("createdAt").take(16).replace("T", " "), color = Sub, fontSize = 10.sp)
+                    }
+                    Text("删除", color = Color(0xFFD84A43), fontSize = 12.sp, modifier = Modifier.clickable {
+                        scope.launch {
+                            try {
+                                cloudRequest("/v1/favorites/" + favorite.optString("id"), session.accessToken, "DELETE")
+                                favorites = favorites.filterNot { it.optString("id") == favorite.optString("id") }
+                            } catch (e: Exception) { notice = e.message ?: "删除失败" }
+                        }
+                    }.padding(8.dp))
+                }
+                DividerLine()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen(prefs: android.content.SharedPreferences, storagePrefix: String, onBack: () -> Unit) {
+    var notifications by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_notifications", true)) }
+    var sounds by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_message_sounds", true)) }
+    var privacy by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_profile_public", true)) }
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar("设置", showBack = true, onBack = onBack)
+        Column(Modifier.fillMaxWidth().background(White)) {
+            SettingToggleRow("新消息通知", "允许应用显示消息提醒", notifications) { notifications = it; prefs.edit().putBoolean(storagePrefix + "_notifications", it).apply() }
+            DividerLine()
+            SettingToggleRow("消息提示音", "控制应用内消息提示音开关", sounds) { sounds = it; prefs.edit().putBoolean(storagePrefix + "_message_sounds", it).apply() }
+            DividerLine()
+            SettingToggleRow("个人资料可见", "关闭后减少个人资料展示", privacy) { privacy = it; prefs.edit().putBoolean(storagePrefix + "_profile_public", it).apply() }
+        }
+        Text("通知开关目前保存于本机；系统推送服务仍需后续接入。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(16.dp))
+    }
+}
+
+@Composable
+private fun SettingToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Ink, fontSize = 14.sp)
+            Text(subtitle, color = Sub, fontSize = 11.sp)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+@Composable
 private fun SimpleDetailScreen(title: String, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(AppBg)) {
         TopBar(title, showBack = true, onBack = onBack)
