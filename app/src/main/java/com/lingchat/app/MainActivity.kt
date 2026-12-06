@@ -3167,7 +3167,7 @@ private fun extractFriendIdentifier(rawValue: String): String? {
             raw.startsWith("xiaxiaoji://friend", ignoreCase = true) ->
                 Uri.parse(raw).getQueryParameter("identifier")?.takeIf { it.isNotBlank() }
             raw.startsWith("http://", true) || raw.startsWith("https://", true) -> null
-            else -> raw.takeIf { it.length in 2..100 && !it.contains('\\n') }
+            else -> raw.takeIf { it.length in 2..100 && !it.contains(10.toChar()) }
         }
     }.getOrNull()
 }
