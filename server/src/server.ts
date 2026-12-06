@@ -346,11 +346,12 @@ app.get("/v1/conversations", async (request, reply) => {
   });
   const withUnreadCounts = await Promise.all(conversations.map(async (conversation) => {
     const currentMember = conversation.members.find((member) => member.userId === userId);
+    const readBoundary = currentMember?.lastReadAt ?? currentMember?.joinedAt;
     const unreadCount = await prisma.message.count({
       where: {
         conversationId: conversation.id,
         senderId: { not: userId },
-        ...(currentMember?.lastReadAt ? { createdAt: { gt: currentMember.lastReadAt } } : {})
+        ...(readBoundary ? { createdAt: { gt: readBoundary } } : {})
       }
     });
     return { ...conversation, unreadCount };
@@ -441,7 +442,9 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
     for (const socket of sockets) if (socket.readyState === 1) socket.send(event);
   }
   if (!message) return reply.code(403).send({ error: "NOT_A_MEMBER" });
-  return reply.code(201).send({ message });
+  return reply.code(201).send({
+    message: { ...message, readByCount: 0, readRecipientCount: Math.max(members.length - 1, 0) }
+  });
 });
 
 app.get("/v1/realtime", { websocket: true }, (socket, request) => {
