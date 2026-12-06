@@ -111,6 +111,7 @@ jobs:
 
           echo "FIRST_TOKEN=$first_token" >> "$GITHUB_ENV"
           echo "SECOND_TOKEN=$second_token" >> "$GITHUB_ENV"
+          echo "SECOND_ID=$second_id" >> "$GITHUB_ENV"
           echo "CONVERSATION_ID=$conversation_id" >> "$GITHUB_ENV"
       - name: Smoke test realtime WebSocket delivery
         run: |
