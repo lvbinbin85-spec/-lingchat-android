@@ -677,7 +677,7 @@ app.post("/v1/ai/chat", async (request, reply) => {
   const token = process.env.NEON_AI_GATEWAY_TOKEN;
   if (!baseUrl || !token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED", message: "AI 服务尚未配置，请稍后再试。" });
   try {
-    const response = await fetch(baseUrl.replace(/\\/$/, "") + "/v1/chat/completions", {
+    const response = await fetch(baseUrl.replace(/\/$/, "") + "/v1/chat/completions", {
       method: "POST",
       headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify({
