@@ -351,7 +351,7 @@ app.get("/v1/conversations", async (request, reply) => {
       where: {
         conversationId: conversation.id,
         senderId: { not: userId },
-        ...(readBoundary ? { createdAt: { gt: readBoundary } } : {})
+        ...(readBoundary ? { createdAt: { gte: readBoundary } } : {})
       }
     });
     return { ...conversation, unreadCount };
