@@ -256,7 +256,7 @@ jobs:
           video_status=$(curl --silent --output /tmp/video-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/ai/video \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"prompt":"测试视频生成","duration":5,"aspectRatio":"16:9"}')
           test "$video_status" = "503"
-          jq -e '.error == "VIDEO_PROVIDER_NOT_CONFIGURED"' /tmp/video-response.json
+          jq -e '.error == "VIDEO_PAID_SERVICE_DISABLED"' /tmp/video-response.json
       - name: Build deployment Docker image
         run: docker build -t xiaxiaoji-api:ci .
       - name: Report API log on failure
