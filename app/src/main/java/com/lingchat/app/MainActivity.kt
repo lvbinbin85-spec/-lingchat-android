@@ -1451,6 +1451,56 @@ private fun AssistantScreen(session: CloudSession) {
             }
         }
     }
+    if (showVideoConfirm) AlertDialog(
+        onDismissRequest = { showVideoConfirm = false },
+        title = { Text("确认生成 AI 视频") },
+        text = { Text("将调用腾讯云媒体处理的混元 1.5 模型，生成 ${videoDuration} 秒、${videoAspectRatio}、720P 视频。任务可能消耗体验额度或产生费用；请先确认腾讯云账户已开通服务并了解当前价格。") },
+        confirmButton = {
+            TextButton(enabled = !sending, onClick = {
+                showVideoConfirm = false
+                val prompt = draft.trim()
+                draft = ""
+                messages = messages + ChatMessage(prompt, true, "现在")
+                sending = true
+                scope.launch {
+                    try {
+                        val payload = JSONObject().put("prompt", prompt).put("duration", videoDuration).put("aspectRatio", videoAspectRatio)
+                        if (videoImageUrl.startsWith("https://")) payload.put("imageUrl", videoImageUrl.trim())
+                        val created = cloudRequest("/v1/ai/video", session.accessToken, "POST", payload).getJSONObject("job")
+                        val jobId = created.getString("id")
+                        messages = messages + ChatMessage("视频任务已提交，正在排队生成…", false, "现在")
+                        val progressIndex = messages.lastIndex
+                        var finished = false
+                        for (attempt in 0 until 180) {
+                            delay(5000)
+                            val polled = cloudRequest("/v1/ai/video/$jobId", session.accessToken).getJSONObject("job")
+                            val status = polled.optString("status")
+                            if (status == "DONE") {
+                                val key = polled.optString("key")
+                                val completed = ChatMessage("视频已生成，点击播放。", false, "现在", null, "FILE", key)
+                                messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = completed }
+                                finished = true
+                                break
+                            }
+                            if (status == "FAIL") {
+                                val failed = ChatMessage("视频生成失败：" + polled.optString("failureMessage", "请调整提示词后重试"), false, "现在")
+                                messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = failed }
+                                finished = true
+                                break
+                            }
+                            val progress = ChatMessage(if (status == "WAIT") "视频任务排队中…" else "视频正在生成，请稍候…", false, "现在")
+                            messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = progress }
+                        }
+                        if (!finished) messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = ChatMessage("生成任务仍在云端运行，可稍后重新进入查看任务状态。", false, "现在") }
+                    } catch (e: Exception) {
+                        aiError = e.message ?: "视频生成暂时不可用"
+                        messages = messages + ChatMessage("视频任务未能提交：" + aiError, false, "现在")
+                    } finally { sending = false }
+                }
+            }) { Text("确认生成") }
+        },
+        dismissButton = { TextButton(onClick = { showVideoConfirm = false }) { Text("取消") } }
+    )
 }
 
 private data class GroupMember(val id: String, val name: String, val role: String)
