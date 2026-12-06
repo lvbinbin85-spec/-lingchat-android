@@ -97,11 +97,25 @@ async function authenticate(request: FastifyRequest, reply: FastifyReply): Promi
   }
 }
 
+async function isBlockedDirectMessage(userId: string, conversationId: string) {
+  const conversation = await prisma.conversation.findUnique({
+    where: { id: conversationId },
+    select: { isGroup: true, members: { select: { userId: true } } }
+  });
+  if (!conversation || conversation.isGroup) return false;
+  const other = conversation.members.find((member) => member.userId !== userId)?.userId;
+  if (!other) return false;
+  const block = await prisma.friendProfile.findFirst({
+    where: { blocked: true, OR: [{ ownerId: userId, friendId: other }, { ownerId: other, friendId: userId }] }
+  });
+  return Boolean(block);
+}
+
 async function createMessage(userId: string, conversationId: string, content: string) {
   const member = await prisma.conversationMember.findUnique({
     where: { conversationId_userId: { conversationId, userId } }
   });
-  if (!member) return null;
+  if (!member || await isBlockedDirectMessage(userId, conversationId)) return null;
 
   const message = await prisma.message.create({
     data: { conversationId, senderId: userId, content, type: "TEXT" },
@@ -351,6 +365,7 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
   const member = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId } } });
   if (!member) return reply.code(403).send({ error: "NOT_A_MEMBER" });
+  if (await isBlockedDirectMessage(userId, conversationId)) return reply.code(403).send({ error: "DIRECT_MESSAGE_BLOCKED", message: "你或对方已屏蔽此联系人，无法发送消息。" });
   const message = await prisma.message.create({
     data: { conversationId, senderId: userId, content: parsed.data.content, type: parsed.data.type },
     include: { sender: { select: { id: true, displayName: true } } }
