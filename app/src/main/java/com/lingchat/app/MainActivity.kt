@@ -128,8 +128,7 @@ private val initialMessages = mapOf(
 private fun XiaXiaoJiApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
-    var localAccounts by remember { mutableStateOf(loadLocalAccounts(prefs)) }
-    var activeAccount by remember { mutableStateOf(loadActiveAccount(prefs, localAccounts)) }
+    var activeAccount by remember { mutableStateOf(loadCloudSession(prefs)) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
     var activeChat by remember { mutableStateOf<Conversation?>(null) }
     var showWallet by remember { mutableStateOf(false) }
@@ -137,22 +136,17 @@ private fun XiaXiaoJiApp() {
     val signedIn = activeAccount
     if (signedIn == null) {
         AuthScreen(
-            accounts = localAccounts,
-            onAccountsChange = { updated ->
-                localAccounts = updated
-                prefs.edit().putString("local_accounts", encodeLocalAccounts(updated)).apply()
-            },
-            onLogin = { account ->
-                val prefix = accountStoragePrefix(account.identifier)
+            onLogin = { session ->
+                val prefix = accountStoragePrefix(session.userId)
                 migrateLegacyDataOnce(prefs, prefix)
-                prefs.edit().putString("active_account", account.identifier).apply()
-                activeAccount = account
+                saveCloudSession(prefs, session)
+                activeAccount = session
             }
         )
         return
     }
 
-    val storagePrefix = remember(signedIn.identifier) { accountStoragePrefix(signedIn.identifier) }
+    val storagePrefix = remember(signedIn.userId) { accountStoragePrefix(signedIn.userId) }
     var conversations by remember(storagePrefix) { mutableStateOf(loadConversations(prefs, storagePrefix + "_conversations")) }
     var messagesByChat by remember(storagePrefix) { mutableStateOf(loadMessages(prefs, storagePrefix + "_messages")) }
     var moments by remember(storagePrefix) { mutableStateOf(loadMoments(prefs, storagePrefix + "_moments")) }
@@ -205,7 +199,7 @@ private fun XiaXiaoJiApp() {
                         displayName = signedIn.displayName,
                         accountId = signedIn.identifier,
                         onLogout = {
-                            prefs.edit().remove("active_account").apply()
+                            clearCloudSession(prefs)
                             activeAccount = null
                         },
                         onWallet = { showWallet = true },
@@ -219,17 +213,89 @@ private fun XiaXiaoJiApp() {
 }
 
 
+private data class CloudSession(
+    val userId: String,
+    val identifier: String,
+    val displayName: String,
+    val accessToken: String
+)
+
+private const val API_BASE_URL = "https://xiaxiaoji-api-difc.onrender.com"
+
+private fun loadCloudSession(prefs: android.content.SharedPreferences): CloudSession? {
+    val token = prefs.getString("cloud_access_token", null) ?: return null
+    val userId = prefs.getString("cloud_user_id", null) ?: return null
+    val identifier = prefs.getString("cloud_identifier", null) ?: return null
+    val displayName = prefs.getString("cloud_display_name", null) ?: return null
+    return CloudSession(userId, identifier, displayName, token)
+}
+
+private fun saveCloudSession(prefs: android.content.SharedPreferences, session: CloudSession) {
+    prefs.edit()
+        .putString("cloud_access_token", session.accessToken)
+        .putString("cloud_user_id", session.userId)
+        .putString("cloud_identifier", session.identifier)
+        .putString("cloud_display_name", session.displayName)
+        .apply()
+}
+
+private fun clearCloudSession(prefs: android.content.SharedPreferences) {
+    prefs.edit()
+        .remove("cloud_access_token")
+        .remove("cloud_user_id")
+        .remove("cloud_identifier")
+        .remove("cloud_display_name")
+        .apply()
+}
+
+private suspend fun requestCloudAuth(path: String, payload: JSONObject): CloudSession =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val connection = (java.net.URL(API_BASE_URL + path).openConnection() as java.net.HttpURLConnection)
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 15000
+            connection.readTimeout = 20000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            connection.setRequestProperty("Accept", "application/json")
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val responseText = (if (status in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val response = runCatching { JSONObject(responseText) }.getOrElse { JSONObject() }
+            if (status !in 200..299) {
+                throw IllegalStateException(
+                    response.optString("message").ifBlank {
+                        when (response.optString("error")) {
+                            "IDENTIFIER_TAKEN" -> "这个账号已经注册，请切换到登录。"
+                            "INVALID_CREDENTIALS" -> "账号或密码不正确。"
+                            "INVALID_INPUT" -> "信息格式不正确，请检查账号和密码（密码至少 8 位）。"
+                            else -> "请求失败（$status），请稍后重试。"
+                        }
+                    }
+                )
+            }
+            val user = response.getJSONObject("user")
+            CloudSession(
+                userId = user.getString("id"),
+                identifier = user.getString("identifier"),
+                displayName = user.getString("displayName"),
+                accessToken = response.getString("accessToken")
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
 @Composable
-private fun AuthScreen(
-    accounts: List<LocalAccount>,
-    onAccountsChange: (List<LocalAccount>) -> Unit,
-    onLogin: (LocalAccount) -> Unit
-) {
-    var registerMode by remember { mutableStateOf(accounts.isEmpty()) }
+private fun AuthScreen(onLogin: (CloudSession) -> Unit) {
+    var registerMode by remember { mutableStateOf(true) }
     var identifier by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     Column(
         Modifier.fillMaxSize().background(AppBg).padding(horizontal = 24.dp),
@@ -246,16 +312,17 @@ private fun AuthScreen(
         Spacer(Modifier.height(34.dp))
         Surface(Modifier.fillMaxWidth(), color = White, shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.padding(20.dp)) {
-                Text(if (registerMode) "创建本机体验账号" else "登录本机账号", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (registerMode) "创建云端账号" else "登录夏小集", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(7.dp))
-                Text("当前为离线账号功能，不会发送短信，也不会创建云端账号。", color = Sub, fontSize = 11.sp, lineHeight = 17.sp)
+                Text("账号将保存到夏小集云端，可在其他设备登录。当前暂不提供短信验证码。", color = Sub, fontSize = 11.sp, lineHeight = 17.sp)
                 Spacer(Modifier.height(18.dp))
                 OutlinedTextField(
                     value = identifier,
                     onValueChange = { identifier = it; error = "" },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("账号（手机号或邮箱）") }
+                    label = { Text("账号（手机号或邮箱）") },
+                    enabled = !loading
                 )
                 if (registerMode) {
                     Spacer(Modifier.height(10.dp))
@@ -264,7 +331,8 @@ private fun AuthScreen(
                         onValueChange = { displayName = it; error = "" },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        label = { Text("昵称") }
+                        label = { Text("昵称") },
+                        enabled = !loading
                     )
                 }
                 Spacer(Modifier.height(10.dp))
@@ -275,7 +343,8 @@ private fun AuthScreen(
                     singleLine = true,
                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    label = { Text("密码（至少 6 位）") }
+                    label = { Text("密码（至少 8 位）") },
+                    enabled = !loading
                 )
                 if (error.isNotEmpty()) {
                     Spacer(Modifier.height(9.dp))
@@ -287,41 +356,54 @@ private fun AuthScreen(
                         val id = identifier.trim().lowercase()
                         if (id.isBlank() || password.isBlank()) {
                             error = "请填写账号和密码"
-                        } else if (registerMode) {
-                            if (displayName.isBlank()) {
-                                error = "请填写昵称"
-                            } else if (password.length < 6) {
-                                error = "密码至少需要 6 位"
-                            } else if (accounts.any { it.identifier == id }) {
-                                error = "这个账号已在本机注册，请直接登录"
-                            } else {
-                                val salt = createPasswordSalt()
-                                val account = LocalAccount(id, displayName.trim(), salt, hashLocalPassword(password, salt))
-                                onAccountsChange(accounts + account)
-                                onLogin(account)
-                            }
+                        } else if (password.length < 8) {
+                            error = "密码至少需要 8 位"
+                        } else if (registerMode && displayName.isBlank()) {
+                            error = "请填写昵称"
                         } else {
-                            val account = accounts.firstOrNull { it.identifier == id }
-                            if (account == null || !verifyLocalPassword(password, account)) {
-                                error = "账号或密码不正确，或该账号尚未在本机注册"
-                            } else {
-                                onLogin(account)
+                            loading = true
+                            error = ""
+                            scope.launch {
+                                try {
+                                    val payload = JSONObject()
+                                        .put("identifier", id)
+                                        .put("password", password)
+                                    if (registerMode) payload.put("displayName", displayName.trim())
+                                    val session = requestCloudAuth(
+                                        if (registerMode) "/v1/auth/register" else "/v1/auth/login",
+                                        payload
+                                    )
+                                    onLogin(session)
+                                } catch (exception: Exception) {
+                                    error = exception.message ?: "连接服务器失败，请检查网络后重试。"
+                                } finally {
+                                    loading = false
+                                }
                             }
                         }
                     },
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(9.dp)
+                    shape = RoundedCornerShape(9.dp),
+                    enabled = !loading
                 ) {
-                    Text(if (registerMode) "创建账号并进入" else "登录")
+                    if (loading) {
+                        CircularProgressIndicator(Modifier.size(18.dp), color = White, strokeWidth = 2.dp)
+                    } else {
+                        Text(if (registerMode) "注册并进入" else "登录")
+                    }
                 }
                 Spacer(Modifier.height(9.dp))
-                TextButton(onClick = { registerMode = !registerMode; error = "" }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                    Text(if (registerMode) "已有本机账号？去登录" else "还没有账号？创建本机体验账号", color = Green)
+                TextButton(
+                    onClick = { registerMode = !registerMode; error = "" },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    enabled = !loading
+                ) {
+                    Text(if (registerMode) "已有云端账号？去登录" else "还没有账号？立即注册", color = Green)
                 }
             }
         }
         Spacer(Modifier.height(18.dp))
-        Text("账号和密码仅保存在这台手机上；换手机不会自动同步。", color = Sub, fontSize = 11.sp)
+        Text("请使用自己能长期使用的账号；请勿使用他人手机号或邮箱。", color = Sub, fontSize = 11.sp)
     }
 }
 
