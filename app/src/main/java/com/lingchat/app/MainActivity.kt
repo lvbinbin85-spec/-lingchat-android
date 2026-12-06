@@ -1364,10 +1364,22 @@ private fun AssistantScreen(session: CloudSession) {
         })
         Column(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp)) {
-                items(messages) { message -> MessageBubble(message) }
+                items(messages) { message ->
+                    MessageBubble(
+                        message = message,
+                        onOpenAttachment = if (!message.attachmentKey.isNullOrBlank()) ({
+                            scope.launch {
+                                try {
+                                    val result = cloudRequest("/v1/media/download-url?key=" + java.net.URLEncoder.encode(message.attachmentKey, "UTF-8"), session.accessToken)
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.getString("url"))))
+                                } catch (e: Exception) { aiError = e.message ?: "图片打开失败" }
+                            }
+                        }) else null
+                    )
+                }
             }
             Row(Modifier.fillMaxWidth().background(White).padding(horizontal = 10.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("chat" to "问答", "summary" to "总结", "translate" to "翻译", "smart_reply" to "智能回复").forEach { (mode, label) ->
+                listOf("chat" to "问答", "summary" to "总结", "translate" to "翻译", "smart_reply" to "智能回复", "image" to "AI 生图").forEach { (mode, label) ->
                     FilterChip(selected = aiMode == mode, onClick = { aiMode = mode }, label = { Text(label, fontSize = 11.sp) })
                 }
             }
@@ -1391,13 +1403,18 @@ private fun AssistantScreen(session: CloudSession) {
                             aiError = ""
                             scope.launch {
                                 try {
-                                    val history = JSONArray()
-                                    messages.takeLast(20).forEach { message ->
-                                        history.put(JSONObject().put("role", if (message.fromMe) "user" else "assistant").put("content", message.text))
+                                    if (aiMode == "image") {
+                                        val result = cloudRequest("/v1/ai/image", session.accessToken, "POST", JSONObject().put("prompt", q).put("size", "1024x1024"))
+                                        messages = messages + ChatMessage("AI 图片已生成，点击打开查看。", false, "现在", null, "IMAGE", result.optString("key"))
+                                    } else {
+                                        val history = JSONArray()
+                                        messages.takeLast(20).forEach { message ->
+                                            history.put(JSONObject().put("role", if (message.fromMe) "user" else "assistant").put("content", message.text))
+                                        }
+                                        val payload = JSONObject().put("prompt", q).put("mode", aiMode).put("history", history)
+                                        val result = cloudRequest("/v1/ai/chat", session.accessToken, "POST", payload)
+                                        messages = messages + ChatMessage(result.optString("answer"), false, "现在")
                                     }
-                                    val payload = JSONObject().put("prompt", q).put("mode", aiMode).put("history", history)
-                                    val result = cloudRequest("/v1/ai/chat", session.accessToken, "POST", payload)
-                                    messages = messages + ChatMessage(result.optString("answer"), false, "现在")
                                 } catch (e: Exception) {
                                     aiError = e.message ?: "AI 暂时不可用"
                                     messages = messages + ChatMessage("这次没有连接成功：${aiError}", false, "现在")
