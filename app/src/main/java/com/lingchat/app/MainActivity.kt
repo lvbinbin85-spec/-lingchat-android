@@ -2300,12 +2300,22 @@ private fun ChatScreen(
                     }
                     val kind = if (mime.startsWith("image/")) "IMAGE" else if (mime.startsWith("audio/")) "VOICE" else "FILE"
                     val label = when (kind) { "IMAGE" -> "图片"; "VOICE" -> "语音"; else -> "文件" }
+                    val messageText = "$label：$fileName"
                     val storedContent = "[[media:$key|$fileName]]"
+                    val localId = "local-file-" + java.util.UUID.randomUUID().toString()
+                    val optimistic = messages + ChatMessage(messageText, true, "刚刚", localId, kind, key, "SENDING")
+                    messages = optimistic
+                    onSend(messageText, optimistic)
                     val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", storedContent).put("type", kind))
                     val item = response.optJSONObject("message")
-                    val updated = messages + ChatMessage("$label：$fileName", true, "刚刚", item?.optString("id"), kind, key, readRecipientCount = item?.optInt("readRecipientCount") ?: 0)
-                    messages = updated
-                    onSend("$label：$fileName", updated)
+                    val serverId = item?.optString("id")?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: throw IllegalStateException("服务器未返回消息编号")
+                    val confirmed = messages.map { current ->
+                        if (current.id == localId) current.copy(id = serverId, deliveryStatus = "SENT", readRecipientCount = item.optInt("readRecipientCount"))
+                        else current
+                    }
+                    messages = mergeChatMessages(confirmed, emptyList())
+                    onSend(messageText, messages)
                     chatError = "附件已上传并发送"
                 } catch (e: Exception) { chatError = e.message ?: "附件发送失败" }
                 finally { uploading = false }
@@ -2365,12 +2375,21 @@ private fun ChatScreen(
                     } finally { connection.disconnect() }
                 }
                 val stored = "[[media:$key|$fileName]]"
+                val label = "语音消息 · ${duration}″"
+                val localId = "local-voice-" + java.util.UUID.randomUUID().toString()
+                val optimistic = messages + ChatMessage(label, true, "刚刚", localId, "VOICE", key, "SENDING")
+                messages = optimistic
+                onSend(label, optimistic)
                 val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", stored).put("type", "VOICE"))
                 val sent = response.optJSONObject("message")
-                val label = "语音消息 · ${duration}″"
-                val updated = messages + ChatMessage(label, true, "刚刚", sent?.optString("id"), "VOICE", key, readRecipientCount = sent?.optInt("readRecipientCount") ?: 0)
-                messages = updated
-                onSend(label, updated)
+                val serverId = sent?.optString("id")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: throw IllegalStateException("服务器未返回语音消息编号")
+                val confirmed = messages.map { current ->
+                    if (current.id == localId) current.copy(id = serverId, deliveryStatus = "SENT", readRecipientCount = sent.optInt("readRecipientCount"))
+                    else current
+                }
+                messages = mergeChatMessages(confirmed, emptyList())
+                onSend(label, messages)
                 chatError = ""
             } catch (e: Exception) {
                 chatError = e.message ?: "语音发送失败"
@@ -3759,8 +3778,15 @@ private fun parseMessageContent(content: String, type: String): Pair<String, Str
     if (separator <= 0) return content to null
     val key = body.substring(0, separator)
     val name = body.substring(separator + 1)
-    val label = when (type) { "IMAGE" -> "图片"; "VOICE" -> "语音"; else -> "文件" }
-    return "$label：$name" to key
+    val label = when (type) {
+        "IMAGE" -> "图片：$name"
+        "VOICE" -> {
+            val seconds = Regex("voice_(\\d+)s", RegexOption.IGNORE_CASE).find(name)?.groupValues?.getOrNull(1)
+            if (seconds != null) "语音消息 · ${seconds}″" else "语音：$name"
+        }
+        else -> "文件：$name"
+    }
+    return label to key
 }
 
 private fun parseCloudMoment(item: JSONObject): Moment {
