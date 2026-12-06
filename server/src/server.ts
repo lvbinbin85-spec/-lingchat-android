@@ -902,49 +902,69 @@ app.post("/v1/ai/image", { config: { rateLimit: { max: 3, timeWindow: "1 minute"
   if (!userId) return;
   const parsed = aiImageSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
-  const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
-  const token = process.env.NEON_AI_GATEWAY_TOKEN;
   const storage = getStorageClient();
   const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
-  if (!baseUrl || !token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED", message: "AI 图片生成服务尚未配置。" });
   if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "图片存储尚未配置。" });
+  const provider = process.env.XIA_XIAOJI_AI_PROVIDER ?? "cloudbase";
   try {
-    const response = await fetch((baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl) + "/openai/v1/responses", {
-      method: "POST",
-      headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini",
-        input: "Generate an original image based on this user prompt: " + parsed.data.prompt,
-        stream: true,
-        tools: [{ type: "image_generation", model: "gpt-image-2", action: "generate", size: parsed.data.size, quality: "medium" }]
-      }),
-      signal: AbortSignal.timeout(120000)
-    });
-    if (!response.ok) {
-      const detail = await response.text();
-      request.log.warn({ status: response.status, detail: detail.slice(0, 500) }, "AI image generation failed");
-      return reply.code(502).send({ error: "AI_IMAGE_FAILED", message: "图片生成暂时失败，请稍后重试。" });
+    let imageUrl = "";
+    if (provider === "cloudbase") {
+      if (!process.env.CLOUDBASE_ENV_ID || !process.env.TENCENTCLOUD_SECRET_ID || !process.env.TENCENTCLOUD_SECRET_KEY) {
+        return reply.code(503).send({ error: "AI_NOT_CONFIGURED", message: "CloudBase AI 尚未配置环境 ID 和腾讯云 API 密钥。" });
+      }
+      const modelName = "hy-image-v3.5-preview";
+      if (!await ensureCloudBaseModelEnabled(modelName)) return reply.code(503).send({ error: "AI_IMAGE_MODEL_NOT_ENABLED", message: "请先在 CloudBase AI 模型管理中启用混元生图模型。" });
+      const ai = await getCloudBaseAi();
+      if (!ai) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
+      const result = await ai.createImageModel("cloudbase").generateImage({
+        model: modelName,
+        prompt: parsed.data.prompt,
+        size: parsed.data.size,
+        revise: { value: true }
+      });
+      imageUrl = result.data?.[0]?.url ?? "";
+    } else if (provider === "neon") {
+      const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
+      const token = process.env.NEON_AI_GATEWAY_TOKEN;
+      if (!baseUrl || !token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
+      const response = await fetch((baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl) + "/openai/v1/responses", {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify({ model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini", input: parsed.data.prompt, stream: true, tools: [{ type: "image_generation", model: "gpt-image-2", action: "generate", size: parsed.data.size, quality: "medium" }] }),
+        signal: AbortSignal.timeout(120000)
+      });
+      if (!response.ok) return reply.code(502).send({ error: "AI_IMAGE_FAILED" });
+      const streamBody = await response.text();
+      let imageBase64 = "";
+      for (const line of streamBody.split("\\n")) {
+        if (!line.startsWith("data: ")) continue;
+        const payload = line.slice(6).trim();
+        if (!payload || payload === "[DONE]") continue;
+        try {
+          const event = JSON.parse(payload) as { type?: string; response?: { output?: Array<{ type?: string; result?: string }> } };
+          if (event.type === "response.completed") imageBase64 = event.response?.output?.find((item) => item.type === "image_generation_call")?.result ?? "";
+        } catch {}
+      }
+      if (!imageBase64) return reply.code(502).send({ error: "AI_IMAGE_EMPTY" });
+      const bytes = Buffer.from(imageBase64, "base64");
+      if (!bytes.length || bytes.length > 15 * 1024 * 1024) return reply.code(502).send({ error: "AI_IMAGE_SIZE" });
+      const key = "users/" + userId + "/generated/" + crypto.randomUUID() + ".png";
+      await storage.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: "image/png" }));
+      return reply.code(201).send({ key, size: bytes.length, contentType: "image/png" });
+    } else {
+      return reply.code(503).send({ error: "AI_PROVIDER_INVALID" });
     }
-    const streamBody = await response.text();
-    let imageBase64 = "";
-    for (const line of streamBody.split("\n")) {
-      if (!line.startsWith("data: ")) continue;
-      const payload = line.slice(6).trim();
-      if (!payload || payload === "[DONE]") continue;
-      try {
-        const event = JSON.parse(payload) as { type?: string; response?: { output?: Array<{ type?: string; result?: string }> } };
-        if (event.type === "response.completed") imageBase64 = event.response?.output?.find((item) => item.type === "image_generation_call")?.result ?? "";
-      } catch {}
-    }
-    if (!imageBase64) return reply.code(502).send({ error: "AI_IMAGE_EMPTY", message: "图片生成服务没有返回图片，请重试。" });
-    const imageBytes = Buffer.from(imageBase64, "base64");
-    if (imageBytes.length === 0 || imageBytes.length > 15 * 1024 * 1024) return reply.code(502).send({ error: "AI_IMAGE_SIZE", message: "生成图片大小异常。" });
+    if (!imageUrl.startsWith("https://")) return reply.code(502).send({ error: "AI_IMAGE_EMPTY", message: "图片生成服务没有返回有效图片。" });
+    const imageResponse = await fetch(imageUrl, { signal: AbortSignal.timeout(90000) });
+    if (!imageResponse.ok) throw new Error("AI_IMAGE_DOWNLOAD_FAILED");
+    const imageBytes = Buffer.from(await imageResponse.arrayBuffer());
+    if (imageBytes.length === 0 || imageBytes.length > 15 * 1024 * 1024) return reply.code(502).send({ error: "AI_IMAGE_SIZE" });
     const key = "users/" + userId + "/generated/" + crypto.randomUUID() + ".png";
     await storage.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: imageBytes, ContentType: "image/png" }));
     return reply.code(201).send({ key, size: imageBytes.length, contentType: "image/png" });
   } catch (error) {
-    request.log.warn({ error }, "AI image generation request failed");
-    return reply.code(502).send({ error: "AI_IMAGE_REQUEST_FAILED", message: "图片生成请求失败，请稍后重试。" });
+    request.log.warn({ error }, "AI image generation failed");
+    return reply.code(502).send({ error: "AI_IMAGE_REQUEST_FAILED", message: "图片生成失败，请检查模型是否启用及剩余资源点。" });
   }
 });
 const aiVideoSchema = z.object({
