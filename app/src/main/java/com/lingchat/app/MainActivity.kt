@@ -3142,6 +3142,212 @@ private fun SettingToggleRow(title: String, subtitle: String, checked: Boolean, 
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
+private fun createFriendQrBitmap(payload: String): Bitmap {
+    val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 640, 640)
+    val bitmap = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
+    for (y in 0 until matrix.height) {
+        for (x in 0 until matrix.width) {
+            bitmap.setPixel(x, y, if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+        }
+    }
+    return bitmap
+}
+
+private fun extractFriendIdentifier(rawValue: String): String? {
+    val raw = rawValue.trim()
+    if (raw.isBlank()) return null
+    return runCatching {
+        when {
+            raw.startsWith("{") -> {
+                val payload = JSONObject(raw)
+                if (payload.optString("type") == "xiaxiaoji_friend") {
+                    payload.optString("identifier").takeIf { it.isNotBlank() }
+                } else null
+            }
+            raw.startsWith("xiaxiaoji://friend", ignoreCase = true) ->
+                Uri.parse(raw).getQueryParameter("identifier")?.takeIf { it.isNotBlank() }
+            raw.startsWith("http://", true) || raw.startsWith("https://", true) -> null
+            else -> raw.takeIf { it.length in 2..100 && !it.contains('\\n') }
+        }
+    }.getOrNull()
+}
+
+@Composable
+private fun MyQrCodeScreen(session: CloudSession, onBack: () -> Unit) {
+    val payload = remember(session.userId, session.identifier, session.displayName) {
+        JSONObject()
+            .put("type", "xiaxiaoji_friend")
+            .put("userId", session.userId)
+            .put("identifier", session.identifier)
+            .put("displayName", session.displayName)
+            .toString()
+    }
+    val qrBitmap = remember(payload) { runCatching { createFriendQrBitmap(payload) }.getOrNull() }
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar("我的二维码", showBack = true, onBack = onBack)
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 26.dp)
+                .background(White, RoundedCornerShape(24.dp)).padding(horizontal = 22.dp, vertical = 26.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Avatar(session.displayName, 58, avatarColor(session.userId))
+            Spacer(Modifier.height(10.dp))
+            Text(session.displayName, color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            Text("夏小集号：${session.identifier}", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
+            Spacer(Modifier.height(22.dp))
+            if (qrBitmap != null) {
+                Image(
+                    bitmap = qrBitmap.asImageBitmap(),
+                    contentDescription = "夏小集好友二维码",
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier.size(244.dp).background(Color.White, RoundedCornerShape(12.dp)).padding(10.dp)
+                )
+            } else {
+                Text("二维码生成失败，请稍后重试", color = Color(0xFFD84A43), fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(18.dp))
+            Text("扫一扫上面的二维码，加我为好友", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text("二维码仅用于夏小集好友识别", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+        }
+        Text("让每一次相遇，都从一次扫码开始。", color = Sub, fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+    }
+}
+
+@Composable
+private fun QrScanScreen(session: CloudSession, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var scanning by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("扫描夏小集好友二维码，即可查找并添加好友") }
+    var scannedFriend by remember { mutableStateOf<CloudFriend?>(null) }
+    var sendingRequest by remember { mutableStateOf(false) }
+
+    fun searchScannedIdentifier(identifier: String) {
+        searching = true
+        notice = "已识别账号，正在查找用户…"
+        scope.launch {
+            try {
+                val encoded = java.net.URLEncoder.encode(identifier, "UTF-8")
+                val data = cloudRequest("/v1/users/search?q=" + encoded, session.accessToken)
+                val array = data.optJSONArray("users") ?: JSONArray()
+                val matches = buildList {
+                    for (index in 0 until array.length()) {
+                        val item = array.getJSONObject(index)
+                        add(CloudFriend(item.optString("id"), item.optString("identifier"), item.optString("displayName")))
+                    }
+                }
+                val target = matches.firstOrNull { it.identifier.equals(identifier, ignoreCase = true) }
+                    ?: matches.firstOrNull()
+                when {
+                    target == null -> notice = "没有找到对应账号，请检查二维码是否属于夏小集"
+                    target.id == session.userId -> notice = "这是你自己的二维码，无需添加自己"
+                    else -> {
+                        scannedFriend = target
+                        notice = "已找到好友账号，请确认是否发送申请"
+                    }
+                }
+            } catch (e: Exception) {
+                notice = e.message ?: "识别账号失败，请重试"
+            } finally {
+                searching = false
+            }
+        }
+    }
+
+    fun startScan() {
+        if (scanning || searching) return
+        scanning = true
+        notice = "正在打开扫码器…"
+        runCatching {
+            GmsBarcodeScanning.getClient(context).startScan()
+                .addOnSuccessListener { barcode ->
+                    scanning = false
+                    val raw = barcode.rawValue.orEmpty()
+                    val identifier = extractFriendIdentifier(raw)
+                    if (identifier == null) {
+                        notice = "这不是有效的夏小集好友二维码"
+                    } else {
+                        searchScannedIdentifier(identifier)
+                    }
+                }
+                .addOnCanceledListener {
+                    scanning = false
+                    notice = "已取消扫码"
+                }
+                .addOnFailureListener { error ->
+                    scanning = false
+                    notice = error.message ?: "扫码服务暂不可用，请确认手机已安装并更新 Google Play 服务"
+                }
+        }.onFailure {
+            scanning = false
+            notice = it.message ?: "无法启动扫码器"
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar("扫一扫", showBack = true, onBack = onBack)
+        Column(
+            Modifier.fillMaxWidth().padding(20.dp).background(White, RoundedCornerShape(22.dp)).padding(22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                Modifier.size(94.dp).background(PanelRaised, RoundedCornerShape(24.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("▦", color = Green, fontSize = 52.sp)
+            }
+            Spacer(Modifier.height(14.dp))
+            Text("扫码添加好友", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Text("对准好友的夏小集二维码，识别后可确认发送好友申请", color = Sub, fontSize = 12.sp, textAlign = TextAlign.Center, lineHeight = 18.sp, modifier = Modifier.padding(top = 8.dp))
+            Spacer(Modifier.height(18.dp))
+            Button(
+                onClick = { startScan() },
+                enabled = !scanning && !searching,
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text(if (scanning) "正在打开…" else if (searching) "正在查找…" else "开始扫描二维码", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Text(notice, color = if (scannedFriend != null) Green else Sub, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp))
+        }
+        scannedFriend?.let { friend ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp).background(White, RoundedCornerShape(16.dp)).padding(15.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Avatar(friend.displayName, 48, avatarColor(friend.id))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(friend.displayName, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(friend.identifier, color = Sub, fontSize = 11.sp)
+                }
+                Button(
+                    enabled = !sendingRequest,
+                    onClick = {
+                        sendingRequest = true
+                        scope.launch {
+                            try {
+                                cloudRequest("/v1/friends/requests", session.accessToken, "POST", JSONObject().put("receiverId", friend.id))
+                                notice = "已向 ${friend.displayName} 发送好友申请"
+                                scannedFriend = null
+                            } catch (e: Exception) {
+                                notice = e.message ?: "好友申请发送失败"
+                            } finally {
+                                sendingRequest = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (sendingRequest) "发送中…" else "添加好友")
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("也可以在「好友」页面打开「我的二维码」，让别人扫描你。", color = Sub, fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp))
+    }
+}
+
 @Composable
 private fun SimpleDetailScreen(title: String, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(AppBg)) {
