@@ -2121,8 +2121,14 @@ private fun ChatScreen(
     var inputAsrRecording by remember { mutableStateOf(false) }
     var inputAsrRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var inputAsrFile by remember { mutableStateOf<java.io.File?>(null) }
-    var pendingInputAsrFile by remember { mutableStateOf<java.io.File?>(null) }
     val context = LocalContext.current
+    val appPrefs = remember(session.userId) { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
+    val pendingAsrKey = "pending_voice_text_${session.userId}_${conversation.id}"
+    var pendingInputAsrFile by remember(conversation.id, session.userId) {
+        val savedPath = appPrefs.getString(pendingAsrKey, null)
+        mutableStateOf(savedPath?.let { java.io.File(it) }?.takeIf { it.isFile })
+    }
+    val asrDownloadStatus by OfflineAsrDownloadManager.status.collectAsState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val voicePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -2179,6 +2185,8 @@ private fun ChatScreen(
         } finally {
             transcribing = false
             file.delete()
+            appPrefs.edit().remove(pendingAsrKey).apply()
+            if (pendingInputAsrFile?.absolutePath == file.absolutePath) pendingInputAsrFile = null
         }
     }
 
@@ -2347,6 +2355,7 @@ private fun ChatScreen(
                 scope.launch { transcribeLocalFile(file, appendToDraft = true) }
             } else {
                 pendingInputAsrFile = file
+                appPrefs.edit().putString(pendingAsrKey, file.absolutePath).apply()
                 pendingVoiceMessage = null
                 pendingInputAsrStart = false
                 showAsrModelDialog = true
@@ -2483,6 +2492,22 @@ private fun ChatScreen(
             onMessagesLoaded(loaded)
             cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject())
         } catch (e: Exception) { chatError = e.message ?: "消息加载失败" }
+    }
+    LaunchedEffect(context) {
+        OfflineAsrDownloadManager.refresh(context)
+    }
+    LaunchedEffect(asrDownloadStatus.isReady, pendingInputAsrFile?.absolutePath, pendingInputAsrStart) {
+        if (asrDownloadStatus.isReady) {
+            val pendingFile = pendingInputAsrFile
+            if (pendingFile != null && pendingFile.isFile) {
+                pendingInputAsrFile = null
+                appPrefs.edit().remove(pendingAsrKey).apply()
+                transcribeLocalFile(pendingFile, appendToDraft = true)
+            } else if (pendingInputAsrStart) {
+                pendingInputAsrStart = false
+                startInputAsrRecording()
+            }
+        }
     }
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -2631,6 +2656,12 @@ private fun ChatScreen(
                     }) else null
                 )
             }
+        }
+        if (asrDownloadStatus.isDownloading) {
+            Text("离线语音模型正在后台下载：${asrDownloadStatus.progress}% · 离开聊天页不会中断", color = Color(0xFFE0A45A), fontSize = 11.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp))
+        }
+        if (asrDownloadStatus.error != null) {
+            Text("离线语音模型下载未完成：${asrDownloadStatus.error}。再次点击麦克风可继续下载。", color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp))
         }
         if (chatError.isNotBlank()) Text(chatError, color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
         Row(
@@ -2906,45 +2937,24 @@ private fun ChatScreen(
     }
     if (showAsrModelDialog) {
         AlertDialog(
-            onDismissRequest = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false; pendingInputAsrFile?.delete(); pendingInputAsrFile = null },
+            onDismissRequest = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false },
             title = { Text("首次使用离线语音识别") },
-            text = { Text("需要一次性下载约 223MB 的中文语音模型。建议连接 Wi-Fi。下载完成后，语音识别完全在手机本地运行，不会把语音上传到第三方。") },
+            text = {
+                Text(
+                    if (asrDownloadStatus.isDownloading) "语音模型正在后台下载：${asrDownloadStatus.progress}%。你可以返回其他页面，下载不会中断。"
+                    else "需要一次性下载约 223MB 的中文语音模型。建议连接 Wi-Fi。下载完成后，语音识别完全在手机本地运行；下载支持断点续传。"
+                )
+            },
             confirmButton = {
-                TextButton(enabled = !transcribing, onClick = {
+                TextButton(enabled = !asrDownloadStatus.isDownloading, onClick = {
                     showAsrModelDialog = false
-                    transcribing = true
-                    chatError = "正在准备离线语音模型…"
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) {
-                                OfflineAsr.downloadModel(context) { progress ->
-                                    Handler(Looper.getMainLooper()).post {
-                                        chatError = "正在下载离线语音模型：$progress%"
-                                    }
-                                }
-                            }
-                            transcribing = false
-                            val message = pendingVoiceMessage
-                            pendingVoiceMessage = null
-                            val pendingFile = pendingInputAsrFile
-                            pendingInputAsrFile = null
-                            if (message != null) {
-                                transcribeVoiceMessage(message)
-                            } else if (pendingFile != null) {
-                                scope.launch { transcribeLocalFile(pendingFile, appendToDraft = true) }
-                            } else if (pendingInputAsrStart) {
-                                pendingInputAsrStart = false
-                                startInputAsrRecording()
-                            }
-                        } catch (e: Exception) {
-                            transcribing = false
-                            chatError = e.message ?: "离线语音模型下载失败"
-                        }
-                    }
-                }) { Text("下载并启用") }
+                    pendingVoiceMessage = null
+                    OfflineAsrDownloadManager.start(context)
+                    chatError = "离线语音模型已开始下载，离开页面后会继续"
+                }) { Text(if (asrDownloadStatus.error != null) "继续下载" else "下载并启用") }
             },
             dismissButton = {
-                TextButton(onClick = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false; pendingInputAsrFile?.delete(); pendingInputAsrFile = null }) { Text("暂不下载") }
+                TextButton(onClick = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false }) { Text("暂不下载") }
             }
         )
     }
