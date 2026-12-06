@@ -2615,43 +2615,42 @@ private fun ChatScreen(
             }
         }
         if (showMorePanel) {
-            AlertDialog(
-                onDismissRequest = { showMorePanel = false },
-                title = { Text("更多功能", color = Ink, fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        listOf(
-                            listOf("🖼️" to "相册", "📷" to "拍摄", "📍" to "位置", "📁" to "文件"),
-                            listOf("📞" to "语音通话", "🎥" to "视频通话", "🪪" to "个人名片", "😊" to "表情包")
-                        ).forEach { rowItems ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                rowItems.forEach { item ->
-                                    Column(
-                                        Modifier.weight(1f).clickable {
-                                            showMorePanel = false
-                                            when (item.second) {
-                                                "相册" -> attachmentPicker.launch("image/*")
-                                                "文件" -> attachmentPicker.launch("*/*")
-                                                "表情包" -> showEmojiPanel = true
-                                                "语音通话", "视频通话" -> chatError = item.second + "功能正在接入真实通话服务，当前版本尚未开放"
-                                                else -> chatError = item.second + "功能将在对应服务接入后开放"
-                                            }
-                                        }.padding(vertical = 7.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Text(item.first, fontSize = 27.sp)
-                                        Spacer(Modifier.height(5.dp))
-                                        Text(item.second, color = Ink, fontSize = 11.sp)
+            ModalBottomSheet(onDismissRequest = { showMorePanel = false }) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)) {
+                    Text("更多功能", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(18.dp))
+                    listOf(
+                        listOf("🖼️" to "相册", "📷" to "拍摄", "📍" to "位置", "📁" to "文件"),
+                        listOf("📞" to "语音通话", "🎥" to "视频通话", "🪪" to "个人名片", "😊" to "表情包")
+                    ).forEach { rowItems ->
+                        Row(Modifier.fillMaxWidth().padding(bottom = 18.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                            rowItems.forEach { item ->
+                                Column(
+                                    Modifier.weight(1f).clickable {
+                                        showMorePanel = false
+                                        when (item.second) {
+                                            "相册" -> attachmentPicker.launch("image/*")
+                                            "文件" -> attachmentPicker.launch("*/*")
+                                            "表情包" -> showEmojiPanel = true
+                                            "语音通话", "视频通话" -> chatError = item.second + "功能正在接入真实通话服务，当前版本尚未开放"
+                                            else -> chatError = item.second + "功能将在对应服务接入后开放"
+                                        }
+                                    }.padding(vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Box(Modifier.size(54.dp).background(Color(0xFFF4F5F6), RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+                                        Text(item.first, fontSize = 25.sp)
                                     }
+                                    Spacer(Modifier.height(7.dp))
+                                    Text(item.second, color = Ink, fontSize = 11.sp)
                                 }
                             }
                         }
                     }
-                },
-                confirmButton = { TextButton(onClick = { showMorePanel = false }) { Text("关闭") } }
-            )
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
         }
-    }
 
     if (showAsrModelDialog) {
         AlertDialog(
