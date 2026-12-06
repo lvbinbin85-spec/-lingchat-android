@@ -1416,6 +1416,9 @@ private fun AssistantScreen(session: CloudSession) {
                     enabled = !sending,
                     onClick = {
                         if (draft.isNotBlank() && !sending) {
+                            if (aiMode == "video") {
+                                showVideoConfirm = true
+                            } else {
                             val q = draft.trim()
                             messages = messages + ChatMessage(q, true, "现在")
                             draft = ""
@@ -1439,6 +1442,7 @@ private fun AssistantScreen(session: CloudSession) {
                                     aiError = e.message ?: "AI 暂时不可用"
                                     messages = messages + ChatMessage("这次没有连接成功：${aiError}", false, "现在")
                                 } finally { sending = false }
+                            }
                             }
                         }
                     },
