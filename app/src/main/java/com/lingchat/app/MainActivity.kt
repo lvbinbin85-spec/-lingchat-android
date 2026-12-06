@@ -95,6 +95,13 @@ private data class Conversation(
     val unread: Int = 0,
     val group: Boolean = false
 )
+private data class MessageSearchResult(
+    val messageId: String,
+    val content: String,
+    val senderName: String,
+    val time: String,
+    val conversation: Conversation
+)
 private data class CloudFriend(val id: String, val identifier: String, val displayName: String, val remark: String? = null, val groupName: String = "我的好友", val specialCare: Boolean = false, val blocked: Boolean = false)
 private data class CloudFriendRequest(val id: String, val sender: CloudFriend)
 
@@ -393,6 +400,7 @@ private fun XiaXiaoJiApp() {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (selectedTab) {
                         MainTab.Messages -> MessagesScreen(
+                            session = signedIn,
                             conversations = conversations.sortedByDescending { it.id in pinnedConversationIds },
                             pinnedConversationIds = pinnedConversationIds,
                             mutedConversationIds = mutedConversationIds,
@@ -797,6 +805,7 @@ private fun LocalPreviewNote() {
 
 @Composable
 private fun MessagesScreen(
+    session: CloudSession,
     conversations: List<Conversation>,
     pinnedConversationIds: Set<String>,
     mutedConversationIds: Set<String>,
@@ -810,6 +819,12 @@ private fun MessagesScreen(
     notice: String
 ) {
     var query by remember { mutableStateOf("") }
+    var showMessageSearch by remember { mutableStateOf(false) }
+    var messageSearchQuery by remember { mutableStateOf("") }
+    var messageSearchResults by remember { mutableStateOf(emptyList<MessageSearchResult>()) }
+    var messageSearchLoading by remember { mutableStateOf(false) }
+    var messageSearchError by remember { mutableStateOf("") }
+    val searchScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         TopBar("聊天", "＋", onRight = onNewChat)
         Row(Modifier.fillMaxWidth().background(Color(0xFFEFF8F1)).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -824,14 +839,15 @@ private fun MessagesScreen(
                 androidx.compose.foundation.text.BasicTextField(
                     value = query,
                     onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                     singleLine = true,
                     textStyle = androidx.compose.ui.text.TextStyle(color = Ink, fontSize = 14.sp),
                     decorationBox = { inner ->
-                        if (query.isEmpty()) Text("搜索", color = Sub, fontSize = 14.sp)
+                        if (query.isEmpty()) Text("搜索会话", color = Sub, fontSize = 14.sp)
                         inner()
                     }
                 )
+                Text("搜消息", color = Ink, fontSize = 12.sp, modifier = Modifier.clickable { showMessageSearch = true }.padding(start = 12.dp))
             }
         }
         val visibleConversations = conversations.filterNot { it.id in hiddenConversationIds }
