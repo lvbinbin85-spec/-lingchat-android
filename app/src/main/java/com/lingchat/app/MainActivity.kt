@@ -78,6 +78,7 @@ private data class Conversation(
     val group: Boolean = false
 )
 private data class CloudFriend(val id: String, val identifier: String, val displayName: String)
+private data class CloudFriendRequest(val id: String, val sender: CloudFriend)
 
 private data class ChatMessage(
     val text: String,
@@ -666,6 +667,7 @@ private fun ContactsScreen(
 ) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var friends by remember { mutableStateOf(emptyList<CloudFriend>()) }
+    var requests by remember { mutableStateOf(emptyList<CloudFriendRequest>()) }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf(emptyList<CloudFriend>()) }
     var notice by remember { mutableStateOf("") }
@@ -681,6 +683,15 @@ private fun ContactsScreen(
                     add(CloudFriend(u.getString("id"), u.optString("identifier"), u.optString("displayName")))
                 }
             }
+            val requestData = cloudRequest("/v1/friends/requests", session.accessToken)
+            val requestArray = requestData.optJSONArray("requests") ?: JSONArray()
+            requests = buildList {
+                for (i in 0 until requestArray.length()) {
+                    val item = requestArray.getJSONObject(i)
+                    val sender = item.getJSONObject("sender")
+                    add(CloudFriendRequest(item.getString("id"), CloudFriend(sender.getString("id"), sender.optString("identifier"), sender.optString("displayName"))))
+                }
+            }
         } catch (e: Exception) { notice = e.message ?: "好友列表加载失败" }
     }
     Column(Modifier.fillMaxSize()) {
@@ -693,6 +704,37 @@ private fun ContactsScreen(
             ContactShortcut("群聊", "群") { onOpenDetail("群聊") }
             ContactShortcut("标签", "标") { onOpenDetail("标签") }
             DividerLine()
+            if (requests.isNotEmpty()) {
+                Text("新的朋友（${requests.size}）", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
+                requests.forEach { request ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(request.sender.displayName, 40, avatarColor(request.sender.id))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(request.sender.displayName, color = Ink, fontSize = 14.sp)
+                            Text(request.sender.identifier, color = Sub, fontSize = 11.sp)
+                        }
+                        TextButton(onClick = {
+                            scope.launch {
+                                try {
+                                    cloudRequest("/v1/friends/requests/${request.id}/accept", session.accessToken, "POST", JSONObject())
+                                    requests = requests.filterNot { it.id == request.id }
+                                    val refreshed = cloudRequest("/v1/friends", session.accessToken)
+                                    val refreshedArray = refreshed.optJSONArray("friends") ?: JSONArray()
+                                    friends = buildList {
+                                        for (i in 0 until refreshedArray.length()) {
+                                            val u = refreshedArray.getJSONObject(i)
+                                            add(CloudFriend(u.getString("id"), u.optString("identifier"), u.optString("displayName")))
+                                        }
+                                    }
+                                    notice = "已添加好友"
+                                } catch (e: Exception) { notice = e.message ?: "接受申请失败" }
+                            }
+                        }) { Text("接受", color = Green) }
+                    }
+                }
+                DividerLine()
+            }
             Text("朋友（${friends.size}）", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
             if (friends.isEmpty()) EmptyMessage("还没有好友，点击右上角＋添加朋友")
             else LazyColumn {
