@@ -394,6 +394,48 @@ app.get("/v1/conversations/:conversationId/messages", async (request, reply) => 
   };
 });
 
+app.get("/v1/messages/search", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const query = z.string().trim().min(1).max(100).safeParse((request.query as { q?: string }).q ?? "");
+  if (!query.success) return reply.code(400).send({ error: "INVALID_SEARCH", message: "请输入 1 到 100 个字符的搜索内容。" });
+  const messages = await prisma.message.findMany({
+    where: {
+      content: { contains: query.data, mode: "insensitive" },
+      recalledAt: null,
+      conversation: { members: { some: { userId } } }
+    },
+    include: {
+      sender: { select: { id: true, displayName: true } },
+      conversation: {
+        include: {
+          members: { include: { user: { select: { id: true, displayName: true } } } }
+        }
+      }
+    },
+    orderBy: { createdAt: "desc" },
+    take: 50
+  });
+  return {
+    results: messages.map((message) => ({
+      id: message.id,
+      content: message.content,
+      type: message.type,
+      createdAt: message.createdAt,
+      sender: message.sender,
+      conversation: {
+        id: message.conversation.id,
+        title: message.conversation.title,
+        isGroup: message.conversation.isGroup,
+        members: message.conversation.members.map((member) => ({
+          userId: member.userId,
+          displayName: member.user.displayName
+        }))
+      }
+    }))
+  };
+});
+
 app.post("/v1/conversations/:conversationId/read", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
