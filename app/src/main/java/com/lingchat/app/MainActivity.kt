@@ -2029,28 +2029,26 @@ private fun ChatScreen(
         }
     }
 
-    fun transcribeLocalFile(file: java.io.File, appendToDraft: Boolean) {
-        scope.launch {
-            transcribing = true
-            chatError = "正在本机离线识别语音…"
-            try {
-                val recognized = withContext(Dispatchers.IO) { OfflineAsr.transcribe(context, file) }
-                if (recognized.isBlank()) {
-                    chatError = "没有识别到清晰语音，请尝试靠近麦克风重新录制"
-                } else if (appendToDraft) {
-                    draft = if (draft.isBlank()) recognized else draft + recognized
-                    chatError = "语音已在本机转换为文字，可检查后发送"
-                } else {
-                    transcriptText = recognized
-                    showTranscriptDialog = true
-                    chatError = ""
-                }
-            } catch (e: Exception) {
-                chatError = e.message ?: "离线语音识别失败"
-            } finally {
-                transcribing = false
-                file.delete()
+    suspend fun transcribeLocalFile(file: java.io.File, appendToDraft: Boolean) {
+        transcribing = true
+        chatError = "正在本机离线识别语音…"
+        try {
+            val recognized = withContext(Dispatchers.IO) { OfflineAsr.transcribe(context, file) }
+            if (recognized.isBlank()) {
+                chatError = "没有识别到清晰语音，请尝试靠近麦克风重新录制"
+            } else if (appendToDraft) {
+                draft = if (draft.isBlank()) recognized else draft + recognized
+                chatError = "语音已在本机转换为文字，可检查后发送"
+            } else {
+                transcriptText = recognized
+                showTranscriptDialog = true
+                chatError = ""
             }
+        } catch (e: Exception) {
+            chatError = e.message ?: "离线语音识别失败"
+        } finally {
+            transcribing = false
+            file.delete()
         }
     }
 
@@ -2067,7 +2065,7 @@ private fun ChatScreen(
             chatError = "录音太短，请重新说一遍"
             return
         }
-        transcribeLocalFile(file, appendToDraft = true)
+        scope.launch { transcribeLocalFile(file, appendToDraft = true) }
     }
 
     fun transcribeVoiceMessage(message: ChatMessage) {
