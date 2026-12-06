@@ -8,6 +8,7 @@ import bcrypt from "bcryptjs";
 import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
+import { createHash, createHmac } from "node:crypto";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
@@ -788,6 +789,56 @@ app.get("/v1/wallet", async (request, reply) => {
     }
   };
 });
+function sha256Hex(value: string) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function hmacSha256(key: Buffer | string, value: string) {
+  return createHmac("sha256", key).update(value).digest();
+}
+
+async function callTencentMps(action: string, params: Record<string, unknown>) {
+  const secretId = process.env.TENCENTCLOUD_SECRET_ID;
+  const secretKey = process.env.TENCENTCLOUD_SECRET_KEY;
+  if (!secretId || !secretKey) throw new Error("TENCENT_MPS_NOT_CONFIGURED");
+  const host = "mps.tencentcloudapi.com";
+  const service = "mps";
+  const region = process.env.TENCENTCLOUD_REGION ?? "ap-guangzhou";
+  const timestamp = Math.floor(Date.now() / 1000);
+  const date = new Date(timestamp * 1000).toISOString().slice(0, 10);
+  const payload = JSON.stringify(params);
+  const contentType = "application/json; charset=utf-8";
+  const canonicalHeaders = "content-type:" + contentType + "\nhost:" + host + "\nx-tc-action:" + action.toLowerCase() + "\n";
+  const signedHeaders = "content-type;host;x-tc-action";
+  const canonicalRequest = "POST\n/\n\n" + canonicalHeaders + "\n" + signedHeaders + "\n" + sha256Hex(payload);
+  const credentialScope = date + "/" + service + "/tc3_request";
+  const stringToSign = "TC3-HMAC-SHA256\n" + timestamp + "\n" + credentialScope + "\n" + sha256Hex(canonicalRequest);
+  const secretDate = hmacSha256("TC3" + secretKey, date);
+  const secretService = hmacSha256(secretDate, service);
+  const secretSigning = hmacSha256(secretService, "tc3_request");
+  const signature = hmacSha256(secretSigning, stringToSign).toString("hex");
+  const authorization = "TC3-HMAC-SHA256 Credential=" + secretId + "/" + credentialScope + ", SignedHeaders=" + signedHeaders + ", Signature=" + signature;
+  const response = await fetch("https://" + host, {
+    method: "POST",
+    headers: {
+      "Authorization": authorization,
+      "Content-Type": contentType,
+      "X-TC-Action": action,
+      "X-TC-Version": "2019-06-12",
+      "X-TC-Timestamp": String(timestamp),
+      "X-TC-Region": region
+    },
+    body: payload,
+    signal: AbortSignal.timeout(30000)
+  });
+  const data = await response.json() as { Response?: Record<string, unknown> };
+  const result = data.Response ?? {};
+  if (!response.ok || result.Error) {
+    const error = result.Error as { Code?: string; Message?: string } | undefined;
+    throw new Error(error?.Code ? error.Code + ": " + (error.Message ?? "Tencent MPS request failed") : "TENCENT_MPS_REQUEST_FAILED");
+  }
+  return result;
+}
 const aiImageSchema = z.object({
   prompt: z.string().trim().min(3).max(3000),
   size: z.enum(["1024x1024", "1536x1024", "1024x1536"]).default("1024x1024")
