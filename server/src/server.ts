@@ -1048,43 +1048,52 @@ app.post("/v1/ai/chat", { config: { rateLimit: { max: 20, timeWindow: "1 minute"
   if (!userId) return;
   const parsed = aiChatSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
-  const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
-  const token = process.env.NEON_AI_GATEWAY_TOKEN;
-  if (!baseUrl || !token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED", message: "AI 服务尚未配置，请稍后再试。" });
+  const systemPrompt = parsed.data.mode === "summary"
+    ? "你是夏小集的内容总结助手。提炼重点、结论与待办，使用简洁的简体中文，不添加原文没有的信息。"
+    : parsed.data.mode === "translate"
+      ? "你是夏小集的翻译助手。准确翻译用户内容，尽量保留语气、格式和专有名词；未指定目标语言时根据上下文判断或询问。"
+      : parsed.data.mode === "smart_reply"
+        ? "你是夏小集的智能回复助手。根据对话上下文生成三条自然、简短、语气不同的回复建议，不要替用户发送。"
+        : "你是夏小集的AI助手。请使用简体中文，回答准确、友善、清晰；不确定时明确说明，不编造事实。";
+  const messages = [
+    { role: "system" as const, content: systemPrompt },
+    ...(parsed.data.history ?? []).slice(-20),
+    { role: "user" as const, content: parsed.data.prompt }
+  ];
+  const provider = process.env.XIA_XIAOJI_AI_PROVIDER ?? "cloudbase";
   try {
-    const response = await fetch((baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl) + "/v1/chat/completions", {
-      method: "POST",
-      headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini",
-        messages: [
-          { role: "system", content: parsed.data.mode === "summary"
-            ? "你是夏小集的内容总结助手。提炼重点、结论与待办，使用简洁的简体中文，不添加原文没有的信息。"
-            : parsed.data.mode === "translate"
-              ? "你是夏小集的翻译助手。准确翻译用户内容，尽量保留语气、格式和专有名词；未指定目标语言时根据上下文判断或询问。"
-              : parsed.data.mode === "smart_reply"
-                ? "你是夏小集的智能回复助手。根据对话上下文生成三条自然、简短、语气不同的回复建议，不要替用户发送。"
-                : "你是夏小集的AI助手。请使用简体中文，回答准确、友善、清晰；不确定时明确说明，不编造事实。"
-          },
-          ...(parsed.data.history ?? []).slice(-20),
-          { role: "user", content: parsed.data.prompt }
-        ],
-        temperature: 0.7,
-        max_tokens: 1800
-      }),
-      signal: AbortSignal.timeout(45000)
-    });
-    const result = await response.json() as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
-    if (!response.ok) {
-      request.log.warn({ status: response.status, error: result.error?.message }, "AI gateway request failed");
-      return reply.code(502).send({ error: "AI_UPSTREAM_ERROR", message: "AI 服务暂时不可用，请稍后重试。" });
+    if (provider === "cloudbase") {
+      if (!process.env.CLOUDBASE_ENV_ID || !process.env.TENCENTCLOUD_SECRET_ID || !process.env.TENCENTCLOUD_SECRET_KEY) {
+        return reply.code(503).send({ error: "AI_NOT_CONFIGURED", message: "CloudBase AI 尚未配置环境 ID 和腾讯云 API 密钥。" });
+      }
+      const modelName = process.env.CLOUDBASE_TEXT_MODEL ?? "hy4";
+      if (!await ensureCloudBaseModelEnabled(modelName)) return reply.code(503).send({ error: "AI_MODEL_NOT_ENABLED", message: "CloudBase 环境尚未启用所选模型，请先在 AI 模型管理中启用。" });
+      const ai = await getCloudBaseAi();
+      if (!ai) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
+      const result = await ai.createModel("cloudbase").generateText({ model: modelName, messages });
+      if (!result.text) return reply.code(502).send({ error: "AI_EMPTY_RESPONSE", message: "AI 暂时没有返回内容，请重试。" });
+      return { answer: result.text, model: modelName, usage: result.usage };
     }
-    const answer = result.choices?.[0]?.message?.content;
-    if (!answer) return reply.code(502).send({ error: "AI_EMPTY_RESPONSE", message: "AI 暂时没有返回内容，请重试。" });
-    return { answer, model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini" };
+    if (provider === "neon") {
+      const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
+      const token = process.env.NEON_AI_GATEWAY_TOKEN;
+      if (!baseUrl || !token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
+      const response = await fetch((baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl) + "/v1/chat/completions", {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify({ model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini", messages, temperature: 0.7, max_tokens: 1800 }),
+        signal: AbortSignal.timeout(45000)
+      });
+      const result = await response.json() as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
+      if (!response.ok) return reply.code(502).send({ error: "AI_UPSTREAM_ERROR", message: "AI 服务暂时不可用，请稍后重试。" });
+      const answer = result.choices?.[0]?.message?.content;
+      if (!answer) return reply.code(502).send({ error: "AI_EMPTY_RESPONSE" });
+      return { answer, model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini" };
+    }
+    return reply.code(503).send({ error: "AI_PROVIDER_INVALID" });
   } catch (error) {
-    request.log.warn({ error }, "AI gateway request timed out or failed");
-    return reply.code(502).send({ error: "AI_REQUEST_FAILED", message: "AI 请求失败，请检查网络后重试。" });
+    request.log.warn({ error }, "AI generation failed");
+    return reply.code(502).send({ error: "AI_REQUEST_FAILED", message: "AI 请求失败，请检查模型开通状态和可用额度。" });
   }
 });
 app.setErrorHandler((error, request, reply) => {
