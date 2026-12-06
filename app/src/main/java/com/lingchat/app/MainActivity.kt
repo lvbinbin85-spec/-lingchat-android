@@ -137,6 +137,31 @@ private data class ChatMessage(
     val readRecipientCount: Int = 0
 )
 
+/** Merge server events and optimistic local messages without rendering the same message twice. */
+private fun mergeChatMessages(existing: List<ChatMessage>, incoming: List<ChatMessage>): List<ChatMessage> {
+    val merged = existing.toMutableList()
+    for (message in incoming) {
+        val messageId = message.id?.takeIf { it.isNotBlank() }
+        val byId = if (messageId == null) -1 else merged.indexOfFirst { it.id == messageId }
+        if (byId >= 0) {
+            merged[byId] = message.copy(deliveryStatus = "SENT")
+            continue
+        }
+        val optimistic = if (message.fromMe) merged.indexOfFirst {
+            it.fromMe && it.id?.startsWith("local-") == true &&
+                it.text == message.text && it.type == message.type &&
+                it.deliveryStatus in setOf("SENDING", "FAILED")
+        } else -1
+        if (optimistic >= 0) merged[optimistic] = message.copy(deliveryStatus = "SENT")
+        else merged.add(message)
+    }
+    val seen = HashSet<String>()
+    return merged.filter { item ->
+        val id = item.id
+        id.isNullOrBlank() || seen.add(id)
+    }
+}
+
 private data class Moment(
     val id: String,
     val name: String,
@@ -2092,7 +2117,7 @@ private fun ChatScreen(
             if (disposed || reconnectScheduled) return
             reconnectScheduled = true
             val delay = reconnectDelay
-            reconnectDelay = (reconnectDelay * 2).coerceAtMost(15000L)
+            reconnectDelay = (reconnectDelay * 2).coerceAtMost(30000L)
             handler.postDelayed({ reconnectScheduled = false; if (!disposed) connect() }, delay)
         }
         connect = {
@@ -2118,7 +2143,7 @@ private fun ChatScreen(
                                 }
                                 val serverIds = serverMessages.mapNotNull { it.id }.toSet()
                                 val pendingLocal = messages.filter { (it.id?.startsWith("local-") == true || it.deliveryStatus == "FAILED") && it.id !in serverIds }
-                                val merged = serverMessages + pendingLocal
+                                val merged = mergeChatMessages(serverMessages, pendingLocal)
                                 messages = merged
                                 onMessagesLoaded(merged)
                                 cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject())
@@ -2171,7 +2196,7 @@ private fun ChatScreen(
                         val incoming = ChatMessage(parsedMessage.first, senderId == session.userId, item.optString("createdAt").take(16).replace("T", " "), messageId, item.optString("type", "TEXT"), parsedMessage.second)
                         Handler(Looper.getMainLooper()).post {
                             if (messages.none { it.id == messageId }) {
-                                messages = messages + incoming
+                                messages = mergeChatMessages(messages, listOf(incoming))
                                 onMessagesLoaded(messages)
                                 scope.launch { runCatching { cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject()) } }
                             }
@@ -2371,9 +2396,9 @@ private fun ChatScreen(
                             try {
                                 val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", text))
                                 val sent = response.optJSONObject("message")
-                                val confirmed = messages.map { current ->
+                                val confirmed = mergeChatMessages(messages.map { current ->
                                     if (current.id == localId) current.copy(id = sent?.optString("id"), deliveryStatus = "SENT", readRecipientCount = sent?.optInt("readRecipientCount") ?: 0) else current
-                                }
+                                }, emptyList())
                                 messages = confirmed
                                 onSend(text, confirmed)
                                 chatError = ""
