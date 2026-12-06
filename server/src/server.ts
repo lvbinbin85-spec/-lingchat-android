@@ -261,8 +261,20 @@ app.get("/v1/friends", async (request, reply) => {
       receiver: { select: { id: true, identifier: true, displayName: true } }
     }
   });
+  const profiles = await prisma.friendProfile.findMany({ where: { ownerId: userId } });
+  const profileByFriend = new Map(profiles.map((profile) => [profile.friendId, profile]));
   return {
-    friends: edges.map((edge) => edge.senderId === userId ? edge.receiver : edge.sender)
+    friends: edges.map((edge) => {
+      const friend = edge.senderId === userId ? edge.receiver : edge.sender;
+      const profile = profileByFriend.get(friend.id);
+      return {
+        ...friend,
+        remark: profile?.remark ?? null,
+        groupName: profile?.groupName ?? "我的好友",
+        specialCare: profile?.specialCare ?? false,
+        blocked: profile?.blocked ?? false
+      };
+    })
   };
 });
 
