@@ -1372,6 +1372,149 @@ private fun AssistantScreen() {
     }
 }
 
+private data class GroupMember(val id: String, val name: String, val role: String)
+
+@Composable
+private fun GroupSettingsScreen(
+    conversation: Conversation,
+    session: CloudSession,
+    onBack: () -> Unit,
+    onGroupUpdated: (Conversation) -> Unit
+) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var title by remember(conversation.id) { mutableStateOf(conversation.name) }
+    var announcement by remember { mutableStateOf("") }
+    var members by remember { mutableStateOf(emptyList<GroupMember>()) }
+    var friends by remember { mutableStateOf(emptyList<CloudFriend>()) }
+    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
+    var isAdmin by remember { mutableStateOf(false) }
+    var showInvite by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    suspend fun refreshGroup() {
+        val data = cloudRequest("/v1/conversations", session.accessToken)
+        val array = data.optJSONArray("conversations") ?: JSONArray()
+        val item = (0 until array.length()).map { array.getJSONObject(it) }.firstOrNull { it.optString("id") == conversation.id }
+            ?: throw IllegalStateException("找不到这个群聊")
+        title = item.optString("title").ifBlank { conversation.name }
+        announcement = item.optString("announcement").takeUnless { it == "null" }.orEmpty()
+        val memberArray = item.optJSONArray("members") ?: JSONArray()
+        members = buildList {
+            for (i in 0 until memberArray.length()) {
+                val member = memberArray.getJSONObject(i)
+                val user = member.optJSONObject("user") ?: continue
+                add(GroupMember(user.optString("id"), user.optString("displayName"), member.optString("role", "MEMBER")))
+            }
+        }
+        isAdmin = members.any { it.id == session.userId && it.role == "ADMIN" }
+        val friendData = cloudRequest("/v1/friends", session.accessToken)
+        val friendArray = friendData.optJSONArray("friends") ?: JSONArray()
+        friends = buildList {
+            for (i in 0 until friendArray.length()) {
+                val friend = parseCloudFriend(friendArray.getJSONObject(i))
+                if (members.none { it.id == friend.id } && !friend.blocked) add(friend)
+            }
+        }
+    }
+    LaunchedEffect(conversation.id, session.accessToken) {
+        try { refreshGroup() } catch (e: Exception) { notice = e.message ?: "群资料加载失败" }
+    }
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar("群聊设置", "完成", onRight = onBack, showBack = true, onBack = onBack)
+        if (notice.isNotBlank()) Text(notice, color = Color(0xFFD84A43), fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item {
+                Column(Modifier.fillMaxWidth().background(White).padding(16.dp)) {
+                    Text("群聊名称", color = Sub, fontSize = 12.sp)
+                    OutlinedTextField(value = title, onValueChange = { title = it }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Spacer(Modifier.height(14.dp))
+                    Text("群公告", color = Sub, fontSize = 12.sp)
+                    OutlinedTextField(value = announcement, onValueChange = { announcement = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp), placeholder = { Text("告诉群成员重要事项…") }, maxLines = 5)
+                    Spacer(Modifier.height(10.dp))
+                    Button(enabled = isAdmin && !busy && title.isNotBlank(), onClick = {
+                        busy = true
+                        scope.launch {
+                            try {
+                                cloudRequest("/v1/conversations/${conversation.id}", session.accessToken, "PATCH", JSONObject().put("title", title.trim()).put("announcement", if (announcement.isBlank()) JSONObject.NULL else announcement.trim()))
+                                onGroupUpdated(conversation.copy(name = title.trim(), preview = announcement.trim().ifBlank { conversation.preview }))
+                                notice = "群资料已保存"
+                            } catch (e: Exception) { notice = e.message ?: "保存失败" }
+                            finally { busy = false }
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "保存中…" else "保存群资料") }
+                    if (!isAdmin) Text("只有群管理员可以修改群名称和公告", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth().background(White).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("群成员（${members.size}）", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    if (isAdmin) Text("邀请好友", color = Green, fontSize = 13.sp, modifier = Modifier.clickable { showInvite = true })
+                }
+            }
+            items(members, key = { it.id }) { member ->
+                Row(Modifier.fillMaxWidth().background(White).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(member.name, 40, avatarColor(member.id))
+                    Spacer(Modifier.width(10.dp))
+                    Text(member.name, color = Ink, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    if (member.role == "ADMIN") Text("管理员", color = Green, fontSize = 11.sp)
+                    else if (isAdmin) Text("移出", color = Color(0xFFD84A43), fontSize = 12.sp, modifier = Modifier.clickable {
+                        scope.launch {
+                            try {
+                                cloudRequest("/v1/conversations/${conversation.id}/members/${member.id}", session.accessToken, "DELETE")
+                                members = members.filterNot { it.id == member.id }
+                                notice = "已移出群成员"
+                            } catch (e: Exception) { notice = e.message ?: "操作失败" }
+                        }
+                    })
+                }
+                DividerLine()
+            }
+            item {
+                Text("退出群聊", color = Color(0xFFD84A43), fontSize = 14.sp, modifier = Modifier.fillMaxWidth().background(White).clickable {
+                    scope.launch {
+                        try {
+                            cloudRequest("/v1/conversations/${conversation.id}/members/${session.userId}", session.accessToken, "DELETE")
+                            onBack()
+                        } catch (e: Exception) { notice = e.message ?: "退出失败" }
+                    }
+                }.padding(16.dp))
+            }
+        }
+    }
+    if (showInvite) AlertDialog(
+        onDismissRequest = { showInvite = false; selectedIds = emptySet() },
+        title = { Text("邀请好友入群") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                items(friends, key = { it.id }) { friend ->
+                    Row(Modifier.fillMaxWidth().clickable { selectedIds = if (friend.id in selectedIds) selectedIds - friend.id else selectedIds + friend.id }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = friend.id in selectedIds, onCheckedChange = { checked -> selectedIds = if (checked) selectedIds + friend.id else selectedIds - friend.id })
+                        Text(friend.remark?.takeIf { it.isNotBlank() } ?: friend.displayName, color = Ink, fontSize = 14.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = selectedIds.isNotEmpty() && !busy, onClick = {
+                busy = true
+                scope.launch {
+                    try {
+                        val ids = JSONArray()
+                        selectedIds.forEach { ids.put(it) }
+                        cloudRequest("/v1/conversations/${conversation.id}/members", session.accessToken, "POST", JSONObject().put("userIds", ids))
+                        refreshGroup()
+                        showInvite = false
+                        selectedIds = emptySet()
+                        notice = "好友已加入群聊"
+                    } catch (e: Exception) { notice = e.message ?: "邀请失败" }
+                    finally { busy = false }
+                }
+            }) { Text("邀请", color = Green) }
+        },
+        dismissButton = { TextButton(onClick = { showInvite = false }) { Text("取消") } }
+    )
+}
 @Composable
 private fun ChatScreen(
     conversation: Conversation,
