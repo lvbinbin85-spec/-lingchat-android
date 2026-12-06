@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.net.Uri
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Dispatchers
@@ -1572,6 +1573,7 @@ private fun ChatScreen(
                     if (mime !in allowed) throw IllegalStateException("暂不支持该文件格式")
                     val signed = cloudRequest("/v1/media/upload-url", session.accessToken, "POST", JSONObject().put("fileName", fileName).put("contentType", mime).put("size", bytes.size))
                     val uploadUrl = signed.getString("uploadUrl")
+                    val key = signed.getString("key")
                     withContext(Dispatchers.IO) {
                         val connection = java.net.URL(uploadUrl).openConnection() as java.net.HttpURLConnection
                         try {
