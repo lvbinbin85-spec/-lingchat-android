@@ -879,11 +879,11 @@ app.get("/v1/ai/capabilities", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const hasStorage = Boolean(getStorageClient() && process.env.XIA_XIAOJI_STORAGE_BUCKET);
-  const hasAiGateway = Boolean(process.env.NEON_AI_GATEWAY_BASE_URL && process.env.NEON_AI_GATEWAY_TOKEN);
+  const hasAgnes = Boolean(process.env.AGNES_API_KEY);
   return { capabilities: {
-    aiChat: hasAiGateway,
-    aiImage: hasAiGateway && hasStorage,
-    aiVideo: process.env.XIA_XIAOJI_ALLOW_PAID_VIDEO === "true" && Boolean(process.env.TENCENTCLOUD_SECRET_ID && process.env.TENCENTCLOUD_SECRET_KEY && process.env.TENCENTCLOUD_REGION) && hasStorage,
+    aiChat: hasAgnes,
+    aiImage: hasAgnes && hasStorage,
+    aiVideo: process.env.AGNES_VIDEO_ENABLED === "true" && hasAgnes && hasStorage,
     walletLedger: true,
     payments: false,
     pushNotifications: false,
@@ -904,42 +904,50 @@ app.post("/v1/ai/image", { config: { rateLimit: { max: 3, timeWindow: "1 minute"
   const storage = getStorageClient();
   const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
   if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "图片存储尚未配置。" });
-  const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
-  const token = process.env.NEON_AI_GATEWAY_TOKEN;
-  if (!baseUrl || !token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
+  const apiKey = process.env.AGNES_API_KEY;
+  if (!apiKey) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
+  const dimensions = parsed.data.size === "1536x1024" ? "3:2" : parsed.data.size === "1024x1536" ? "2:3" : "1:1";
   try {
-    const response = await fetch((baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl) + "/openai/v1/responses", {
+    const response = await fetch((process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\\/$/, "") + "/v1/images/generations", {
       method: "POST",
-      headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini", input: parsed.data.prompt, stream: true, tools: [{ type: "image_generation", model: "gpt-image-2", action: "generate", size: parsed.data.size, quality: "medium" }] }),
+      headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: process.env.AGNES_IMAGE_MODEL ?? "agnes-image-2.5-flash",
+        prompt: parsed.data.prompt,
+        size: "1K",
+        ratio: dimensions,
+        extra_body: { response_format: "b64_json" }
+      }),
       signal: AbortSignal.timeout(120000)
     });
-    if (!response.ok) return reply.code(502).send({ error: "AI_IMAGE_FAILED" });
-    const streamBody = await response.text();
-    let imageBase64 = "";
-    for (const line of streamBody.split("\\n")) {
-      if (!line.startsWith("data: ")) continue;
-      const payload = line.slice(6).trim();
-      if (!payload || payload === "[DONE]") continue;
-      try {
-        const event = JSON.parse(payload) as { type?: string; response?: { output?: Array<{ type?: string; result?: string }> } };
-        if (event.type === "response.completed") imageBase64 = event.response?.output?.find((item) => item.type === "image_generation_call")?.result ?? "";
-      } catch {}
+    const result = await response.json() as { data?: Array<{ b64_json?: string; url?: string }>; error?: { message?: string } };
+    if (!response.ok) {
+      request.log.warn({ status: response.status, providerError: result.error?.message }, "Agnes image API rejected request");
+      return reply.code(502).send({ error: "AI_IMAGE_FAILED", message: "Agnes 图片服务暂时不可用，请检查模型权限或额度。" });
     }
-    if (!imageBase64) return reply.code(502).send({ error: "AI_IMAGE_EMPTY" });
-    const bytes = Buffer.from(imageBase64, "base64");
+    const item = result.data?.[0];
+    let bytes: Buffer;
+    if (item?.b64_json) {
+      bytes = Buffer.from(item.b64_json, "base64");
+    } else if (item?.url?.startsWith("https://")) {
+      const imageResponse = await fetch(item.url, { signal: AbortSignal.timeout(90000) });
+      if (!imageResponse.ok) throw new Error("AGNES_IMAGE_DOWNLOAD_FAILED");
+      bytes = Buffer.from(await imageResponse.arrayBuffer());
+    } else {
+      return reply.code(502).send({ error: "AI_IMAGE_EMPTY" });
+    }
     if (!bytes.length || bytes.length > 15 * 1024 * 1024) return reply.code(502).send({ error: "AI_IMAGE_SIZE" });
     const key = "users/" + userId + "/generated/" + crypto.randomUUID() + ".png";
     await storage.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: "image/png" }));
-    return reply.code(201).send({ key, size: bytes.length, contentType: "image/png" });
+    return reply.code(201).send({ key, size: bytes.length, contentType: "image/png", model: process.env.AGNES_IMAGE_MODEL ?? "agnes-image-2.5-flash" });
   } catch (error) {
-    request.log.warn({ error }, "AI image generation failed");
-    return reply.code(502).send({ error: "AI_IMAGE_REQUEST_FAILED", message: "图片生成失败，请检查模型是否启用及剩余资源点。" });
+    request.log.warn({ error }, "Agnes image generation failed");
+    return reply.code(502).send({ error: "AI_IMAGE_REQUEST_FAILED", message: "图片生成失败，请检查 Agnes 模型权限和可用额度。" });
   }
 });
 const aiVideoSchema = z.object({
   prompt: z.string().trim().min(3).max(2000),
-  duration: z.union([z.literal(5), z.literal(10)]).default(5),
+  duration: z.number().int().min(4).max(12).default(5),
   aspectRatio: z.enum(["16:9", "9:16", "1:1"]).default("16:9"),
   imageUrl: z.string().url().refine((value) => value.startsWith("https://")).optional(),
   negativePrompt: z.string().trim().max(500).optional()
@@ -950,37 +958,47 @@ app.post("/v1/ai/video", { config: { rateLimit: { max: 1, timeWindow: "1 minute"
   if (!userId) return;
   const parsed = aiVideoSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", message: "视频参数不正确。" });
-  if (process.env.XIA_XIAOJI_ALLOW_PAID_VIDEO !== "true") return reply.code(503).send({ error: "VIDEO_PAID_SERVICE_DISABLED", message: "视频生成属于独立计费服务，尚未获准启用。" });
-  if (!process.env.TENCENTCLOUD_SECRET_ID || !process.env.TENCENTCLOUD_SECRET_KEY || !process.env.TENCENTCLOUD_REGION) return reply.code(503).send({ error: "VIDEO_PROVIDER_NOT_CONFIGURED", message: "腾讯云视频生成服务尚未配置完整。" });
+  if (process.env.AGNES_VIDEO_ENABLED !== "true") return reply.code(503).send({ error: "VIDEO_DISABLED_PENDING_PRICE_CONFIRMATION", message: "视频接口已接入，但尚未确认账号当前价格与免费额度，因此暂不启动生成。" });
+  const apiKey = process.env.AGNES_API_KEY;
+  if (!apiKey) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
   const storage = getStorageClient();
   const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
   if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "视频存储尚未配置。" });
   const activeJobs = await prisma.videoGenerationJob.count({ where: { userId, status: { in: ["WAIT", "RUN"] } } });
   if (activeJobs >= 1) return reply.code(429).send({ error: "VIDEO_JOB_ACTIVE", message: "已有视频正在生成，请完成后再提交。" });
   try {
-    const params: Record<string, unknown> = {
-      ModelName: "Hunyuan",
-      ModelVersion: "1.5",
-      Prompt: parsed.data.prompt,
-      NegativePrompt: parsed.data.negativePrompt,
-      EnhancePrompt: true,
-      Duration: parsed.data.duration,
-      ExtraParameters: { Resolution: "720P", AspectRatio: parsed.data.aspectRatio }
-    };
-    if (parsed.data.imageUrl) params.ImageUrl = parsed.data.imageUrl;
-    const result = await callTencentMps("CreateAigcVideoTask", params);
-    const providerTaskId = String(result.TaskId ?? "");
-    if (!providerTaskId) return reply.code(502).send({ error: "VIDEO_TASK_CREATE_FAILED", message: "视频任务未成功创建。" });
+    const model = process.env.AGNES_VIDEO_MODEL ?? "agnes-video-2.5-flash";
+    const response = await fetch((process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\\/$/, "") + "/v1/videos", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        prompt: parsed.data.prompt,
+        mode: parsed.data.imageUrl ? "img2video" : "text",
+        seconds: String(parsed.data.duration),
+        size: "720P",
+        aspect_ratio: parsed.data.aspectRatio,
+        ...(parsed.data.imageUrl ? { first_frame: parsed.data.imageUrl } : {})
+      }),
+      signal: AbortSignal.timeout(60000)
+    });
+    const result = await response.json() as { video_id?: string; id?: string; task_id?: string; error?: { message?: string } };
+    if (!response.ok) {
+      request.log.warn({ status: response.status, providerError: result.error?.message }, "Agnes video API rejected request");
+      return reply.code(502).send({ error: "VIDEO_TASK_CREATE_FAILED", message: "Agnes 视频服务暂时无法创建任务，请检查模型权限或额度。" });
+    }
+    const providerTaskId = String(result.video_id ?? result.id ?? result.task_id ?? "");
+    if (!providerTaskId) return reply.code(502).send({ error: "VIDEO_TASK_CREATE_FAILED", message: "Agnes 未返回视频任务编号。" });
     const job = await prisma.videoGenerationJob.create({
       data: {
-        userId, providerTaskId, prompt: parsed.data.prompt, modelName: "Hunyuan", modelVersion: "1.5",
+        userId, providerTaskId, prompt: parsed.data.prompt, modelName: model, modelVersion: "2.5",
         duration: parsed.data.duration, aspectRatio: parsed.data.aspectRatio, resolution: "720P", status: "WAIT"
       }
     });
-    return reply.code(202).send({ job: { id: job.id, status: job.status, duration: job.duration, aspectRatio: job.aspectRatio } });
+    return reply.code(202).send({ job: { id: job.id, status: job.status, duration: job.duration, aspectRatio: job.aspectRatio, model } });
   } catch (error) {
-    request.log.warn({ error }, "Tencent MPS video task creation failed");
-    return reply.code(502).send({ error: "VIDEO_TASK_CREATE_FAILED", message: "腾讯云暂时无法创建视频任务，请检查服务开通与额度。" });
+    request.log.warn({ error }, "Agnes video task creation failed");
+    return reply.code(502).send({ error: "VIDEO_TASK_CREATE_FAILED", message: "Agnes 视频任务创建失败，请稍后重试。" });
   }
 });
 
@@ -992,28 +1010,32 @@ app.get("/v1/ai/video/:jobId", async (request, reply) => {
   if (!job) return reply.code(404).send({ error: "VIDEO_JOB_NOT_FOUND" });
   if (job.status === "WAIT" || job.status === "RUN") {
     try {
-      const result = await callTencentMps("DescribeAigcVideoTask", { TaskId: job.providerTaskId });
-      const status = String(result.Status ?? "RUN");
-      if (status === "DONE") {
-        const videoUrl = Array.isArray(result.VideoUrls) ? String(result.VideoUrls[0] ?? "") : "";
-        if (!videoUrl) throw new Error("VIDEO_URL_MISSING");
-        const videoResponse = await fetch(videoUrl, { signal: AbortSignal.timeout(120000) });
+      const model = job.modelName || process.env.AGNES_VIDEO_MODEL || "agnes-video-2.5-flash";
+      const pollUrl = (process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\\/$/, "") +
+        "/agnesapi?video_id=" + encodeURIComponent(job.providerTaskId) + "&model_name=" + encodeURIComponent(model);
+      const response = await fetch(pollUrl, {
+        headers: { "Authorization": "Bearer " + (process.env.AGNES_API_KEY ?? "") },
+        signal: AbortSignal.timeout(45000)
+      });
+      const result = await response.json() as { status?: string; url?: string; message?: string; error?: { message?: string } };
+      if (!response.ok) throw new Error("AGNES_VIDEO_POLL_HTTP_" + response.status);
+      const status = String(result.status ?? "running").toLowerCase();
+      if (status === "completed") {
+        if (!result.url?.startsWith("https://")) throw new Error("AGNES_VIDEO_URL_MISSING");
+        const videoResponse = await fetch(result.url, { signal: AbortSignal.timeout(120000) });
         if (!videoResponse.ok) throw new Error("VIDEO_DOWNLOAD_FAILED");
         const bytes = Buffer.from(await videoResponse.arrayBuffer());
         if (bytes.length === 0 || bytes.length > 180 * 1024 * 1024) throw new Error("VIDEO_FILE_SIZE_INVALID");
-        const storage = getStorageClient();
-        const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
-        if (!storage || !bucket) throw new Error("STORAGE_NOT_CONFIGURED");
         const key = "users/" + userId + "/generated/" + crypto.randomUUID() + ".mp4";
         await storage.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: "video/mp4" }));
         job = await prisma.videoGenerationJob.update({ where: { id: job.id }, data: { status: "DONE", videoObjectKey: key } });
-      } else if (status === "FAIL") {
-        job = await prisma.videoGenerationJob.update({ where: { id: job.id }, data: { status: "FAIL", failureMessage: String(result.Message ?? "视频生成失败").slice(0, 500) } });
+      } else if (status === "failed") {
+        job = await prisma.videoGenerationJob.update({ where: { id: job.id }, data: { status: "FAIL", failureMessage: String(result.message ?? result.error?.message ?? "视频生成失败").slice(0, 500) } });
       } else {
-        job = await prisma.videoGenerationJob.update({ where: { id: job.id }, data: { status: status === "WAIT" ? "WAIT" : "RUN" } });
+        job = await prisma.videoGenerationJob.update({ where: { id: job.id }, data: { status: "RUN" } });
       }
     } catch (error) {
-      request.log.warn({ error, jobId }, "Tencent MPS video status query failed");
+      request.log.warn({ error, jobId }, "Agnes video status query failed");
       return reply.code(502).send({ error: "VIDEO_STATUS_FAILED", message: "查询视频进度失败，请稍后重试。" });
     }
   }
@@ -1051,21 +1073,26 @@ app.post("/v1/ai/chat", { config: { rateLimit: { max: 20, timeWindow: "1 minute"
     ...(parsed.data.history ?? []).slice(-20),
     { role: "user" as const, content: parsed.data.prompt }
   ];
-  const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
-  const token = process.env.NEON_AI_GATEWAY_TOKEN;
-  if (!baseUrl || !token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
+  const token = process.env.AGNES_API_KEY;
+  if (!token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
+  const model = process.env.AGNES_CHAT_MODEL ?? "agnes-2.5-flash";
   try {
-    const response = await fetch((baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl) + "/v1/chat/completions", {
+    const response = await fetch((process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\\/$/, "") + "/v1/chat/completions", {
       method: "POST",
       headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini", messages, temperature: 0.7, max_tokens: 1800 }),
+      body: JSON.stringify({ model, messages, temperature: 0.7, max_tokens: 1800, stream: false }),
       signal: AbortSignal.timeout(45000)
     });
-    const result = await response.json() as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
-    if (!response.ok) return reply.code(502).send({ error: "AI_UPSTREAM_ERROR", message: "AI 服务暂时不可用，请稍后重试。" });
-    const answer = result.choices?.[0]?.message?.content;
+    const result = await response.json() as { choices?: Array<{ message?: { content?: string | Array<{ type?: string; text?: string }> } }>; error?: { message?: string } };
+    if (!response.ok) {
+      request.log.warn({ status: response.status, providerError: result.error?.message }, "Agnes chat API rejected request");
+      return reply.code(502).send({ error: "AI_UPSTREAM_ERROR", message: "Agnes 对话服务暂时不可用，请检查模型权限或额度。" });
+    }
+    const rawAnswer = result.choices?.[0]?.message?.content;
+    const answer = typeof rawAnswer === "string" ? rawAnswer : Array.isArray(rawAnswer) ? rawAnswer.map((part) => part.text ?? "").join("") : "";
     if (!answer) return reply.code(502).send({ error: "AI_EMPTY_RESPONSE" });
-    return { answer, model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini" };
+    return { answer, model };
+
   } catch (error) {
     request.log.warn({ error }, "AI generation failed");
     return reply.code(502).send({ error: "AI_REQUEST_FAILED", message: "AI 请求失败，请检查模型开通状态和可用额度。" });
