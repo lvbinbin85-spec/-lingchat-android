@@ -13,7 +13,7 @@
 
 - `DATABASE_URL`：Neon PostgreSQL 连接串，必须保密。
 - `JWT_SECRET`：至少 32 个字符的随机密钥。
-- `CORS_ORIGIN`：允许访问 API 的前端来源，按实际域名配置。
+- `CORS_ORIGIN`：仅在浏览器 Web 客户端跨域访问时配置，填写逗号分隔的精确来源域名；当前 Render 服务未配置此变量。原生 Android 客户端不受浏览器 CORS 限制。
 
 ## AI 对话与图片生成（Agnes）
 
