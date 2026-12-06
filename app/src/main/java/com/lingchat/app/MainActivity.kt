@@ -489,13 +489,18 @@ private fun clearCloudSession(prefs: android.content.SharedPreferences) {
         .apply()
 }
 
-private suspend fun cloudRequest(path: String, token: String, method: String = "GET", payload: JSONObject? = null): JSONObject =
-    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+private suspend fun cloudRequest(
+    path: String,
+    token: String,
+    method: String = "GET",
+    payload: JSONObject? = null,
+    readTimeoutMs: Int = 20000
+): JSONObject = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val c = java.net.URL(API_BASE_URL + path).openConnection() as java.net.HttpURLConnection
         try {
             c.requestMethod = method
             c.connectTimeout = 15000
-            c.readTimeout = 20000
+            c.readTimeout = readTimeoutMs
             c.setRequestProperty("Accept", "application/json")
             c.setRequestProperty("Authorization", "Bearer $token")
             if (payload != null) {
@@ -1464,6 +1469,7 @@ private fun AssistantScreen(session: CloudSession) {
     var aiMode by remember { mutableStateOf("chat") }
     var videoDuration by remember { mutableStateOf(5) }
     var videoAspectRatio by remember { mutableStateOf("16:9") }
+    var imageSize by remember { mutableStateOf("1024x1024") }
     var videoImageUrl by remember { mutableStateOf("") }
     var showVideoConfirm by remember { mutableStateOf(false) }
     var videoServiceEnabled by remember { mutableStateOf(false) }
@@ -1477,7 +1483,7 @@ private fun AssistantScreen(session: CloudSession) {
         mutableStateOf(
             listOf(
                 ChatMessage("你好，我是夏小集 AI 助手。", false, "现在"),
-                ChatMessage("可以直接问答，也可以使用总结、翻译、智能回复和 AI 生图。", false, "现在")
+                ChatMessage("可以直接问答、总结、翻译、智能回复，也可以使用 AI 生图和 AI 生视频。", false, "现在")
             )
         )
     }
@@ -1506,17 +1512,28 @@ private fun AssistantScreen(session: CloudSession) {
                     FilterChip(selected = aiMode == mode, onClick = { aiMode = mode }, label = { Text(label, fontSize = 11.sp) })
                 }
             }
+            if (aiMode == "image") {
+                Column(Modifier.fillMaxWidth().background(White).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    Text("图片比例", color = Sub, fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("1024x1024" to "正方形", "1536x1024" to "横版", "1024x1536" to "竖版").forEach { (size, label) ->
+                            FilterChip(selected = imageSize == size, onClick = { imageSize = size }, label = { Text(label, fontSize = 11.sp) })
+                        }
+                    }
+                    Text("使用 Agnes Image 2.5 Flash 生成，生成完成后可打开图片。", color = Sub, fontSize = 10.sp)
+                }
+            }
             if (aiMode == "video") {
                 Column(Modifier.fillMaxWidth().background(White).padding(horizontal = 10.dp, vertical = 6.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("时长", color = Sub, fontSize = 11.sp)
-                        listOf(5, 10).forEach { seconds -> FilterChip(selected = videoDuration == seconds, onClick = { videoDuration = seconds }, label = { Text("${seconds}秒", fontSize = 11.sp) }) }
+                        listOf(5, 8, 10, 12).forEach { seconds -> FilterChip(selected = videoDuration == seconds, onClick = { videoDuration = seconds }, label = { Text("${seconds}秒", fontSize = 11.sp) }) }
                         Spacer(Modifier.width(8.dp))
                         Text("比例", color = Sub, fontSize = 11.sp)
                         listOf("16:9", "9:16", "1:1").forEach { ratio -> FilterChip(selected = videoAspectRatio == ratio, onClick = { videoAspectRatio = ratio }, label = { Text(ratio, fontSize = 10.sp) }) }
                     }
-                    OutlinedTextField(value = videoImageUrl, onValueChange = { videoImageUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("可选：参考图片 HTTPS 地址") })
-                    Text(if (videoServiceEnabled) "腾讯云混元 1.5 · 720P。生成会消耗云端额度或产生费用。" else "视频生成服务尚未开通；需要单独启用腾讯云 MPS，当前不会触发付费任务。", color = Sub, fontSize = 10.sp)
+                    OutlinedTextField(value = videoImageUrl, onValueChange = { videoImageUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("可选：公开 HTTPS 图片地址，用于图生视频") })
+                    Text(if (videoServiceEnabled) "Agnes Video 2.5 Flash · 720P · 文生视频 / 首帧图生视频" else "视频服务暂不可用，请稍后重试或检查模型权限。", color = Sub, fontSize = 10.sp)
                 }
             }
             Row(Modifier.fillMaxWidth().background(White).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1543,7 +1560,13 @@ private fun AssistantScreen(session: CloudSession) {
                             scope.launch {
                                 try {
                                     if (aiMode == "image") {
-                                        val result = cloudRequest("/v1/ai/image", session.accessToken, "POST", JSONObject().put("prompt", q).put("size", "1024x1024"))
+                                        val result = cloudRequest(
+                                            "/v1/ai/image",
+                                            session.accessToken,
+                                            "POST",
+                                            JSONObject().put("prompt", q).put("size", imageSize),
+                                            readTimeoutMs = 180000
+                                        )
                                         messages = messages + ChatMessage("AI 图片已生成，点击打开查看。", false, "现在", null, "IMAGE", result.optString("key"))
                                     } else {
                                         val history = JSONArray()
@@ -1570,7 +1593,7 @@ private fun AssistantScreen(session: CloudSession) {
     if (showVideoConfirm) AlertDialog(
         onDismissRequest = { showVideoConfirm = false },
         title = { Text("确认生成 AI 视频") },
-        text = { Text("将调用腾讯云混元 1.5 生成 ${videoDuration} 秒、${videoAspectRatio}、720P 视频。当前公开参考价约 ¥0.30/秒，预计 ¥${String.format("%.2f", videoDuration * 0.30)}；体验额度可抵扣，最终以账户实际计费为准。") },
+        text = { Text("将调用 Agnes Video 2.5 Flash 生成 ${videoDuration} 秒、${videoAspectRatio}、720P 视频。平台促销、账号额度和计费规则可能变化；提交任务可能消耗额度或产生费用，请以 Agnes 控制台显示为准。") },
         confirmButton = {
             TextButton(enabled = !sending, onClick = {
                 showVideoConfirm = false
