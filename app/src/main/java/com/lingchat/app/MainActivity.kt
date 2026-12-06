@@ -117,7 +117,8 @@ private data class Conversation(
     val time: String,
     val avatar: String,
     val unread: Int = 0,
-    val group: Boolean = false
+    val group: Boolean = false,
+    val avatarUrl: String? = null
 )
 private data class MessageSearchResult(
     val messageId: String,
@@ -275,14 +276,19 @@ private fun XiaXiaoJiApp() {
                     val item = arr.getJSONObject(i)
                     val members = item.optJSONArray("members") ?: JSONArray()
                     var title = item.optString("title", "群聊")
+                    var avatarUrl: String? = null
                     if (!item.optBoolean("isGroup")) {
                         for (j in 0 until members.length()) {
                             val u = members.getJSONObject(j).optJSONObject("user") ?: continue
-                            if (u.optString("id") != signedIn.userId) { title = u.optString("displayName", title); break }
+                            if (u.optString("id") != signedIn.userId) {
+                                title = u.optString("displayName", title)
+                                avatarUrl = u.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
+                                break
+                            }
                         }
                     }
                     val last = item.optJSONArray("messages")?.optJSONObject(0)
-                    add(Conversation(item.getString("id"), title, last?.optString("content") ?: "开始聊天吧", "云端", title.take(1), unread = item.optInt("unreadCount"), group = item.optBoolean("isGroup")))
+                    add(Conversation(item.getString("id"), title, last?.optString("content") ?: "开始聊天吧", "云端", title.take(1), unread = item.optInt("unreadCount"), group = item.optBoolean("isGroup"), avatarUrl = avatarUrl))
                 }
             }
             conversations = refreshed
@@ -481,7 +487,7 @@ private fun XiaXiaoJiApp() {
                                     try {
                                         val result = cloudRequest("/v1/conversations", signedIn.accessToken, "POST", JSONObject().put("participantIds", JSONArray().put(friend.id)))
                                         val item = result.getJSONObject("conversation")
-                                        val chat = Conversation(item.getString("id"), friend.displayName, "开始聊天吧", "刚刚", friend.displayName.take(1))
+                                        val chat = Conversation(item.getString("id"), friend.displayName, "开始聊天吧", "刚刚", friend.displayName.take(1), avatarUrl = friend.avatarUrl)
                                         conversations = listOf(chat) + conversations.filterNot { it.id == chat.id }
                                         activeChat = chat
                                     } catch (e: Exception) { syncMessage = e.message ?: "创建会话失败" }
@@ -507,6 +513,8 @@ private fun XiaXiaoJiApp() {
                         MainTab.Me -> MeScreen(
                             displayName = signedIn.displayName,
                             accountId = signedIn.identifier,
+                            avatarUrl = signedIn.avatarUrl,
+                            accessToken = signedIn.accessToken,
                             onLogout = {
                                 clearCloudSession(prefs)
                                 activeAccount = null
@@ -874,10 +882,10 @@ private fun LocalPreviewNote() {
 }
 
 @Composable
-private fun MessagesHeader(displayName: String, onOpenProfile: () -> Unit, onNewChat: () -> Unit) {
+private fun MessagesHeader(displayName: String, avatarUrl: String?, accessToken: String, onOpenProfile: () -> Unit, onNewChat: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(AppBg).padding(horizontal = 17.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(onClick = onOpenProfile), verticalAlignment = Alignment.CenterVertically) {
-            Avatar(displayName, 46, Color(0xFF347A68))
+            Avatar(displayName, 46, Color(0xFF347A68), imageUrl = avatarUrl, accessToken = accessToken)
             Spacer(Modifier.width(12.dp))
             Column {
                 Text(displayName, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -932,7 +940,7 @@ private fun MessagesScreen(
     var messageSearchError by remember { mutableStateOf("") }
     val searchScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
-        MessagesHeader(displayName = session.displayName, onOpenProfile = onOpenProfile, onNewChat = onNewChat)
+        MessagesHeader(displayName = session.displayName, avatarUrl = session.avatarUrl, accessToken = session.accessToken, onOpenProfile = onOpenProfile, onNewChat = onNewChat)
         Row(Modifier.fillMaxWidth().background(Color(0xFF1C2B26)).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(6.dp).background(Green, CircleShape))
             Spacer(Modifier.width(7.dp))
@@ -971,6 +979,7 @@ private fun MessagesScreen(
                     isPinned = conversation.id in pinnedConversationIds,
                     isMuted = conversation.id in mutedConversationIds,
                     isHidden = false,
+                    accessToken = session.accessToken,
                     onTogglePin = { onTogglePin(conversation.id) },
                     onToggleMute = { onToggleMute(conversation.id) },
                     onToggleHidden = { onToggleHidden(conversation.id) },
@@ -992,6 +1001,7 @@ private fun MessagesScreen(
                         isPinned = conversation.id in pinnedConversationIds,
                         isMuted = conversation.id in mutedConversationIds,
                         isHidden = true,
+                        accessToken = session.accessToken,
                         onTogglePin = { onTogglePin(conversation.id) },
                         onToggleMute = { onToggleMute(conversation.id) },
                         onToggleHidden = { onToggleHidden(conversation.id) },
@@ -1119,6 +1129,7 @@ private fun ConversationRow(
     isPinned: Boolean,
     isMuted: Boolean,
     isHidden: Boolean,
+    accessToken: String,
     onTogglePin: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleHidden: () -> Unit,
@@ -1129,7 +1140,7 @@ private fun ConversationRow(
         Modifier.fillMaxWidth().background(if (isPinned) Color(0xFF26352F) else White).clickable(onClick = onClick).padding(horizontal = 15.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(conversation.avatar, 50, avatarColor(conversation.id))
+        Avatar(conversation.avatar, 50, avatarColor(conversation.id), imageUrl = conversation.avatarUrl, accessToken = accessToken)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1250,7 +1261,7 @@ private fun ContactsScreen(
                 Text("新的朋友（${requests.size}）", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
                 requests.forEach { request ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(request.sender.displayName, 40, avatarColor(request.sender.id))
+                        Avatar(request.sender.displayName, 40, avatarColor(request.sender.id), imageUrl = request.sender.avatarUrl, accessToken = session.accessToken)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(request.sender.displayName, color = Ink, fontSize = 14.sp)
@@ -1266,7 +1277,7 @@ private fun ContactsScreen(
                                     friends = buildList {
                                         for (i in 0 until refreshedArray.length()) {
                                             val u = refreshedArray.getJSONObject(i)
-                                            add(CloudFriend(u.getString("id"), u.optString("identifier"), u.optString("displayName")))
+                                            add(CloudFriend(u.getString("id"), u.optString("identifier"), u.optString("displayName"), avatarUrl = u.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }))
                                         }
                                     }
                                     notice = "已添加好友"
@@ -1298,7 +1309,7 @@ private fun ContactsScreen(
             else LazyColumn {
                 items(friends, key = { it.id }) { friend ->
                     Row(Modifier.fillMaxWidth().clickable { onCreateChat(friend) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(friend.displayName, 42, avatarColor(friend.id))
+                        Avatar(friend.displayName, 42, avatarColor(friend.id), imageUrl = friend.avatarUrl, accessToken = session.accessToken)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1465,7 +1476,7 @@ private fun ContactsScreen(
                             results = buildList {
                                 for (i in 0 until arr.length()) {
                                     val u = arr.getJSONObject(i)
-                                    add(CloudFriend(u.getString("id"), u.optString("identifier"), u.optString("displayName")))
+                                    add(CloudFriend(u.getString("id"), u.optString("identifier"), u.optString("displayName"), avatarUrl = u.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }))
                                 }
                             }
                         } catch (e: Exception) { notice = e.message ?: "搜索失败" }
@@ -3052,6 +3063,8 @@ private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null
 private fun MeScreen(
     displayName: String,
     accountId: String,
+    avatarUrl: String?,
+    accessToken: String,
     onLogout: () -> Unit,
     onOpen: (String) -> Unit
 ) {
@@ -3076,7 +3089,7 @@ private fun MeScreen(
                         Modifier.fillMaxWidth().clickable { onOpen("个人资料") }.padding(horizontal = 15.dp, vertical = 15.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Avatar(displayName, 58, Color(0xFF347A68))
+                        Avatar(displayName, 58, Color(0xFF347A68), imageUrl = avatarUrl, accessToken = accessToken)
                         Spacer(Modifier.width(13.dp))
                         Column(Modifier.weight(1f)) {
                             Text(displayName, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -3481,7 +3494,7 @@ private fun MyQrCodeScreen(session: CloudSession, onBack: () -> Unit) {
                 .background(White, RoundedCornerShape(24.dp)).padding(horizontal = 22.dp, vertical = 26.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Avatar(session.displayName, 58, avatarColor(session.userId))
+            Avatar(session.displayName, 58, avatarColor(session.userId), imageUrl = session.avatarUrl, accessToken = session.accessToken)
             Spacer(Modifier.height(10.dp))
             Text(session.displayName, color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
             Text("夏小集号：${session.identifier}", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
@@ -3624,7 +3637,7 @@ private fun QrScanScreen(session: CloudSession, onBack: () -> Unit) {
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp).background(White, RoundedCornerShape(16.dp)).padding(15.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Avatar(friend.displayName, 48, avatarColor(friend.id))
+                Avatar(friend.displayName, 48, avatarColor(friend.id), imageUrl = friend.avatarUrl, accessToken = session.accessToken)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(friend.displayName, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
