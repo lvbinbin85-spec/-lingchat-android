@@ -2768,7 +2768,12 @@ private fun ChatScreen(
 
     }
     if (isRecording) {
-        VoiceRecordingOverlay(gestureMode = voiceGestureMode, elapsedSeconds = recordingElapsedSeconds)
+        VoiceRecordingOverlay(
+            gestureMode = voiceGestureMode,
+            elapsedSeconds = recordingElapsedSeconds,
+            onCancel = { finishVoiceRecording(cancel = true) },
+            onConvertToText = { finishVoiceRecording(convertToText = true) }
+        )
     }
     }
     if (showAsrModelDialog) {
@@ -3181,7 +3186,12 @@ private fun MoreActionsPanel(
 }
 
 @Composable
-private fun VoiceRecordingOverlay(gestureMode: String, elapsedSeconds: Int) {
+private fun VoiceRecordingOverlay(
+    gestureMode: String,
+    elapsedSeconds: Int,
+    onCancel: () -> Unit,
+    onConvertToText: () -> Unit
+) {
     Box(Modifier.fillMaxSize().background(Color(0xD9080A0D))) {
         Column(
             Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 18.dp),
@@ -3239,7 +3249,7 @@ private fun VoiceRecordingOverlay(gestureMode: String, elapsedSeconds: Int) {
                 Surface(
                     color = if (gestureMode == "CANCEL") Color(0xFF713D43) else Color(0xFF252A30),
                     shape = RoundedCornerShape(60.dp),
-                    modifier = Modifier.weight(1f).height(82.dp)
+                    modifier = Modifier.weight(1f).height(82.dp).clickable(onClick = onCancel)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text("取消", color = if (gestureMode == "CANCEL") Color.White else Color(0xFFD6DCE1), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -3248,7 +3258,7 @@ private fun VoiceRecordingOverlay(gestureMode: String, elapsedSeconds: Int) {
                 Surface(
                     color = if (gestureMode == "TEXT") Color(0xFF2B7658) else Color(0xFF252A30),
                     shape = RoundedCornerShape(60.dp),
-                    modifier = Modifier.weight(1f).height(82.dp)
+                    modifier = Modifier.weight(1f).height(82.dp).clickable(onClick = onConvertToText)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text("转文字", color = if (gestureMode == "TEXT") Color.White else Color(0xFFD6DCE1), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
