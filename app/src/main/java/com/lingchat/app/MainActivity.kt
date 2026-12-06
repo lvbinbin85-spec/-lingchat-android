@@ -2571,12 +2571,13 @@ private fun ChatScreen(
                                 }
                                 MotionEvent.ACTION_MOVE -> {
                                     if (isRecording) {
-                                        val screenWidth = context.resources.displayMetrics.widthPixels.toFloat()
+                                        val density = context.resources.displayMetrics.density
+                                        val horizontalTravel = event.rawX - voiceTouchStartX
                                         voiceGestureMode = when {
-                                            event.rawY < voiceTouchStartY - 100f * context.resources.displayMetrics.density -> "CANCEL"
-                                            event.rawX < screenWidth * 0.34f -> "CANCEL"
-                                            event.rawX > screenWidth * 0.66f -> "TEXT"
-                                            else -> "SEND"
+                                            event.rawY < voiceTouchStartY - 100f * density -> "CANCEL"
+                                            horizontalTravel <= -52f * density -> "CANCEL"
+                                            horizontalTravel >= 52f * density -> "TEXT"
+                                            else -> voiceGestureMode
                                         }
                                     }
                                     true
@@ -3212,10 +3213,24 @@ private fun VoiceRecordingOverlay(gestureMode: String, elapsedSeconds: Int) {
                 }
             }
             Spacer(Modifier.height(22.dp))
-            Text("松手 发送", color = Color(0xFFE7EAED), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                when (gestureMode) {
+                    "CANCEL" -> "松手 取消录音"
+                    "TEXT" -> "松手转为文字"
+                    else -> "松手 发送语音"
+                },
+                color = if (gestureMode == "TEXT") Color(0xFF8BE4B7) else Color(0xFFE7EAED),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold
+            )
             Text("${elapsedSeconds}″", color = Color(0xFFAEB7BE), fontSize = 13.sp, modifier = Modifier.padding(top = 7.dp))
             Spacer(Modifier.height(8.dp))
-            Text("向左滑动取消  ·  向右滑动转文字", color = Color(0xFF929DA6), fontSize = 11.sp)
+            Text(
+                if (gestureMode == "TEXT") "识别后放入输入框，不会自动发送"
+                else "向左滑动取消  ·  向右滑动转文字",
+                color = Color(0xFF929DA6),
+                fontSize = 11.sp
+            )
             Spacer(Modifier.weight(1f))
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 48.dp),
