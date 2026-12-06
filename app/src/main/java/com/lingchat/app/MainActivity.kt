@@ -204,45 +204,47 @@ private fun XiaXiaoJiApp() {
         )
         else -> {
             Column(Modifier.fillMaxSize().background(AppBg)) {
-                when (selectedTab) {
-                    MainTab.Messages -> MessagesScreen(
-                        conversations = conversations,
-                        onOpenChat = { activeChat = it },
-                        onSearchResult = { activeChat = it },
-                        onNewChat = { selectedTab = MainTab.Contacts },
-                        notice = syncMessage
-                    )
-                    MainTab.Contacts -> ContactsScreen(
-                        session = signedIn,
-                        onCreateChat = { friend ->
-                            scope.launch {
-                                try {
-                                    val result = cloudRequest("/v1/conversations", signedIn.accessToken, "POST", JSONObject().put("participantIds", JSONArray().put(friend.id)))
-                                    val item = result.getJSONObject("conversation")
-                                    val chat = Conversation(item.getString("id"), friend.displayName, "开始聊天吧", "刚刚", friend.displayName.take(1))
-                                    conversations = listOf(chat) + conversations.filterNot { it.id == chat.id }
-                                    activeChat = chat
-                                } catch (e: Exception) { syncMessage = e.message ?: "创建会话失败" }
-                            }
-                        },
-                        onOpenDetail = { detailTitle = it }
-                    )
-                    MainTab.Discover -> DiscoverScreen(
-                        moments = moments,
-                        onMomentsChange = { moments = it },
-                        onOpen = { detailTitle = it }
-                    )
-                    MainTab.Assistant -> AssistantScreen()
-                    MainTab.Me -> MeScreen(
-                        displayName = signedIn.displayName,
-                        accountId = signedIn.identifier,
-                        onLogout = {
-                            clearCloudSession(prefs)
-                            activeAccount = null
-                        },
-                        onWallet = { showWallet = true },
-                        onOpen = { detailTitle = it }
-                    )
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when (selectedTab) {
+                        MainTab.Messages -> MessagesScreen(
+                            conversations = conversations,
+                            onOpenChat = { activeChat = it },
+                            onSearchResult = { activeChat = it },
+                            onNewChat = { selectedTab = MainTab.Contacts },
+                            notice = syncMessage
+                        )
+                        MainTab.Contacts -> ContactsScreen(
+                            session = signedIn,
+                            onCreateChat = { friend ->
+                                scope.launch {
+                                    try {
+                                        val result = cloudRequest("/v1/conversations", signedIn.accessToken, "POST", JSONObject().put("participantIds", JSONArray().put(friend.id)))
+                                        val item = result.getJSONObject("conversation")
+                                        val chat = Conversation(item.getString("id"), friend.displayName, "开始聊天吧", "刚刚", friend.displayName.take(1))
+                                        conversations = listOf(chat) + conversations.filterNot { it.id == chat.id }
+                                        activeChat = chat
+                                    } catch (e: Exception) { syncMessage = e.message ?: "创建会话失败" }
+                                }
+                            },
+                            onOpenDetail = { detailTitle = it }
+                        )
+                        MainTab.Discover -> DiscoverScreen(
+                            moments = moments,
+                            onMomentsChange = { moments = it },
+                            onOpen = { detailTitle = it }
+                        )
+                        MainTab.Assistant -> AssistantScreen()
+                        MainTab.Me -> MeScreen(
+                            displayName = signedIn.displayName,
+                            accountId = signedIn.identifier,
+                            onLogout = {
+                                clearCloudSession(prefs)
+                                activeAccount = null
+                            },
+                            onWallet = { showWallet = true },
+                            onOpen = { detailTitle = it }
+                        )
+                    }
                 }
                 BottomNavigationBar(selectedTab) { selectedTab = it }
             }
