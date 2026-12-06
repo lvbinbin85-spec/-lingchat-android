@@ -209,6 +209,14 @@ jobs:
           message_id=$(printf '%s' "$message" | jq -r '.message.id')
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/messages/$message_id/recall" \
             -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.message.recalledAt != null'
+          curl --fail --silent --show-error -X PATCH "http://127.0.0.1:8080/v1/friends/$SECOND_ID/profile" \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"blocked":true}' > /dev/null
+          blocked_status=$(curl --silent --output /tmp/blocked-message.json --write-out "%{http_code}" -X POST "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"content":"屏蔽测试"}')
+          test "$blocked_status" = "403"
+          jq -e '.error == "DIRECT_MESSAGE_BLOCKED"' /tmp/blocked-message.json
+          curl --fail --silent --show-error -X PATCH "http://127.0.0.1:8080/v1/friends/$SECOND_ID/profile" \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"blocked":false}' > /dev/null
       - name: Verify optional AI and media services fail closed when unconfigured
         run: |
           set -euo pipefail
