@@ -737,7 +737,14 @@ app.get("/v1/media/download-url", async (request, reply) => {
   const url = await getSignedUrl(client, new GetObjectCommand({ Bucket: bucket, Key: query.data }), { expiresIn: 300 });
   return { url, expiresIn: 300 };
 });
-const aiChatSchema = z.object({ prompt: z.string().trim().min(1).max(8000) });
+const aiChatSchema = z.object({
+  prompt: z.string().trim().min(1).max(8000),
+  mode: z.enum(["chat", "summary", "translate", "smart_reply"]).default("chat"),
+  history: z.array(z.object({
+    role: z.enum(["user", "assistant"]),
+    content: z.string().max(8000)
+  })).max(20).optional()
+});
 
 app.post("/v1/ai/chat", async (request, reply) => {
   const userId = await authenticate(request, reply);
@@ -754,7 +761,15 @@ app.post("/v1/ai/chat", async (request, reply) => {
       body: JSON.stringify({
         model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini",
         messages: [
-          { role: "system", content: "你是夏小集的AI助手。请使用简体中文，回答准确、友善、清晰；不确定时明确说明，不编造事实。" },
+          { role: "system", content: parsed.data.mode === "summary"
+            ? "你是夏小集的内容总结助手。提炼重点、结论与待办，使用简洁的简体中文，不添加原文没有的信息。"
+            : parsed.data.mode === "translate"
+              ? "你是夏小集的翻译助手。准确翻译用户内容，尽量保留语气、格式和专有名词；未指定目标语言时根据上下文判断或询问。"
+              : parsed.data.mode === "smart_reply"
+                ? "你是夏小集的智能回复助手。根据对话上下文生成三条自然、简短、语气不同的回复建议，不要替用户发送。"
+                : "你是夏小集的AI助手。请使用简体中文，回答准确、友善、清晰；不确定时明确说明，不编造事实。"
+          },
+          ...(parsed.data.history ?? []).slice(-20),
           { role: "user", content: parsed.data.prompt }
         ],
         temperature: 0.7,
