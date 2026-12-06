@@ -979,7 +979,7 @@ app.get("/v1/ai/video/:jobId", async (request, reply) => {
     const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
     if (storage && bucket) downloadUrl = await getSignedUrl(storage, new GetObjectCommand({ Bucket: bucket, Key: job.videoObjectKey }), { expiresIn: 3600 });
   }
-  return { job: { id: job.id, status: job.status, duration: job.duration, aspectRatio: job.aspectRatio, resolution: job.resolution, downloadUrl, failureMessage: job.failureMessage } };
+  return { job: { id: job.id, status: job.status, duration: job.duration, aspectRatio: job.aspectRatio, resolution: job.resolution, key: job.videoObjectKey, downloadUrl, failureMessage: job.failureMessage } };
 });
 const aiChatSchema = z.object({
   prompt: z.string().trim().min(1).max(8000),
