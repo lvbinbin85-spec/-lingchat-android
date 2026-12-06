@@ -312,7 +312,33 @@ private fun XiaXiaoJiApp() {
 
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val storagePrefix = remember(signedIn.userId) { accountStoragePrefix(signedIn.userId) }
-    var conversations by remember(storagePrefix) { mutableStateOf(emptyList<Conversation>()) }
+    val cloudConversationsKey = storagePrefix + "_cloud_conversations"
+    var conversations by remember(storagePrefix) {
+        val cached = runCatching {
+            val array = JSONArray(prefs.getString(cloudConversationsKey, "[]"))
+            buildList {
+                for (index in 0 until array.length()) {
+                    val item = array.getJSONObject(index)
+                    add(
+                        Conversation(
+                            id = item.optString("id"),
+                            name = item.optString("name"),
+                            preview = item.optString("preview"),
+                            time = item.optString("time"),
+                            avatar = item.optString("avatar"),
+                            unread = item.optInt("unread"),
+                            group = item.optBoolean("group"),
+                            avatarUrl = item.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+        mutableStateOf(cached)
+    }
+    SideEffect {
+        prefs.edit().putString(cloudConversationsKey, encodeConversations(conversations)).apply()
+    }
     var pinnedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_pinned_conversations", emptySet())?.toSet() ?: emptySet()) }
     var mutedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_muted_conversations", emptySet())?.toSet() ?: emptySet()) }
     var hiddenConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_hidden_conversations", emptySet())?.toSet() ?: emptySet()) }
@@ -2170,7 +2196,13 @@ private fun ChatScreen(
     onSend: (String, List<ChatMessage>) -> Unit
 ) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var draft by remember(conversation.id) { mutableStateOf("") }
+    val chatDraftKey = "chat_draft_${session.userId}_${conversation.id}"
+    var draft by remember(conversation.id, session.userId) {
+        mutableStateOf(appPrefs.getString(chatDraftKey, "").orEmpty())
+    }
+    SideEffect {
+        appPrefs.edit().putString(chatDraftKey, draft).apply()
+    }
     var showEmojiPanel by remember(conversation.id) { mutableStateOf(false) }
     var showMorePanel by remember(conversation.id) { mutableStateOf(false) }
     var morePanelPage by remember(conversation.id) { mutableIntStateOf(0) }
@@ -4142,6 +4174,7 @@ private fun encodeConversations(items: List<Conversation>): String {
                 .put("avatar", item.avatar)
                 .put("unread", item.unread)
                 .put("group", item.group)
+                .put("avatarUrl", item.avatarUrl)
         )
     }
     return array.toString()
