@@ -1,62 +1,68 @@
-# 夏小集外部服务接入清单
+# 夏小集外部服务与密钥配置
 
-本文件记录真实支付、推送、通话和生成式媒体服务的接入要求。密钥只应放在 Render 环境变量或相应服务的密钥管理功能中，不要提交到 GitHub，也不要直接写进 Android 客户端。
+本文以当前 `server/src/server.ts` 的实际实现为准。密钥只放在 Render 环境变量中，不要提交到 GitHub，也不要写入 Android 客户端。
 
-## 已接入的基础设施
+## 当前后端实际接入
 
-- Neon PostgreSQL：用户、好友、会话、消息、动态、收藏、钱包账本和视频生成任务。
-- Neon 私有对象存储：聊天附件、AI 图片和生成视频的长期保存。
-- Neon AI Gateway：AI 问答、总结、翻译、智能回复；AI 图片生成使用 Responses API 图像工具。
-- Render：托管后端 API。
+- **Render**：托管 Fastify API。
+- **Neon PostgreSQL**：账号、好友、会话、消息、动态、收藏及视频任务等数据。
+- **S3 兼容对象存储**：聊天媒体和 AI 生成媒体；当前后端通过 AWS SDK 访问配置的 S3 endpoint。
+- **Agnes AI**：当前代码中的聊天、图片生成和视频任务供应商。后端请求 Agnes API，不是 Neon AI Gateway，也不是 OpenAI API。
 
-## AI 问答与生图（CloudBase 内置模型）
+## Render 必需配置
 
-后端优先使用 CloudBase 内置模型，避免默认消耗独立 Neon AI Gateway 额度。需要在 Render 配置：
+- `DATABASE_URL`：Neon PostgreSQL 连接串，必须保密。
+- `JWT_SECRET`：至少 32 个字符的随机密钥。
+- `CORS_ORIGIN`：允许访问 API 的前端来源，按实际域名配置。
 
-- `CLOUDBASE_ENV_ID`：用户的 CloudBase 环境 ID
-- `TENCENTCLOUD_SECRET_ID`
-- `TENCENTCLOUD_SECRET_KEY`
-- `XIA_XIAOJI_AI_PROVIDER=cloudbase`
-- 可选 `CLOUDBASE_TEXT_MODEL=hy4`（默认 `hy4`）
+## AI 对话与图片生成（Agnes）
 
-还需在 CloudBase 控制台启用 `cloudbase` 模型分组中的目标文本模型，以及 `hy-image-v3.5-preview` 生图模型。后端每次调用前会核对模型是否已启用，不会擅自替用户开启模型。图片生成返回的临时 URL 会立即转存到 Neon 私有对象存储。
+- `AGNES_API_KEY`：Agnes API 密钥。
+- `AGNES_BASE_URL`：可选，默认 `https://apihub.agnes-ai.com`。
+- `AGNES_CHAT_MODEL`：可选，默认 `agnes-3.0-flash`。
+- `AGNES_IMAGE_MODEL`：可选，默认 `agnes-image-2.5-flash`。
 
-CloudBase 免费体验环境的资源点额度有限；资源点耗尽或环境到期时服务会受限。不要开启超限按量计费，先使用体验额度并观察实际消耗。
+后端的聊天接口调用 Agnes Chat Completions；图片接口调用 Agnes Images API，并把生成结果转存到配置的私有对象存储。模型权限、账号额度和供应商价格应在 Agnes 控制台核实。
 
-## AI 视频生成（腾讯云媒体处理 MPS，可选付费服务）
+## AI 视频生成（Agnes，可选且默认关闭）
 
-后端已实现腾讯云 MPS 混元 1.5 任务提交、状态轮询和结果转存，但 MPS 是独立视频服务，不应假定 CloudBase 的 3000 资源点可以抵扣它。
+- `AGNES_VIDEO_ENABLED`：只有明确确认价格、额度和开通状态后，才允许设置为字符串 `true`；默认保持关闭。
+- `AGNES_VIDEO_MODEL`：可选，默认 `agnes-video-2.5-flash`。
+- 视频生成依赖 `AGNES_API_KEY` 和对象存储配置。创建任务和轮询结果会调用 Agnes 服务，可能产生费用。
 
-默认保持关闭。只有在明确确认账户已开通 MPS、了解计费并同意启用后，才可在 Render 设置：
+不得为了测试而擅自打开视频开关。
 
-- `TENCENTCLOUD_SECRET_ID`
-- `TENCENTCLOUD_SECRET_KEY`
-- `TENCENTCLOUD_REGION`（必填，必须与你实际选择的腾讯云地域一致）
-- `XIA_XIAOJI_ALLOW_PAID_VIDEO=true`（必须明确启用）
+## 对象存储（S3 兼容）
 
-未设置最后一个开关时，服务端会拒绝创建视频任务，不会产生视频调用费用。
-## 支付与钱包
+- `AWS_ENDPOINT_URL_S3`：S3 兼容服务的 endpoint。
+- `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`：存储访问凭据。
+- `AWS_REGION`：可选，默认 `ap-southeast-1`。
+- `XIA_XIAOJI_STORAGE_BUCKET`：存储桶名称。
 
-钱包余额和账单读取、数据库账本已经建立。真实充值、提现、转账、红包、银行卡绑定还需要：
+当前后端使用 S3 PutObject/GetObject 和预签名下载 URL。存储桶应设为私有，并按最小权限原则发放凭据。
 
-- 微信支付或支付宝商户账号及应用/商户 ID
-- 商户 API 证书、私钥和回调配置
-- 对应支付产品开通及合规审核
+## 其他运行配置
 
-未完成这些步骤前，不会开放真实资金操作，也不会生成虚假的交易记录。
+- `PORT`：可选，默认 8080；Render 通常会注入。
+- `HOST`：可选，默认 `0.0.0.0`。
+- `TENCENTCLOUD_SECRET_ID`、`TENCENTCLOUD_SECRET_KEY`、`TENCENTCLOUD_REGION`：当前源代码未引用，不应仅因旧文档提及就配置或轮换。
 
-## 消息推送
+## Neon AI Gateway 与 OpenAI
 
-需要 Firebase 项目、Android 应用包名匹配、Firebase 配置文件，以及服务端 FCM 凭据。当前应用内通知设置是本机设置，不等于远程推送。
+Neon AI Gateway 已在 Neon 项目侧启用，但当前服务端代码没有通过它发送模型请求。当前代码也没有读取 `OPENAI_API_KEY`。因此，现阶段不需要为了现有 AI 功能创建 OpenAI API Key，也不能把“Neon AI Gateway 已启用”描述为“夏小集 AI 已经经由 Gateway 调用”。
 
-## 语音与视频通话
+若未来决定迁移到 Neon AI Gateway 或 OpenAI，应先实现并测试明确的供应商适配层，再更新密钥、成本控制、错误处理和文档；不得在没有代码调用的情况下宣称已接通。
 
-需要接入实时音视频（RTC）供应商，例如腾讯云 TRTC 或 Agora，并配置 App ID、服务端密钥、短期用户 Token 签发和必要的 TURN/网络穿透服务。未配置前不显示“已接通”的假通话。
+## 尚未接入的外部能力
 
-## 手机号短信验证
+- **远程推送**：需要 Firebase/FCM 项目、应用标识匹配和服务端凭据；当前本机通知设置不等于远程推送。
+- **语音/视频通话**：需要 RTC 供应商、服务端 Token 签发及网络穿透配置；当前不能宣称已完成实时通话。
+- **短信/邮箱验证**：需要供应商账号、签名/模板和合规配置；当前账号标识不代表手机号或邮箱已验证。
+- **真实支付**：需要合规支付服务商、商户开通、证书和回调验签；当前钱包旧数据与支付能力必须分开处理。未完成前不开放真实资金操作。
 
-需要短信服务商账号、签名、模板和发送资质；中国大陆短信还需要符合当地实名与签名模板审核要求。当前登录不应被描述为已完成短信验证码验证。
+## 安全原则
 
-## Neon AI Gateway 额度
-
-Neon AI Gateway 的 API 凭据已保存到 Render。模型可用性和实际调用仍取决于 Neon 项目是否开通对应模型并有可用 AI credits。
+1. 不在聊天、日志、提交记录或客户端中暴露密钥和数据库连接串。
+2. 不擅自开启可能收费的模型、视频或存储套餐。
+3. 生产迁移前创建并核验可恢复的数据库备份。
+4. 对外发布前验证鉴权、访问控制、速率限制、媒体私有权限和错误日志脱敏。
