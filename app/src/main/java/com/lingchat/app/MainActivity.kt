@@ -2652,6 +2652,7 @@ private fun ChatScreen(
             }
         }
 
+    }
     if (showAsrModelDialog) {
         AlertDialog(
             onDismissRequest = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false },
