@@ -1357,6 +1357,13 @@ private fun AssistantScreen(session: CloudSession) {
     var videoAspectRatio by remember { mutableStateOf("16:9") }
     var videoImageUrl by remember { mutableStateOf("") }
     var showVideoConfirm by remember { mutableStateOf(false) }
+    var videoServiceEnabled by remember { mutableStateOf(false) }
+    LaunchedEffect(session.accessToken) {
+        try {
+            val capabilities = cloudRequest("/v1/ai/capabilities", session.accessToken).optJSONObject("capabilities")
+            videoServiceEnabled = capabilities?.optBoolean("aiVideo") == true
+        } catch (_: Exception) { videoServiceEnabled = false }
+    }
     var messages by remember {
         mutableStateOf(
             listOf(
@@ -1400,7 +1407,7 @@ private fun AssistantScreen(session: CloudSession) {
                         listOf("16:9", "9:16", "1:1").forEach { ratio -> FilterChip(selected = videoAspectRatio == ratio, onClick = { videoAspectRatio = ratio }, label = { Text(ratio, fontSize = 10.sp) }) }
                     }
                     OutlinedTextField(value = videoImageUrl, onValueChange = { videoImageUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("可选：参考图片 HTTPS 地址") })
-                    Text("腾讯云混元 1.5 · 720P。生成会消耗云端额度或产生费用。", color = Sub, fontSize = 10.sp)
+                    Text(if (videoServiceEnabled) "腾讯云混元 1.5 · 720P。生成会消耗云端额度或产生费用。" else "视频生成服务尚未开通；需要单独启用腾讯云 MPS，当前不会触发付费任务。", color = Sub, fontSize = 10.sp)
                 }
             }
             Row(Modifier.fillMaxWidth().background(White).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1413,7 +1420,7 @@ private fun AssistantScreen(session: CloudSession) {
                 )
                 Spacer(Modifier.width(8.dp))
                 Button(
-                    enabled = !sending,
+                    enabled = !sending && (aiMode != "video" || videoServiceEnabled),
                     onClick = {
                         if (draft.isNotBlank() && !sending) {
                             if (aiMode == "video") {
