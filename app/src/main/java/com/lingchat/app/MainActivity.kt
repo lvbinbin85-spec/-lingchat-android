@@ -278,6 +278,14 @@ private fun XiaXiaoJiApp() {
                                     } catch (e: Exception) { syncMessage = e.message ?: "创建会话失败" }
                                 }
                             },
+                            onOpenGroup = { group ->
+                                conversations = listOf(group) + conversations.filterNot { it.id == group.id }
+                                activeChat = group
+                            },
+                            onCreateGroup = { group ->
+                                conversations = listOf(group) + conversations.filterNot { it.id == group.id }
+                                activeChat = group
+                            },
                             onOpenDetail = { detailTitle = it }
                         )
                         MainTab.Discover -> DiscoverScreen(
@@ -804,6 +812,8 @@ private fun ConversationRow(
 private fun ContactsScreen(
     session: CloudSession,
     onCreateChat: (CloudFriend) -> Unit,
+    onOpenGroup: (Conversation) -> Unit,
+    onCreateGroup: (Conversation) -> Unit,
     onOpenDetail: (String) -> Unit
 ) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -814,6 +824,10 @@ private fun ContactsScreen(
     var notice by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
+    var showCreateGroup by remember { mutableStateOf(false) }
+    var groupTitle by remember { mutableStateOf("") }
+    var selectedMemberIds by remember { mutableStateOf(emptySet<String>()) }
+    var groupConversations by remember { mutableStateOf(emptyList<Conversation>()) }
     var friendMenuId by remember { mutableStateOf<String?>(null) }
     var profileTarget by remember { mutableStateOf<CloudFriend?>(null) }
     var deleteTarget by remember { mutableStateOf<CloudFriend?>(null) }
@@ -840,6 +854,17 @@ private fun ContactsScreen(
                     add(CloudFriendRequest(item.getString("id"), parseCloudFriend(sender)))
                 }
             }
+            val conversationData = cloudRequest("/v1/conversations", session.accessToken)
+            val conversationArray = conversationData.optJSONArray("conversations") ?: JSONArray()
+            groupConversations = buildList {
+                for (i in 0 until conversationArray.length()) {
+                    val item = conversationArray.getJSONObject(i)
+                    if (!item.optBoolean("isGroup")) continue
+                    val title = item.optString("title").ifBlank { "群聊" }
+                    val last = item.optJSONArray("messages")?.optJSONObject(0)?.optString("content") ?: "开始群聊吧"
+                    add(Conversation(item.optString("id"), title, last, "云端", title.take(1), group = true))
+                }
+            }
         } catch (e: Exception) { notice = e.message ?: "好友列表加载失败" }
     }
     Column(Modifier.fillMaxSize()) {
@@ -849,7 +874,7 @@ private fun ContactsScreen(
         }
         Column(Modifier.fillMaxSize().background(White)) {
             ContactShortcut("新的朋友", "＋") { showAdd = true }
-            ContactShortcut("群聊", "群") { onOpenDetail("群聊") }
+            ContactShortcut("群聊", "群") { showCreateGroup = true }
             ContactShortcut("标签", "标") { onOpenDetail("标签") }
             DividerLine()
             if (requests.isNotEmpty()) {
@@ -882,6 +907,22 @@ private fun ContactsScreen(
                     }
                 }
                 DividerLine()
+            }
+            Text("群聊（${groupConversations.size}）", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
+            if (groupConversations.isEmpty()) {
+                Text("还没有群聊，点击上方群聊入口创建", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            } else {
+                groupConversations.forEach { group ->
+                    Row(Modifier.fillMaxWidth().clickable { onOpenGroup(group) }.padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(group.avatar, 40, avatarColor(group.id))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(group.name, color = Ink, fontSize = 14.sp)
+                            Text(group.preview, color = Sub, fontSize = 11.sp, maxLines = 1)
+                        }
+                    }
+                    DividerLine()
+                }
             }
             Text("朋友（${friends.size}）", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
             if (friends.isEmpty()) EmptyMessage("还没有好友，点击右上角＋添加朋友")
