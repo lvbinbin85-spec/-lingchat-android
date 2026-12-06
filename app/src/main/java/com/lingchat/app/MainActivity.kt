@@ -629,7 +629,17 @@ private fun MessagesScreen(
                 DividerLine()
             }
             if (filtered.isEmpty()) {
-                item {\n                    Column(Modifier.fillMaxWidth().padding(top = 54.dp), horizontalAlignment = Alignment.CenterHorizontally) {\n                        Text(if (query.isBlank()) "还没有聊天" else "没有找到相关聊天", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)\n                        Spacer(Modifier.height(8.dp))\n                        Text(if (query.isBlank()) "添加朋友后，你们的聊天会显示在这里" else "试试其他昵称或消息关键词", color = Sub, fontSize = 12.sp)\n                        if (query.isBlank()) {\n                            Spacer(Modifier.height(16.dp))\n                            Text("去通讯录添加朋友  ›", color = Green, fontSize = 13.sp, modifier = Modifier.clickable(onClick = onNewChat).padding(8.dp))\n                        }\n                    }\n                }
+                item {
+                    Column(Modifier.fillMaxWidth().padding(top = 54.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(if (query.isBlank()) "还没有聊天" else "没有找到相关聊天", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(8.dp))
+                        Text(if (query.isBlank()) "添加朋友后，你们的聊天会显示在这里" else "试试其他昵称或消息关键词", color = Sub, fontSize = 12.sp)
+                        if (query.isBlank()) {
+                            Spacer(Modifier.height(16.dp))
+                            Text("去通讯录添加朋友  ›", color = Green, fontSize = 13.sp, modifier = Modifier.clickable(onClick = onNewChat).padding(8.dp))
+                        }
+                    }
+                }
             }
         }
     }
