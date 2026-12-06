@@ -31,7 +31,7 @@ CloudBase 免费体验环境的资源点额度有限；资源点耗尽或环境�
 
 - `TENCENTCLOUD_SECRET_ID`
 - `TENCENTCLOUD_SECRET_KEY`
-- `TENCENTCLOUD_REGION`（可选，默认 `ap-guangzhou`）
+- `TENCENTCLOUD_REGION`（必填，必须与你实际选择的腾讯云地域一致）
 - `XIA_XIAOJI_ALLOW_PAID_VIDEO=true`（必须明确启用）
 
 未设置最后一个开关时，服务端会拒绝创建视频任务，不会产生视频调用费用。
