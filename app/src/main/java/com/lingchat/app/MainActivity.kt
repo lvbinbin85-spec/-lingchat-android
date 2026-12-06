@@ -2253,19 +2253,47 @@ private fun ChatScreen(
                                 val result = cloudRequest("/v1/media/download-url?key=" + java.net.URLEncoder.encode(message.attachmentKey, "UTF-8"), session.accessToken)
                                 val url = result.getString("url")
                                 if (message.type == "VOICE") {
+                                    // Cache signed audio locally before playback to avoid remote-stream compatibility issues.
+                                    val voiceFile = withContext(Dispatchers.IO) {
+                                        val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                                        try {
+                                            connection.requestMethod = "GET"
+                                            connection.connectTimeout = 20000
+                                            connection.readTimeout = 60000
+                                            val code = connection.responseCode
+                                            if (code !in 200..299) throw IllegalStateException("语音文件下载失败（HTTP $code）")
+                                            val file = java.io.File(context.cacheDir, "voice_play_" + (message.id ?: System.currentTimeMillis().toString()) + ".m4a")
+                                            connection.inputStream.use { input ->
+                                                file.outputStream().use { output -> input.copyTo(output) }
+                                            }
+                                            if (!file.exists() || file.length() < 500) {
+                                                file.delete()
+                                                throw IllegalStateException("语音文件为空或已损坏")
+                                            }
+                                            file
+                                        } finally { connection.disconnect() }
+                                    }
                                     try { activeVoicePlayer?.release() } catch (_: Exception) { }
                                     val player = MediaPlayer()
                                     activeVoicePlayer = player
-                                    player.setDataSource(url)
-                                    player.setOnPreparedListener { it.start() }
+                                    player.setAudioAttributes(
+                                        android.media.AudioAttributes.Builder()
+                                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                                            .build()
+                                    )
+                                    player.setDataSource(voiceFile.absolutePath)
+                                    player.setOnPreparedListener { it.setVolume(1f, 1f); it.start() }
                                     player.setOnCompletionListener {
                                         it.release()
+                                        voiceFile.delete()
                                         if (activeVoicePlayer === it) activeVoicePlayer = null
                                     }
-                                    player.setOnErrorListener { mp, _, _ ->
+                                    player.setOnErrorListener { mp, what, extra ->
                                         mp.release()
+                                        voiceFile.delete()
                                         activeVoicePlayer = null
-                                        chatError = "语音播放失败"
+                                        chatError = "语音播放失败（" + what + "/" + extra + "）"
                                         true
                                     }
                                     player.prepareAsync()
