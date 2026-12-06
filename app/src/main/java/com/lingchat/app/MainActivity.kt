@@ -1355,7 +1355,7 @@ private fun AssistantScreen(session: CloudSession) {
         mutableStateOf(
             listOf(
                 ChatMessage("你好，我是夏小集 AI 助手。", false, "现在"),
-                ChatMessage("当前展示的是离线交互界面，还没有连接真实 AI 模型。", false, "现在")
+                ChatMessage("可以直接问答，也可以使用总结、翻译、智能回复和 AI 生图。", false, "现在")
             )
         )
     }
