@@ -2252,18 +2252,22 @@ private fun ChatScreen(
                     onOpenAttachment = if (!message.attachmentKey.isNullOrBlank()) ({
                         scope.launch {
                             try {
-                                val result = cloudRequest("/v1/media/download-url?key=" + java.net.URLEncoder.encode(message.attachmentKey, "UTF-8"), session.accessToken)
-                                val url = result.getString("url")
                                 if (message.type == "VOICE") {
-                                    // Cache signed audio locally before playback to avoid remote-stream compatibility issues.
+                                    // Download through the authenticated API proxy; do not expose a storage signed URL to the phone.
                                     val voiceFile = withContext(Dispatchers.IO) {
-                                        val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                                        val encodedKey = java.net.URLEncoder.encode(message.attachmentKey, "UTF-8")
+                                        val connection = (java.net.URL(API_BASE_URL + "/v1/media/download?key=" + encodedKey).openConnection() as java.net.HttpURLConnection)
                                         try {
                                             connection.requestMethod = "GET"
                                             connection.connectTimeout = 20000
                                             connection.readTimeout = 60000
+                                            connection.setRequestProperty("Authorization", "Bearer ${session.accessToken}")
+                                            connection.setRequestProperty("Accept", "audio/mp4, application/octet-stream")
                                             val code = connection.responseCode
-                                            if (code !in 200..299) throw IllegalStateException("语音文件下载失败（HTTP $code）")
+                                            if (code !in 200..299) {
+                                                val detail = (connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }).orEmpty()
+                                                throw IllegalStateException("语音文件下载失败（HTTP $code）" + if (detail.isNotBlank()) "：$detail" else "")
+                                            }
                                             val file = java.io.File(context.cacheDir, "voice_play_" + (message.id ?: System.currentTimeMillis().toString()) + ".m4a")
                                             connection.inputStream.use { input ->
                                                 file.outputStream().use { output -> input.copyTo(output) }
@@ -2300,6 +2304,8 @@ private fun ChatScreen(
                                     }
                                     player.prepareAsync()
                                 } else {
+                                    val result = cloudRequest("/v1/media/download-url?key=" + java.net.URLEncoder.encode(message.attachmentKey, "UTF-8"), session.accessToken)
+                                    val url = result.getString("url")
                                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                                     context.startActivity(intent)
                                 }
