@@ -1005,7 +1005,7 @@ const aiVideoSchema = z.object({
   negativePrompt: z.string().trim().max(500).optional()
 });
 
-app.post("/v1/ai/video", { config: { rateLimit: { max: 1, timeWindow: "1 minute" } } }, async (request, reply) => {
+app.post("/v1/ai/video", { config: { rateLimit: { max: 4, timeWindow: "10 minutes" } } }, async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const parsed = aiVideoSchema.safeParse(request.body);
