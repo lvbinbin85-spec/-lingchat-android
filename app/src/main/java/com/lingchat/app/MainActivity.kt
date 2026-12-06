@@ -2333,6 +2333,9 @@ private fun ChatScreen(
                 }
                 localFile = downloadedVoiceFile
                 transcribeLocalFile(downloadedVoiceFile, appendToDraft = false)
+                if (showTranscriptDialog && transcriptText.isNotBlank()) {
+                    appPrefs.edit().remove(pendingVoiceKey).apply()
+                }
                 localFile = null
             } catch (e: Exception) {
                 chatError = e.message ?: "语音转文字失败"
@@ -2627,7 +2630,6 @@ private fun ChatScreen(
             when {
                 pendingMessage != null -> {
                     pendingVoiceMessage = null
-                    appPrefs.edit().remove(pendingVoiceKey).apply()
                     transcribeVoiceMessage(pendingMessage)
                 }
                 pendingFile != null && pendingFile.isFile -> {
@@ -2916,6 +2918,7 @@ private fun ChatScreen(
                                     startInputAsrRecording()
                                 } else {
                                     pendingVoiceMessage = null
+                                    appPrefs.edit().remove(pendingVoiceKey).apply()
                                     pendingInputAsrStart = true
                                     showAsrModelDialog = true
                                 }
@@ -3060,6 +3063,8 @@ private fun ChatScreen(
                             showEmojiPanel = true
                         }
                         "语音转文字" -> {
+                            pendingVoiceMessage = null
+                            appPrefs.edit().remove(pendingVoiceKey).apply()
                             if (OfflineAsr.isModelReady(context)) startInputAsrRecording()
                             else { pendingInputAsrStart = true; showAsrModelDialog = true }
                         }
