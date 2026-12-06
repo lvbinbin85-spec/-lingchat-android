@@ -2065,7 +2065,7 @@ private fun ChatScreen(
             inputAsrRecorder = active
             inputAsrFile = file
             inputAsrRecording = true
-            chatError = "正在录音，再次点击“转文字”结束并识别"
+            chatError = "正在录音，再次点击结束；识别结果只填入输入框，不会自动发送"
         } catch (e: Exception) {
             try { inputAsrRecorder?.release() } catch (_: Exception) {}
             inputAsrRecorder = null
@@ -2610,6 +2610,7 @@ private fun ChatScreen(
                         IconButton(
                             onClick = {
                                 showMorePanel = false
+                                showEmojiPanel = false
                                 if (inputAsrRecording) {
                                     stopInputAsrRecording()
                                 } else if (OfflineAsr.isModelReady(context)) {
@@ -2622,7 +2623,16 @@ private fun ChatScreen(
                             },
                             enabled = !uploading && !transcribing
                         ) {
-                            Text(if (inputAsrRecording) "■" else "🎙", fontSize = 18.sp, color = Green)
+                            Surface(
+                                color = Color(0xFF244838),
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, Green),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(if (inputAsrRecording) "■" else "🎙", fontSize = 17.sp, color = Color(0xFF9CE8C1))
+                                }
+                            }
                         }
                     },
                     colors = OutlinedTextFieldDefaults.colors(
