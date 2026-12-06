@@ -12,8 +12,8 @@ android {
         applicationId = "com.lingchat.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6.0"
+        versionCode = 7
+        versionName = "0.7.0"
     }
 
     buildTypes {
@@ -40,5 +40,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.github.k2-fsa:sherpa-onnx:v2.0.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
