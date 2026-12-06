@@ -1020,21 +1020,28 @@ app.post("/v1/ai/video", { config: { rateLimit: { max: 1, timeWindow: "1 minute"
   if (activeJobs >= 1) return reply.code(429).send({ error: "VIDEO_JOB_ACTIVE", message: "已有视频正在生成，请完成后再提交。" });
   try {
     const model = process.env.AGNES_VIDEO_MODEL ?? "agnes-video-2.5-flash";
-    const response = await fetch((process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\/$/, "") + "/v1/videos", {
-      method: "POST",
-      headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model,
-        prompt: parsed.data.prompt,
-        mode: parsed.data.imageUrl ? "keyframe" : "text",
-        seconds: String(parsed.data.duration),
-        size: "720P",
-        aspect_ratio: parsed.data.aspectRatio,
-        ...(parsed.data.negativePrompt ? { negative_prompt: parsed.data.negativePrompt } : {}),
-        ...(parsed.data.imageUrl ? { first_frame: parsed.data.imageUrl } : {})
-      }),
-      signal: AbortSignal.timeout(60000)
+    const videoRequestUrl = (process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\/$/, "") + "/v1/videos";
+    const videoRequestBody = JSON.stringify({
+      model,
+      prompt: parsed.data.prompt,
+      mode: parsed.data.imageUrl ? "keyframe" : "text",
+      seconds: String(parsed.data.duration),
+      size: "720P",
+      aspect_ratio: parsed.data.aspectRatio,
+      ...(parsed.data.negativePrompt ? { negative_prompt: parsed.data.negativePrompt } : {}),
+      ...(parsed.data.imageUrl ? { first_frame: parsed.data.imageUrl } : {})
     });
+    let response: Response;
+    for (let attempt = 0; ; attempt++) {
+      response = await fetch(videoRequestUrl, {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" },
+        body: videoRequestBody,
+        signal: AbortSignal.timeout(60000)
+      });
+      if (![502, 503].includes(response.status) || attempt >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
     const result = await response.json() as { video_id?: string; id?: string; task_id?: string; error?: { message?: string; code?: string } | string; message?: string; detail?: string };
     if (!response.ok) {
       const providerMessage = typeof result.error === "string" ? result.error : result.error?.message ?? result.message ?? result.detail ?? "upstream_error";
