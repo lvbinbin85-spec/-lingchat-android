@@ -107,7 +107,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class MainTab(val title: String) {
-    Messages("聊天"), Contacts("好友"), Discover("探索"), Assistant("AI"), Me("我")
+    Messages("聊天"), Contacts("好友"), Discover("探索"), Assistant("AI")
 }
 
 private data class Conversation(
@@ -341,7 +341,6 @@ private fun XiaXiaoJiApp() {
     }
     var pinnedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_pinned_conversations", emptySet())?.toSet() ?: emptySet()) }
     var mutedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_muted_conversations", emptySet())?.toSet() ?: emptySet()) }
-    var hiddenConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_hidden_conversations", emptySet())?.toSet() ?: emptySet()) }
     val chatCacheKey = storagePrefix + "_cloud_messages"
     var messagesByChat by remember(storagePrefix) {
         mutableStateOf(decodeChatCache(prefs.getString(chatCacheKey, null)))
@@ -499,7 +498,6 @@ private fun XiaXiaoJiApp() {
     }
     LaunchedEffect(pinnedConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_pinned_conversations", pinnedConversationIds.toSet()).apply() }
     LaunchedEffect(mutedConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_muted_conversations", mutedConversationIds.toSet()).apply() }
-    LaunchedEffect(hiddenConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_hidden_conversations", hiddenConversationIds.toSet()).apply() }
 
     when {
         activeChat != null && showGroupSettings -> GroupSettingsScreen(
@@ -532,6 +530,18 @@ private fun XiaXiaoJiApp() {
                 }
             )
         }
+        detailTitle == "个人中心" -> MeScreen(
+            displayName = signedIn.displayName,
+            accountId = signedIn.identifier,
+            bio = signedIn.bio,
+            avatarUrl = signedIn.avatarUrl,
+            accessToken = signedIn.accessToken,
+            onLogout = {
+                clearCloudSession(prefs)
+                activeAccount = null
+            },
+            onOpen = { detailTitle = it }
+        )
         detailTitle == "个人资料" -> ProfileEditorScreen(
             session = signedIn,
             onBack = { detailTitle = null },
@@ -559,14 +569,27 @@ private fun XiaXiaoJiApp() {
                             conversations = conversations.sortedByDescending { it.id in pinnedConversationIds },
                             pinnedConversationIds = pinnedConversationIds,
                             mutedConversationIds = mutedConversationIds,
-                            hiddenConversationIds = hiddenConversationIds,
                             onTogglePin = { id -> pinnedConversationIds = if (id in pinnedConversationIds) pinnedConversationIds - id else pinnedConversationIds + id },
                             onToggleMute = { id -> mutedConversationIds = if (id in mutedConversationIds) mutedConversationIds - id else mutedConversationIds + id },
-                            onToggleHidden = { id -> hiddenConversationIds = if (id in hiddenConversationIds) hiddenConversationIds - id else hiddenConversationIds + id },
+                            onDeleteConversation = { conversation ->
+                                scope.launch {
+                                    try {
+                                        cloudRequest("/v1/conversations/${conversation.id}", signedIn.accessToken, "DELETE")
+                                        conversations = conversations.filterNot { it.id == conversation.id }
+                                        messagesByChat = messagesByChat - conversation.id
+                                        pinnedConversationIds = pinnedConversationIds - conversation.id
+                                        mutedConversationIds = mutedConversationIds - conversation.id
+                                        prefs.edit().remove(chatCacheKey).apply()
+                                        syncMessage = if (conversation.group) "已退出群聊" else "会话已从你的账号删除"
+                                    } catch (e: Exception) {
+                                        syncMessage = e.message ?: "删除会话失败，请重试"
+                                    }
+                                }
+                            },
                             onOpenChat = { activeChat = it },
                             onSearchResult = { activeChat = it },
                             onNewChat = { selectedTab = MainTab.Contacts },
-                            onOpenProfile = { selectedTab = MainTab.Me },
+                            onOpenProfile = { detailTitle = "个人中心" },
                             notice = syncMessage
                         )
                         MainTab.Contacts -> ContactsScreen(
@@ -599,18 +622,6 @@ private fun XiaXiaoJiApp() {
                             onOpen = { detailTitle = it }
                         )
                         MainTab.Assistant -> AssistantScreen(session = signedIn)
-                        MainTab.Me -> MeScreen(
-                            displayName = signedIn.displayName,
-                            accountId = signedIn.identifier,
-                            bio = signedIn.bio,
-                            avatarUrl = signedIn.avatarUrl,
-                            accessToken = signedIn.accessToken,
-                            onLogout = {
-                                clearCloudSession(prefs)
-                                activeAccount = null
-                            },
-                            onOpen = { detailTitle = it }
-                        )
                     }
                 }
                 BottomNavigationBar(selectedTab) { selectedTab = it }
@@ -972,22 +983,21 @@ private fun LocalPreviewNote() {
 }
 
 @Composable
-private fun MessagesHeader(displayName: String, avatarUrl: String?, accessToken: String, onOpenProfile: () -> Unit, onNewChat: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(AppBg).padding(horizontal = 17.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).clickable(onClick = onOpenProfile), verticalAlignment = Alignment.CenterVertically) {
-            Avatar(displayName, 46, Color(0xFF347A68), imageUrl = avatarUrl, accessToken = accessToken)
-            Spacer(Modifier.width(12.dp))
-            Column {
-                Text(displayName, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(6.dp).background(Green, CircleShape))
-                    Spacer(Modifier.width(5.dp))
-                    Text("夏小集 · 把每次相遇好好收藏", color = Sub, fontSize = 10.sp)
-                }
-            }
+private fun MessagesHeader(displayName: String, avatarUrl: String?, accessToken: String, onOpenProfile: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(AppBg).padding(horizontal = 17.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("夏小集", color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Text("消息 · 和朋友保持联系", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
         }
-        Box(Modifier.size(40.dp).background(PanelRaised, CircleShape).clickable(onClick = onNewChat), contentAlignment = Alignment.Center) {
-            Text("+", color = Ink, fontSize = 26.sp, fontWeight = FontWeight.Light)
+        Box(
+            Modifier.size(46.dp).background(PanelRaised, CircleShape)
+                .clickable(onClick = onOpenProfile),
+            contentAlignment = Alignment.Center
+        ) {
+            Avatar(displayName, 42, Color(0xFF347A68), imageUrl = avatarUrl, accessToken = accessToken)
         }
     }
 }
@@ -1012,10 +1022,9 @@ private fun MessagesScreen(
     conversations: List<Conversation>,
     pinnedConversationIds: Set<String>,
     mutedConversationIds: Set<String>,
-    hiddenConversationIds: Set<String>,
     onTogglePin: (String) -> Unit,
     onToggleMute: (String) -> Unit,
-    onToggleHidden: (String) -> Unit,
+    onDeleteConversation: (Conversation) -> Unit,
     onOpenChat: (Conversation) -> Unit,
     onSearchResult: (Conversation) -> Unit,
     onNewChat: () -> Unit,
@@ -1030,7 +1039,7 @@ private fun MessagesScreen(
     var messageSearchError by remember { mutableStateOf("") }
     val searchScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
-        MessagesHeader(displayName = session.displayName, avatarUrl = session.avatarUrl, accessToken = session.accessToken, onOpenProfile = onOpenProfile, onNewChat = onNewChat)
+        MessagesHeader(displayName = session.displayName, avatarUrl = session.avatarUrl, accessToken = session.accessToken, onOpenProfile = onOpenProfile)
         Row(Modifier.fillMaxWidth().background(Color(0xFF1C2B26)).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(6.dp).background(Green, CircleShape))
             Spacer(Modifier.width(7.dp))
@@ -1054,13 +1063,13 @@ private fun MessagesScreen(
                 Text("搜消息", color = Ink, fontSize = 12.sp, modifier = Modifier.clickable { showMessageSearch = true }.padding(start = 12.dp))
             }
         }
-        val visibleConversations = conversations.filterNot { it.id in hiddenConversationIds }
-        val filtered = visibleConversations.filter { it.name.contains(query, true) || it.preview.contains(query, true) }
-        val hiddenConversations = conversations.filter { it.id in hiddenConversationIds }.filter { it.name.contains(query, true) || it.preview.contains(query, true) }
+        val filtered = conversations.filter { it.name.contains(query, true) || it.preview.contains(query, true) }
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("最近会话", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
             Text("${filtered.size} 个聊天", color = Sub, fontSize = 11.sp)
+            Spacer(Modifier.width(12.dp))
+            Text("＋ 新聊天", color = Green, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onNewChat))
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 10.dp)) {
             items(filtered, key = { it.id }) { conversation ->
@@ -1068,39 +1077,15 @@ private fun MessagesScreen(
                     conversation = conversation,
                     isPinned = conversation.id in pinnedConversationIds,
                     isMuted = conversation.id in mutedConversationIds,
-                    isHidden = false,
                     accessToken = session.accessToken,
                     onTogglePin = { onTogglePin(conversation.id) },
                     onToggleMute = { onToggleMute(conversation.id) },
-                    onToggleHidden = { onToggleHidden(conversation.id) },
+                    onDeleteConversation = { onDeleteConversation(conversation) },
                     onClick = { onSearchResult(conversation) }
                 )
                 DividerLine()
             }
-            if (hiddenConversations.isNotEmpty()) {
-                item(key = "hidden_section_header") {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("已隐藏会话", color = Sub, fontSize = 12.sp)
-                        Spacer(Modifier.width(6.dp))
-                        Text(hiddenConversations.size.toString(), color = Sub, fontSize = 11.sp)
-                    }
-                }
-                items(hiddenConversations, key = { "hidden_" + it.id }) { conversation ->
-                    ConversationRow(
-                        conversation = conversation,
-                        isPinned = conversation.id in pinnedConversationIds,
-                        isMuted = conversation.id in mutedConversationIds,
-                        isHidden = true,
-                        accessToken = session.accessToken,
-                        onTogglePin = { onTogglePin(conversation.id) },
-                        onToggleMute = { onToggleMute(conversation.id) },
-                        onToggleHidden = { onToggleHidden(conversation.id) },
-                        onClick = { onToggleHidden(conversation.id); onSearchResult(conversation) }
-                    )
-                    DividerLine()
-                }
-            }
-            if (filtered.isEmpty() && hiddenConversations.isEmpty()) {
+            if (filtered.isEmpty()) {
                 item {
                     Column(Modifier.fillMaxWidth().padding(top = 54.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(if (query.isBlank()) "还没有聊天" else "没有找到相关聊天", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -1218,14 +1203,14 @@ private fun ConversationRow(
     conversation: Conversation,
     isPinned: Boolean,
     isMuted: Boolean,
-    isHidden: Boolean,
     accessToken: String,
     onTogglePin: () -> Unit,
     onToggleMute: () -> Unit,
-    onToggleHidden: () -> Unit,
+    onDeleteConversation: () -> Unit,
     onClick: () -> Unit
 ) {
     var menuExpanded by remember(conversation.id) { mutableStateOf(false) }
+    var confirmDelete by remember(conversation.id) { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().background(if (isPinned) Color(0xFF26352F) else White).clickable(onClick = onClick).padding(horizontal = 15.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1269,11 +1254,30 @@ private fun ConversationRow(
                     onClick = { menuExpanded = false; onToggleMute() }
                 )
                 DropdownMenuItem(
-                    text = { Text(if (isHidden) "恢复会话" else "删除会话") },
-                    onClick = { menuExpanded = false; onToggleHidden() }
+                    text = { Text(if (conversation.group) "退出群聊" else "删除会话", color = Color(0xFFD66B63)) },
+                    onClick = { menuExpanded = false; confirmDelete = true }
                 )
             }
         }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(if (conversation.group) "退出群聊？" else "删除会话？") },
+            text = {
+                Text(
+                    if (conversation.group) "退出后，这个群聊会从你的聊天列表移除。其他群成员不受影响。"
+                    else "这条聊天会从你的账号中真正移除，不只是隐藏。对方的聊天记录和好友关系不会被删除。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDeleteConversation()
+                }) { Text(if (conversation.group) "确认退出" else "确认删除", color = Color(0xFFD66B63)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } }
+        )
     }
 }
 
@@ -3276,7 +3280,7 @@ private fun MeScreen(
         ) {
             Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 15.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("个人空间", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text("个人中心", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
                     Text("✧", color = Color(0xFF9DE7C5), fontSize = 23.sp)
                 }
@@ -4016,7 +4020,6 @@ private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) 
                     MainTab.Contacts -> "♧"
                     MainTab.Discover -> "◌"
                     MainTab.Assistant -> "✦"
-                    MainTab.Me -> "◉"
                 }
                 Box(Modifier.size(31.dp).background(if (active) Color(0xFF254537) else Color.Transparent, CircleShape), contentAlignment = Alignment.Center) {
                     Text(symbol, color = if (active) Color(0xFF82E2B4) else Color(0xFF8B959D), fontSize = 18.sp)
