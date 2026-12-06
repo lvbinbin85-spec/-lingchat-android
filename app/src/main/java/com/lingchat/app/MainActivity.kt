@@ -186,6 +186,7 @@ private data class Moment(
     val avatar: String,
     val text: String,
     val time: String,
+    val avatarUrl: String? = null,
     val likes: Int = 0,
     val liked: Boolean = false,
     val comments: List<String> = emptyList()
@@ -513,6 +514,7 @@ private fun XiaXiaoJiApp() {
                         MainTab.Me -> MeScreen(
                             displayName = signedIn.displayName,
                             accountId = signedIn.identifier,
+                            bio = signedIn.bio,
                             avatarUrl = signedIn.avatarUrl,
                             accessToken = signedIn.accessToken,
                             onLogout = {
@@ -1561,6 +1563,7 @@ private fun DiscoverScreen(
             items(moments, key = { it.id }) { moment ->
                 MomentCard(
                     moment = moment,
+                    accessToken = session.accessToken,
                     onLike = {
                         if (!actionBusy && !moment.id.startsWith("local-")) {
                             actionBusy = true
@@ -1602,7 +1605,7 @@ private fun DiscoverScreen(
                                 val result = cloudRequest("/v1/moments", session.accessToken, "POST", JSONObject().put("content", content))
                                 val item = result.getJSONObject("moment")
                                 val author = item.optJSONObject("author")
-                                val created = Moment(item.optString("id"), author?.optString("displayName") ?: session.displayName, author?.optString("displayName")?.take(1) ?: "我", item.optString("content"), "刚刚")
+                                val created = Moment(item.optString("id"), author?.optString("displayName") ?: session.displayName, author?.optString("displayName")?.take(1) ?: "我", item.optString("content"), "刚刚", avatarUrl = author?.optString("avatarUrl")?.takeIf { !it.isNullOrBlank() && it != "null" })
                                 onMomentsChange(listOf(created) + moments)
                                 actionError = ""
                             } catch (e: Exception) { actionError = e.message ?: "发表失败" }
@@ -1666,10 +1669,10 @@ private fun DiscoverEntry(title: String, subtitle: String, symbol: String, onCli
 }
 
 @Composable
-private fun MomentCard(moment: Moment, onLike: () -> Unit, onComment: () -> Unit) {
+private fun MomentCard(moment: Moment, accessToken: String, onLike: () -> Unit, onComment: () -> Unit) {
     Column(Modifier.fillMaxWidth().background(White).padding(horizontal = 16.dp, vertical = 14.dp)) {
         Row(verticalAlignment = Alignment.Top) {
-            Avatar(moment.avatar, 42, avatarColor(moment.name))
+            Avatar(moment.avatar, 42, avatarColor(moment.name), imageUrl = moment.avatarUrl, accessToken = accessToken)
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
                 Text(moment.name, color = Color(0xFF506B91), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -3063,6 +3066,7 @@ private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null
 private fun MeScreen(
     displayName: String,
     accountId: String,
+    bio: String,
     avatarUrl: String?,
     accessToken: String,
     onLogout: () -> Unit,
@@ -3095,7 +3099,7 @@ private fun MeScreen(
                             Text(displayName, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(5.dp))
                             Text("小集号  $accountId", color = Color(0xFFB0BBC1), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("编辑个人名片 · 展示你的独特态度", color = Color(0xFF8FDDB8), fontSize = 10.sp, modifier = Modifier.padding(top = 6.dp))
+                            Text(bio.ifBlank { "编辑个人名片 · 展示你的独特态度" }, color = Color(0xFF8FDDB8), fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                         }
                         Text("›", color = Color(0xFFB9C8C5), fontSize = 25.sp)
                     }
@@ -4058,6 +4062,7 @@ private fun parseCloudMoment(item: JSONObject): Moment {
         id = item.optString("id"),
         name = author?.optString("displayName") ?: "夏小集用户",
         avatar = author?.optString("displayName")?.take(1) ?: "夏",
+        avatarUrl = author?.optString("avatarUrl")?.takeIf { !it.isNullOrBlank() && it != "null" },
         text = item.optString("content"),
         time = item.optString("createdAt").take(16).replace("T", " "),
         likes = item.optInt("likeCount"),
