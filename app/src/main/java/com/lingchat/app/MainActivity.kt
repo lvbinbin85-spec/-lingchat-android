@@ -1,9 +1,9 @@
 package com.lingchat.app
 
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,149 +16,263 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val Navy = Color(0xFF10182B)
-private val Panel = Color(0xFF1B2740)
-private val Accent = Color(0xFF7C8CFF)
-private val Muted = Color(0xFF9EABC7)
+private val AppBg = Color(0xFFF5F6F7)
+private val Ink = Color(0xFF191B1F)
+private val Sub = Color(0xFF92979F)
+private val Line = Color(0xFFE9EAEC)
+private val Green = Color(0xFF20B45B)
+private val White = Color.White
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = android.graphics.Color.rgb(245, 246, 247)
+        window.navigationBarColor = android.graphics.Color.rgb(255, 255, 255)
+        window.decorView.systemUiVisibility =
+            android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+            android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary=Accent, background=Navy, surface=Panel, onBackground=Color.White, onSurface=Color.White)) {
-                LingChatApp()
+            MaterialTheme(
+                colorScheme = lightColorScheme(
+                    primary = Green,
+                    onPrimary = White,
+                    background = AppBg,
+                    surface = White,
+                    onSurface = Ink,
+                    onBackground = Ink
+                )
+            ) {
+                XiaXiaoJiApp()
             }
         }
     }
 }
 
-private data class ChatItem(val name:String,val message:String,val time:String,val mark:String)
-
-@Composable
-private fun LingChatApp() {
-    var page by remember { mutableStateOf("auth") }
-    var tab by remember { mutableStateOf("消息") }
-    var register by remember { mutableStateOf(false) }
-    if (page == "auth") AuthScreen(register, { register = !register }, { page = "home" })
-    else HomeScreen(tab, { tab = it }, { page = "auth" })
+private enum class MainTab(val title: String) {
+    Messages("微信"), Contacts("通讯录"), Discover("发现"), Assistant("AI"), Me("我")
 }
 
-@Composable
-private fun AuthScreen(register:Boolean, switchMode:()->Unit, enterDemo:()->Unit) {
-    val context = LocalContext.current
-    var phone by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
-    var nickname by remember { mutableStateOf("") }
-    var showDialog by remember { mutableStateOf(false) }
-    Surface(Modifier.fillMaxSize(), color=Navy) {
-        Column(Modifier.fillMaxSize().padding(horizontal=26.dp), verticalArrangement=Arrangement.Center) {
-            Text("XIAO XIAO JI", color=Accent, fontSize=13.sp, fontWeight=FontWeight.Bold)
-            Spacer(Modifier.height(12.dp))
-            Text(if(register) "创建夏小集账号" else "欢迎来到夏小集", color=Color.White, fontSize=30.sp, fontWeight=FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            Text("不求满世界相识，只愿一颗真心相知。", color=Muted, fontSize=14.sp)
-            Spacer(Modifier.height(28.dp))
-            if(register) {
-                Text("昵称", color=Muted, fontSize=13.sp)
-                Spacer(Modifier.height(5.dp))
-                OutlinedTextField(nickname,{nickname=it},Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("请输入你的昵称")},shape=RoundedCornerShape(14.dp),colors=fieldColors())
-                Spacer(Modifier.height(12.dp))
-            }
-            Text("手机号", color=Muted, fontSize=13.sp)
-            Spacer(Modifier.height(5.dp))
-            OutlinedTextField(phone,{phone=it.filter(Char::isDigit).take(20)},Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("请输入手机号")},keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Phone),shape=RoundedCornerShape(14.dp),colors=fieldColors())
-            Spacer(Modifier.height(12.dp))
-            Text("短信验证码", color=Muted, fontSize=13.sp)
-            Spacer(Modifier.height(5.dp))
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                OutlinedTextField(code,{code=it.filter(Char::isDigit).take(6)},Modifier.weight(1f),singleLine=true,placeholder={Text("请输入验证码")},keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),shape=RoundedCornerShape(14.dp),colors=fieldColors())
-                TextButton(onClick={Toast.makeText(context,"短信服务尚未接入，暂不能发送验证码",Toast.LENGTH_LONG).show()}) { Text("获取验证码",color=Accent) }
-            }
-            Spacer(Modifier.height(20.dp))
-            Button(onClick={showDialog=true},Modifier.fillMaxWidth().height(52.dp),shape=RoundedCornerShape(14.dp)) {
-                Text(if(register) "注册账号" else "登录",fontSize=16.sp,fontWeight=FontWeight.Bold)
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center) {
-                Text(if(register) "已有账号？" else "还没有账号？",color=Muted)
-                Spacer(Modifier.width(4.dp))
-                Text(if(register) "立即登录" else "立即注册",color=Accent,modifier=Modifier.clickable { switchMode() })
-            }
-            Spacer(Modifier.height(26.dp))
-            OutlinedButton(onClick=enterDemo,Modifier.fillMaxWidth().height(50.dp),shape=RoundedCornerShape(14.dp)) { Text("先体验夏小集",color=Color.White) }
-            Spacer(Modifier.height(12.dp))
-            Text("当前为体验版界面。真实短信验证、账号注册与云端登录将在后续接入。",color=Color(0xFF7483A3),fontSize=11.sp,lineHeight=17.sp)
-        }
-    }
-    if(showDialog) AlertDialog(
-        onDismissRequest={showDialog=false},
-        title={Text("账号服务尚未接入")},
-        text={Text("登录和注册页面已经搭建完成，但真实短信验证码与云端账号系统还未连接。现在可以先进入夏小集。")},
-        confirmButton={TextButton(onClick={showDialog=false;enterDemo()}){Text("进入夏小集")}},
-        dismissButton={TextButton(onClick={showDialog=false}){Text("知道了")}},
-        containerColor=Panel,titleContentColor=Color.White,textContentColor=Muted
-    )
-}
+private data class Conversation(
+    val id: String,
+    val name: String,
+    val preview: String,
+    val time: String,
+    val avatar: String,
+    val unread: Int = 0,
+    val group: Boolean = false
+)
 
-@Composable
-private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor=Accent, unfocusedBorderColor=Color(0xFF3B4966),
-    focusedTextColor=Color.White, unfocusedTextColor=Color.White,
-    cursorColor=Accent, focusedPlaceholderColor=Color(0xFF71809F),
-    unfocusedPlaceholderColor=Color(0xFF71809F)
+private data class ChatMessage(
+    val text: String,
+    val fromMe: Boolean,
+    val time: String
+)
+
+private data class Moment(
+    val id: Int,
+    val name: String,
+    val avatar: String,
+    val text: String,
+    val time: String,
+    val likes: Int = 0,
+    val liked: Boolean = false,
+    val comments: List<String> = emptyList()
+)
+
+private val initialConversations = listOf(
+    Conversation("assistant", "夏小集小助手", "欢迎来到夏小集，先从一条消息开始吧", "刚刚", "夏"),
+    Conversation("group1", "周末出行讨论组", "小周：周末天气不错，出去走走？", "10:26", "周", 2, true),
+    Conversation("friend1", "林间晚风", "收到，晚上再仔细看看。", "昨天", "林"),
+    Conversation("transfer", "文件传输助手", "文件已保存在本机体验记录中", "周五", "传")
+)
+
+private val initialMessages = mapOf(
+    "assistant" to listOf(
+        ChatMessage("你好，欢迎来到夏小集。", false, "刚刚"),
+        ChatMessage("这里是本机交互体验。你可以试着发送一条消息。", false, "刚刚")
+    ),
+    "group1" to listOf(
+        ChatMessage("大家周末有什么安排？", false, "10:18"),
+        ChatMessage("小周：周末天气不错，出去走走？", false, "10:26")
+    ),
+    "friend1" to listOf(
+        ChatMessage("上次聊的书，我找到了。", false, "昨天"),
+        ChatMessage("收到，晚上再仔细看看。", true, "昨天")
+    ),
+    "transfer" to listOf(ChatMessage("这里可以作为文件传输入口。当前版本还没有云端文件服务。", false, "周五"))
 )
 
 @Composable
-private fun HomeScreen(tab:String,select:(String)->Unit,openAccount:()->Unit) {
-    val chats=listOf(
-        ChatItem("夏小集助手","你好，欢迎来到夏小集。","刚刚","灵"),
-        ChatItem("产品讨论群","小林：新版本设计已更新","09:42","群"),
-        ChatItem("林间晚风","晚上有空一起聊聊吗？","昨天","林"),
-        ChatItem("文件传输助手","项目资料已准备好","周一","传")
-    )
-    Surface(Modifier.fillMaxSize(),color=Navy) {
-        Column(Modifier.fillMaxSize().padding(horizontal=18.dp)) {
-            Spacer(Modifier.height(18.dp))
-            Text("夏小集",fontSize=30.sp,fontWeight=FontWeight.Bold,color=Color.White)
-            Text("不求满世界相识，只愿一颗真心相知。",color=Muted,fontSize=13.sp)
-            Spacer(Modifier.height(20.dp))
-            Surface(color=Panel,shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth()) {
-                Text("⌕   搜索消息、联系人或内容",color=Muted,modifier=Modifier.padding(15.dp))
-            }
-            Spacer(Modifier.height(18.dp))
-            when(tab) {
-                "消息" -> {
-                    Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) { QuickAction("＋","发起聊天");QuickAction("群","创建群聊");QuickAction("AI","AI 助手") }
-                    Spacer(Modifier.height(18.dp))
-                    Text("最近消息",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-                    Spacer(Modifier.height(8.dp))
-                    LazyColumn(Modifier.weight(1f)) { items(chats) { ChatRow(it) } }
-                }
-                "我的" -> {
-                    Column(Modifier.weight(1f).fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                        Surface(color=Accent.copy(alpha=.2f),shape=CircleShape,modifier=Modifier.size(76.dp)) { Box(contentAlignment=Alignment.Center){Text("灵",color=Accent,fontSize=30.sp,fontWeight=FontWeight.Bold)} }
-                        Spacer(Modifier.height(14.dp))
-                        Text("夏小集体验用户",color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Bold)
-                        Text("账号系统正在建设中",color=Muted,fontSize=13.sp)
-                        Spacer(Modifier.height(22.dp))
-                        Button(onClick=openAccount){Text("登录 / 注册")}
+private fun XiaXiaoJiApp() {
+    var selectedTab by remember { mutableStateOf(MainTab.Messages) }
+    var activeChat by remember { mutableStateOf<Conversation?>(null) }
+    var showWallet by remember { mutableStateOf(false) }
+    var detailTitle by remember { mutableStateOf<String?>(null) }
+    var conversations by remember { mutableStateOf(initialConversations) }
+    var messagesByChat by remember { mutableStateOf(initialMessages) }
+    var moments by remember {
+        mutableStateOf(
+            listOf(
+                Moment(1, "林间晚风", "林", "把忙碌放慢一点，给生活留一点空白。", "今天 09:42", 3),
+                Moment(2, "小周", "周", "周末想去海边走走，看看日落。", "昨天 18:20", 6),
+                Moment(3, "夏小集体验账号", "夏", "不求满世界相识，只愿一颗真心相知。", "昨天 12:06", 2)
+            )
+        )
+    }
+
+    when {
+        activeChat != null -> {
+            ChatScreen(
+                conversation = activeChat!!,
+                initial = messagesByChat[activeChat!!.id] ?: emptyList(),
+                onBack = { activeChat = null },
+                onSend = { text, updated ->
+                    messagesByChat = messagesByChat + (activeChat!!.id to updated)
+                    conversations = conversations.map {
+                        if (it.id == activeChat!!.id) it.copy(preview = text, time = "刚刚", unread = 0) else it
                     }
                 }
-                else -> Column(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally) {
-                    Text(tab,fontSize=24.sp,fontWeight=FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Text("功能正在建设中，敬请期待",color=Muted)
+            )
+        }
+        showWallet -> WalletScreen(
+            onBack = { showWallet = false },
+            onOpen = { detailTitle = it }
+        )
+        detailTitle != null -> SimpleDetailScreen(
+            title = detailTitle!!,
+            onBack = { detailTitle = null }
+        )
+        else -> {
+            Column(Modifier.fillMaxSize().background(AppBg)) {
+                when (selectedTab) {
+                    MainTab.Messages -> MessagesScreen(
+                        conversations = conversations,
+                        onOpenChat = { activeChat = it },
+                        onSearchResult = { activeChat = it }
+                    )
+                    MainTab.Contacts -> ContactsScreen(
+                        onOpenChat = { activeChat = it },
+                        onOpenDetail = { detailTitle = it }
+                    )
+                    MainTab.Discover -> DiscoverScreen(
+                        moments = moments,
+                        onMomentsChange = { moments = it },
+                        onOpen = { detailTitle = it }
+                    )
+                    MainTab.Assistant -> AssistantScreen()
+                    MainTab.Me -> MeScreen(
+                        onWallet = { showWallet = true },
+                        onOpen = { detailTitle = it }
+                    )
                 }
+                BottomNavigationBar(selectedTab) { selectedTab = it }
             }
-            Row(Modifier.fillMaxWidth().padding(vertical=12.dp),horizontalArrangement=Arrangement.SpaceBetween) {
-                listOf("消息","联系人","发现","AI","我的").forEach { item ->
-                    Text(item,color=if(tab==item) Accent else Muted,fontWeight=if(tab==item) FontWeight.Bold else FontWeight.Normal,modifier=Modifier.clickable{select(item)}.padding(horizontal=4.dp))
+        }
+    }
+}
+
+@Composable
+private fun TopBar(
+    title: String,
+    rightText: String? = null,
+    onRight: (() -> Unit)? = null,
+    showBack: Boolean = false,
+    onBack: (() -> Unit)? = null
+) {
+    Row(
+        Modifier.fillMaxWidth().height(54.dp).background(AppBg).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        if (showBack) {
+            Text("‹", fontSize = 32.sp, color = Ink, modifier = Modifier.clickable { onBack?.invoke() }.padding(end = 12.dp))
+        }
+        Text(title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+        Spacer(Modifier.weight(1f))
+        if (rightText != null) {
+            Text(rightText, color = Ink, fontSize = 15.sp, modifier = Modifier.clickable { onRight?.invoke() }.padding(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun LocalPreviewNote() {
+    Row(
+        Modifier.fillMaxWidth().background(Color(0xFFEFF8F1)).padding(horizontal = 16.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(6.dp).background(Green, CircleShape))
+        Spacer(Modifier.width(7.dp))
+        Text("本机体验数据 · 尚未连接真实账号和云端服务", color = Color(0xFF568267), fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun MessagesScreen(
+    conversations: List<Conversation>,
+    onOpenChat: (Conversation) -> Unit,
+    onSearchResult: (Conversation) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize()) {
+        TopBar("微信", "＋", onRight = { onOpenChat(conversations.first()) })
+        LocalPreviewNote()
+        Surface(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), color = Color(0xFFECEDEF), shape = RoundedCornerShape(9.dp)) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("⌕", color = Sub, fontSize = 20.sp)
+                Spacer(Modifier.width(8.dp))
+                androidx.compose.foundation.text.BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(color = Ink, fontSize = 14.sp),
+                    decorationBox = { inner ->
+                        if (query.isEmpty()) Text("搜索", color = Sub, fontSize = 14.sp)
+                        inner()
+                    }
+                )
+            }
+        }
+        val filtered = conversations.filter { it.name.contains(query, true) || it.preview.contains(query, true) }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 10.dp)) {
+            items(filtered, key = { it.id }) { conversation ->
+                ConversationRow(conversation) { onSearchResult(conversation) }
+                DividerLine()
+            }
+            if (filtered.isEmpty()) {
+                item { EmptyMessage("没有找到相关会话") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationRow(conversation: Conversation, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(White).clickable(onClick = onClick).padding(horizontal = 15.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Avatar(conversation.avatar, 50, avatarColor(conversation.id))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(conversation.name, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(5.dp))
+            Text(conversation.preview, color = Sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(horizontalAlignment = Alignment.End) {
+            Text(conversation.time, color = Color(0xFFB0B3B8), fontSize = 11.sp)
+            if (conversation.unread > 0) {
+                Spacer(Modifier.height(7.dp))
+                Box(Modifier.defaultMinSize(minWidth = 18.dp, minHeight = 18.dp).background(Color(0xFFFA5A52), CircleShape).padding(horizontal = 5.dp), contentAlignment = Alignment.Center) {
+                    Text(conversation.unread.toString(), color = White, fontSize = 10.sp)
                 }
             }
         }
@@ -166,26 +280,451 @@ private fun HomeScreen(tab:String,select:(String)->Unit,openAccount:()->Unit) {
 }
 
 @Composable
-private fun RowScope.QuickAction(symbol:String,label:String) {
-    Surface(color=Panel,shape=RoundedCornerShape(14.dp),modifier=Modifier.weight(1f)) {
-        Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(vertical=14.dp)) {
-            Text(symbol,color=Accent,fontSize=20.sp,fontWeight=FontWeight.Bold)
-            Text(label,color=Color.White,fontSize=12.sp)
+private fun ContactsScreen(onOpenChat: (Conversation) -> Unit, onOpenDetail: (String) -> Unit) {
+    val contacts = listOf(
+        Conversation("friend1", "林间晚风", "在线", "", "林"),
+        Conversation("c1", "小周", "朋友", "", "周"),
+        Conversation("c2", "阿宁", "朋友", "", "宁"),
+        Conversation("c3", "陈同学", "朋友", "", "陈"),
+        Conversation("c4", "晚星", "朋友", "", "晚"),
+        Conversation("c5", "小鹿", "朋友", "", "鹿")
+    )
+    Column(Modifier.fillMaxSize()) {
+        TopBar("通讯录", "＋", onRight = { onOpenDetail("添加朋友") })
+        LocalPreviewNote()
+        Column(Modifier.fillMaxSize().background(White)) {
+            ContactShortcut("新的朋友", "＋", onOpenDetail)
+            ContactShortcut("群聊", "群", onOpenDetail)
+            ContactShortcut("标签", "标", onOpenDetail)
+            DividerLine()
+            Text("朋友", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
+            LazyColumn {
+                items(contacts) { contact ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            if (contact.id == "friend1") onOpenChat(contact)
+                            else onOpenDetail(contact.name)
+                        }.padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Avatar(contact.avatar, 42, avatarColor(contact.id))
+                        Spacer(Modifier.width(12.dp))
+                        Text(contact.name, color = Ink, fontSize = 15.sp)
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun ChatRow(chat:ChatItem) {
-    Row(Modifier.fillMaxWidth().clickable{}.padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
-        Surface(color=Accent.copy(alpha=.22f),shape=CircleShape,modifier=Modifier.size(48.dp)) {
-            Box(contentAlignment=Alignment.Center){Text(chat.mark,color=Accent,fontWeight=FontWeight.Bold)}
+private fun ContactShortcut(title: String, symbol: String, onOpen: (String) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(White).clickable { onOpen(title) }.padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(30.dp).background(Color(0xFFEAF6EE), RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
+            Text(symbol, color = Green, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         }
-        Column(Modifier.weight(1f).padding(start=12.dp)) {
-            Text(chat.name,color=Color.White,fontWeight=FontWeight.SemiBold)
-            Spacer(Modifier.height(4.dp))
-            Text(chat.message,color=Muted,fontSize=13.sp)
-        }
-        Text(chat.time,color=Color(0xFF7886A5),fontSize=11.sp)
+        Spacer(Modifier.width(13.dp))
+        Text(title, color = Ink, fontSize = 15.sp)
+        Spacer(Modifier.weight(1f))
+        Text("›", color = Color.LightGray, fontSize = 22.sp)
     }
 }
+
+@Composable
+private fun DiscoverScreen(
+    moments: List<Moment>,
+    onMomentsChange: (List<Moment>) -> Unit,
+    onOpen: (String) -> Unit
+) {
+    var showPublish by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    var commentTarget by remember { mutableStateOf<Int?>(null) }
+    var commentDraft by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize()) {
+        TopBar("发现", "发表", onRight = { showPublish = true })
+        LocalPreviewNote()
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+            item {
+                DiscoverEntry("朋友圈", "分享生活中的此刻", "◎") { onOpen("朋友圈") }
+                DividerLine()
+                DiscoverEntry("视频动态", "记录并分享短视频", "▷") { onOpen("视频动态") }
+                DividerLine()
+                DiscoverEntry("扫一扫", "扫描二维码", "▦") { onOpen("扫一扫") }
+                DividerLine()
+                DiscoverEntry("附近的人", "发现身边的新朋友", "⌖") { onOpen("附近的人") }
+                DividerLine()
+                DiscoverEntry("兴趣社区", "找到志同道合的人", "◇") { onOpen("兴趣社区") }
+                Spacer(Modifier.height(12.dp))
+                Text("朋友圈动态", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+            }
+            items(moments, key = { it.id }) { moment ->
+                MomentCard(
+                    moment = moment,
+                    onLike = {
+                        onMomentsChange(moments.map { if (it.id == moment.id) it.copy(liked = !it.liked, likes = (it.likes + if (it.liked) -1 else 1).coerceAtLeast(0)) else it })
+                    },
+                    onComment = { commentTarget = moment.id }
+                )
+                DividerLine()
+            }
+        }
+    }
+    if (showPublish) {
+        AlertDialog(
+            onDismissRequest = { showPublish = false },
+            title = { Text("发表动态") },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
+                    placeholder = { Text("记录这一刻…") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (draft.isNotBlank()) {
+                        onMomentsChange(listOf(Moment((moments.maxOfOrNull { it.id } ?: 0) + 1, "夏小集体验账号", "夏", draft.trim(), "刚刚")) + moments)
+                    }
+                    draft = ""
+                    showPublish = false
+                }) { Text("发表", color = Green) }
+            },
+            dismissButton = { TextButton(onClick = { showPublish = false }) { Text("取消") } }
+        )
+    }
+    val target = moments.firstOrNull { it.id == commentTarget }
+    if (target != null) {
+        AlertDialog(
+            onDismissRequest = { commentTarget = null },
+            title = { Text("评论") },
+            text = {
+                Column {
+                    target.comments.forEach { Text(it, fontSize = 13.sp, color = Sub, modifier = Modifier.padding(vertical = 3.dp)) }
+                    OutlinedTextField(value = commentDraft, onValueChange = { commentDraft = it }, placeholder = { Text("写下评论…") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (commentDraft.isNotBlank()) onMomentsChange(moments.map { if (it.id == target.id) it.copy(comments = it.comments + "我：${commentDraft.trim()}") else it })
+                    commentDraft = ""
+                    commentTarget = null
+                }) { Text("发送", color = Green) }
+            },
+            dismissButton = { TextButton(onClick = { commentTarget = null }) { Text("关闭") } }
+        )
+    }
+}
+
+@Composable
+private fun DiscoverEntry(title: String, subtitle: String, symbol: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(White).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(34.dp).background(Color(0xFFF1F3F4), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+            Text(symbol, color = Color(0xFF59616A), fontSize = 19.sp)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Ink, fontSize = 15.sp)
+            Text(subtitle, color = Sub, fontSize = 11.sp)
+        }
+        Text("›", color = Color.LightGray, fontSize = 22.sp)
+    }
+}
+
+@Composable
+private fun MomentCard(moment: Moment, onLike: () -> Unit, onComment: () -> Unit) {
+    Column(Modifier.fillMaxWidth().background(White).padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Row(verticalAlignment = Alignment.Top) {
+            Avatar(moment.avatar, 42, avatarColor(moment.name))
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Text(moment.name, color = Color(0xFF506B91), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(7.dp))
+                Text(moment.text, color = Ink, fontSize = 14.sp, lineHeight = 21.sp)
+                Spacer(Modifier.height(9.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(moment.time, color = Color(0xFFADB1B6), fontSize = 11.sp)
+                    Spacer(Modifier.weight(1f))
+                    Text(if (moment.liked) "已赞" else "赞", color = if (moment.liked) Green else Sub, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onLike).padding(horizontal = 8.dp, vertical = 4.dp))
+                    Text("评论", color = Sub, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onComment).padding(start = 8.dp, vertical = 4.dp))
+                }
+                if (moment.likes > 0 || moment.comments.isNotEmpty()) {
+                    Spacer(Modifier.height(7.dp))
+                    Column(Modifier.fillMaxWidth().background(Color(0xFFF6F7F8), RoundedCornerShape(5.dp)).padding(9.dp)) {
+                        if (moment.likes > 0) Text("♡  ${moment.likes} 人觉得不错", color = Color(0xFF647A98), fontSize = 12.sp)
+                        moment.comments.forEach { Text(it, color = Color(0xFF596F8D), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistantScreen() {
+    var draft by remember { mutableStateOf("") }
+    var messages by remember {
+        mutableStateOf(
+            listOf(
+                ChatMessage("你好，我是夏小集 AI 助手。", false, "现在"),
+                ChatMessage("当前展示的是离线交互界面，还没有连接真实 AI 模型。", false, "现在")
+            )
+        )
+    }
+    Column(Modifier.fillMaxSize()) {
+        TopBar("AI 助手", "新对话", onRight = {
+            messages = listOf(ChatMessage("你好，我是夏小集 AI 助手。", false, "现在"))
+        })
+        LocalPreviewNote()
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp)) {
+                items(messages) { message -> MessageBubble(message) }
+            }
+            Row(Modifier.fillMaxWidth().background(White).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("问问夏小集 AI…") },
+                    maxLines = 4
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        if (draft.isNotBlank()) {
+                            val q = draft.trim()
+                            messages = messages + ChatMessage(q, true, "现在") + ChatMessage(
+                                "我收到你的问题了。当前版本尚未连接 AI 服务，因此还不能调用真实模型回答。接入后，这里将支持智能问答、总结、翻译和创作。", false, "现在"
+                            )
+                            draft = ""
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 15.dp, vertical = 13.dp)
+                ) { Text("发送") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatScreen(
+    conversation: Conversation,
+    initial: List<ChatMessage>,
+    onBack: () -> Unit,
+    onSend: (String, List<ChatMessage>) -> Unit
+) {
+    var draft by remember(conversation.id) { mutableStateOf("") }
+    var messages by remember(conversation.id) { mutableStateOf(initial) }
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar(conversation.name, "···", onRight = { }, showBack = true, onBack = onBack)
+        DividerLine()
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(messages) { message -> MessageBubble(message) }
+        }
+        Row(
+            Modifier.fillMaxWidth().background(Color(0xFFF7F7F7)).padding(horizontal = 9.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("＋", color = Ink, fontSize = 25.sp, modifier = Modifier.padding(horizontal = 5.dp))
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("发送消息") },
+                maxLines = 4,
+                shape = RoundedCornerShape(8.dp)
+            )
+            Spacer(Modifier.width(7.dp))
+            Button(
+                onClick = {
+                    if (draft.isNotBlank()) {
+                        val text = draft.trim()
+                        val updated = messages + ChatMessage(text, true, "刚刚")
+                        messages = updated
+                        onSend(text, updated)
+                        draft = ""
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 13.dp)
+            ) { Text("发送") }
+        }
+    }
+}
+
+@Composable
+private fun MessageBubble(message: ChatMessage) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
+        if (!message.fromMe) {
+            Avatar("夏", 34, Color(0xFFB7C5D8))
+            Spacer(Modifier.width(8.dp))
+        }
+        Column(
+            horizontalAlignment = if (message.fromMe) Alignment.End else Alignment.Start,
+            modifier = Modifier.widthIn(max = 285.dp)
+        ) {
+            Surface(
+                color = if (message.fromMe) Color(0xFF95EC69) else White,
+                shape = RoundedCornerShape(7.dp)
+            ) {
+                Text(message.text, color = Ink, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp))
+            }
+            Text(message.time, color = Color(0xFFB7BBC0), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+        }
+        if (message.fromMe) {
+            Spacer(Modifier.width(8.dp))
+            Avatar("我", 34, Color(0xFFD7C6B9))
+        }
+    }
+}
+
+@Composable
+private fun MeScreen(onWallet: () -> Unit, onOpen: (String) -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        TopBar("我")
+        LocalPreviewNote()
+        Column(Modifier.fillMaxWidth().background(White).clickable { onOpen("个人资料") }.padding(horizontal = 18.dp, vertical = 22.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar("夏", 62, Color(0xFFB8C7D9))
+                Spacer(Modifier.width(15.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("夏小集体验用户", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    Text("夏小集号：本机体验账号", color = Sub, fontSize = 12.sp)
+                }
+                Text("›", color = Color.LightGray, fontSize = 24.sp)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        ProfileRow("服务", "钱包、收付款、卡包", "¥") { onWallet() }
+        DividerLine()
+        ProfileRow("收藏", "收藏的消息和内容", "☆") { onOpen("收藏") }
+        DividerLine()
+        ProfileRow("相册", "分享过的照片和视频", "▧") { onOpen("相册") }
+        DividerLine()
+        ProfileRow("表情", "管理表情与贴纸", "☺") { onOpen("表情") }
+        Spacer(Modifier.height(10.dp))
+        ProfileRow("设置", "账号、安全、通知与隐私", "⚙") { onOpen("设置") }
+        Spacer(Modifier.weight(1f))
+        Text("夏小集 · 本机体验版", color = Color(0xFFB7BBC0), fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 14.dp))
+    }
+}
+
+@Composable
+private fun ProfileRow(title: String, subtitle: String, symbol: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(White).clickable(onClick = onClick).padding(horizontal = 17.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(32.dp).background(Color(0xFFF2F3F4), RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
+            Text(symbol, color = Color(0xFF555D65), fontSize = 17.sp)
+        }
+        Spacer(Modifier.width(13.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Ink, fontSize = 15.sp)
+            Text(subtitle, color = Sub, fontSize = 11.sp)
+        }
+        Text("›", color = Color.LightGray, fontSize = 22.sp)
+    }
+}
+
+@Composable
+private fun WalletScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar("钱包", showBack = true, onBack = onBack)
+        LocalPreviewNote()
+        Surface(Modifier.fillMaxWidth().padding(14.dp), color = Color(0xFF263B35), shape = RoundedCornerShape(12.dp)) {
+            Column(Modifier.padding(20.dp)) {
+                Text("夏小集钱包", color = Color(0xFFDDE9E2), fontSize = 14.sp)
+                Spacer(Modifier.height(10.dp))
+                Text("尚未开通", color = White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Text("当前没有真实资金账户或支付能力", color = Color(0xFFB7C9C0), fontSize = 12.sp)
+            }
+        }
+        Text("支付与服务", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 5.dp, bottom = 8.dp))
+        Column(Modifier.background(White)) {
+            ProfileRow("收付款", "扫码收款与付款", "⇄") { onOpen("收付款") }
+            DividerLine()
+            ProfileRow("红包", "向朋友发送祝福", "福") { onOpen("红包") }
+            DividerLine()
+            ProfileRow("账单", "查看交易记录", "≡") { onOpen("账单") }
+            DividerLine()
+            ProfileRow("银行卡", "管理支付方式", "▤") { onOpen("银行卡") }
+        }
+        Text("说明：真实支付需要接入合规支付机构并完成资质审核。当前页面不处理真实资金。", color = Sub, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(16.dp))
+    }
+}
+
+@Composable
+private fun SimpleDetailScreen(title: String, onBack: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar(title, showBack = true, onBack = onBack)
+        LocalPreviewNote()
+        Column(Modifier.fillMaxSize().background(White).padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text(title, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(10.dp))
+            Text("这一模块的原生页面入口已建立，具体服务尚未接入。", color = Sub, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(62.dp).background(White).padding(horizontal = 5.dp),
+        horizontalArrangement = Arrangement.SpaceAround,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        MainTab.values().forEach { tab ->
+            Column(
+                Modifier.weight(1f).fillMaxHeight().clickable { onSelect(tab) },
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                val symbol = when (tab) {
+                    MainTab.Messages -> "▣"
+                    MainTab.Contacts -> "♧"
+                    MainTab.Discover -> "◎"
+                    MainTab.Assistant -> "✦"
+                    MainTab.Me -> "◉"
+                }
+                Text(symbol, color = if (selected == tab) Green else Color(0xFF7D838A), fontSize = 19.sp)
+                Spacer(Modifier.height(2.dp))
+                Text(tab.title, color = if (selected == tab) Green else Color(0xFF7D838A), fontSize = 10.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Avatar(text: String, size: Int, color: Color) {
+    Box(
+        Modifier.size(size.dp).background(color, RoundedCornerShape(if (size > 44) 11.dp else 8.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text.take(1), color = White, fontSize = (size / 2.5).sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun DividerLine() {
+    HorizontalDivider(color = Line, thickness = 0.7.dp)
+}
+
+@Composable
+private fun EmptyMessage(text: String) {
+    Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
+        Text(text, color = Sub, fontSize = 13.sp)
+    }
+}
+
+private fun avatarColor(key: String): Color {
+    val colors = listOf(Color(0xFF8CA6B8), Color(0xFFB49B89), Color(0xFF8EA99B), Color(0xFF9C9BB8), Color(0xFFB6A17E))
+    return colors[(key.hashCode().absoluteValueCompat()) % colors.size]
+}
+
+private fun Int.absoluteValueCompat(): Int = if (this == Int.MIN_VALUE) 0 else kotlin.math.abs(this)
