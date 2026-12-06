@@ -213,16 +213,14 @@ private fun XiaXiaoJiApp() {
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
     var activeChat by remember { mutableStateOf<Conversation?>(null) }
     var showGroupSettings by remember { mutableStateOf(false) }
-    var showWallet by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
     val signedIn = activeAccount
     if (signedIn != null) {
-        BackHandler(enabled = showGroupSettings || activeChat != null || detailTitle != null || showWallet || selectedTab != MainTab.Messages) {
+        BackHandler(enabled = showGroupSettings || activeChat != null || detailTitle != null || selectedTab != MainTab.Messages) {
             when {
                 showGroupSettings -> showGroupSettings = false
                 activeChat != null -> activeChat = null
                 detailTitle != null -> detailTitle = null
-                showWallet -> showWallet = false
                 selectedTab != MainTab.Messages -> selectedTab = MainTab.Messages
             }
         }
@@ -423,11 +421,6 @@ private fun XiaXiaoJiApp() {
                 }
             )
         }
-        showWallet -> WalletScreen(
-            session = signedIn,
-            onBack = { showWallet = false },
-            onOpen = { detailTitle = it }
-        )
         detailTitle == "个人资料" -> ProfileEditorScreen(
             session = signedIn,
             onBack = { detailTitle = null },
@@ -494,7 +487,6 @@ private fun XiaXiaoJiApp() {
                                 clearCloudSession(prefs)
                                 activeAccount = null
                             },
-                            onWallet = { showWallet = true },
                             onOpen = { detailTitle = it }
                         )
                     }
@@ -1974,6 +1966,7 @@ private fun ChatScreen(
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var draft by remember(conversation.id) { mutableStateOf("") }
     var showEmojiPanel by remember(conversation.id) { mutableStateOf(false) }
+    var showMorePanel by remember(conversation.id) { mutableStateOf(false) }
     var messages by remember(conversation.id) { mutableStateOf(initial) }
     val messageListState = rememberLazyListState()
     var sending by remember { mutableStateOf(false) }
@@ -2551,7 +2544,7 @@ private fun ChatScreen(
                     if (uploading) "…" else "＋",
                     color = Ink,
                     fontSize = 26.sp,
-                    modifier = Modifier.clickable(enabled = !uploading && !isRecording) { attachmentPicker.launch("*/*") }.padding(horizontal = 5.dp)
+                    modifier = Modifier.clickable(enabled = !uploading && !isRecording) { showMorePanel = true }.padding(horizontal = 5.dp)
                 )
                 if (draft.isNotBlank()) {
                     Button(
@@ -2620,6 +2613,43 @@ private fun ChatScreen(
                     modifier = Modifier.align(Alignment.End).padding(end = 8.dp, top = 2.dp)
                 )
             }
+        }
+        if (showMorePanel) {
+            AlertDialog(
+                onDismissRequest = { showMorePanel = false },
+                title = { Text("更多功能", color = Ink, fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        listOf(
+                            listOf("🖼️" to "相册", "📷" to "拍摄", "📍" to "位置", "📁" to "文件"),
+                            listOf("📞" to "语音通话", "🎥" to "视频通话", "🪪" to "个人名片", "😊" to "表情包")
+                        ).forEach { rowItems ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                rowItems.forEach { item ->
+                                    Column(
+                                        Modifier.weight(1f).clickable {
+                                            showMorePanel = false
+                                            when (item.second) {
+                                                "相册" -> attachmentPicker.launch("image/*")
+                                                "文件" -> attachmentPicker.launch("*/*")
+                                                "表情包" -> showEmojiPanel = true
+                                                "语音通话", "视频通话" -> chatError = item.second + "功能正在接入真实通话服务，当前版本尚未开放"
+                                                else -> chatError = item.second + "功能将在对应服务接入后开放"
+                                            }
+                                        }.padding(vertical = 7.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(item.first, fontSize = 27.sp)
+                                        Spacer(Modifier.height(5.dp))
+                                        Text(item.second, color = Ink, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showMorePanel = false }) { Text("关闭") } }
+            )
         }
     }
 
@@ -2757,7 +2787,6 @@ private fun MeScreen(
     displayName: String,
     accountId: String,
     onLogout: () -> Unit,
-    onWallet: () -> Unit,
     onOpen: (String) -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -2776,8 +2805,6 @@ private fun MeScreen(
             }
         }
         Spacer(Modifier.height(10.dp))
-        ProfileRow("钱包", "余额与账单", "¥") { onWallet() }
-        DividerLine()
         ProfileRow("收藏", "收藏的消息和内容", "☆") { onOpen("收藏") }
         Spacer(Modifier.height(10.dp))
         ProfileRow("设置", "账号、安全、通知与隐私", "⚙") { onOpen("设置") }
@@ -2803,63 +2830,6 @@ private fun ProfileRow(title: String, subtitle: String, symbol: String, onClick:
     }
 }
 
-@Composable
-private fun WalletScreen(session: CloudSession, onBack: () -> Unit, onOpen: (String) -> Unit) {
-    var balanceCents by remember { mutableStateOf(0L) }
-    var transactions by remember { mutableStateOf(emptyList<JSONObject>()) }
-    var loading by remember { mutableStateOf(true) }
-    var notice by remember { mutableStateOf("") }
-    LaunchedEffect(session.accessToken) {
-        try {
-            val result = cloudRequest("/v1/wallet", session.accessToken)
-            val wallet = result.optJSONObject("wallet")
-            balanceCents = wallet?.optString("balanceCents")?.toLongOrNull() ?: 0L
-            val array = wallet?.optJSONArray("transactions") ?: JSONArray()
-            transactions = buildList { for (i in 0 until array.length()) add(array.getJSONObject(i)) }
-        } catch (e: Exception) { notice = e.message ?: "钱包信息加载失败" }
-        finally { loading = false }
-    }
-    Column(Modifier.fillMaxSize().background(AppBg)) {
-        TopBar("钱包", showBack = true, onBack = onBack)
-        Surface(Modifier.fillMaxWidth().padding(14.dp), color = Color(0xFF202124), shape = RoundedCornerShape(12.dp)) {
-            Column(Modifier.padding(20.dp)) {
-                Text("夏小集钱包", color = Color(0xFFF0F1F2), fontSize = 14.sp)
-                Spacer(Modifier.height(10.dp))
-                Text("账户余额（人民币）", color = Color(0xFFB8BBC0), fontSize = 12.sp)
-                Text(if (loading) "读取中…" else "¥ " + String.format("%.2f", balanceCents / 100.0), color = White, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(8.dp))
-                Text("账本已建立；充值、提现及转账需完成支付商户接入后开放。", color = Color(0xFFB8BBC0), fontSize = 11.sp)
-            }
-        }
-        if (notice.isNotBlank()) Text(notice, color = Color(0xFFD84A43), fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-        Text("支付与服务", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 5.dp, bottom = 8.dp))
-        Column(Modifier.background(White)) {
-            ProfileRow("收付款", "支付服务尚未配置", "⇄") { onOpen("收付款") }
-            DividerLine()
-            ProfileRow("红包", "支付服务开通后可用", "福") { onOpen("红包") }
-            DividerLine()
-            ProfileRow("银行卡", "暂未绑定支付渠道", "▤") { onOpen("银行卡") }
-        }
-        Text("最近账单", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp))
-        if (transactions.isEmpty()) {
-            Text("暂无账单记录", color = Sub, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().background(White).padding(18.dp))
-        } else {
-            LazyColumn(Modifier.weight(1f).background(White)) {
-                items(transactions, key = { it.optString("id") }) { item ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(item.optString("description"), color = Ink, fontSize = 14.sp)
-                            Text(item.optString("createdAt").take(16).replace("T", " "), color = Sub, fontSize = 10.sp)
-                        }
-                        val amount = item.optString("amountCents").toLongOrNull() ?: 0L
-                        Text((if (item.optString("type") == "DEBIT") "-" else "+") + String.format("%.2f", amount / 100.0), color = Ink, fontSize = 14.sp)
-                    }
-                    DividerLine()
-                }
-            }
-        }
-    }
-}
 @Composable
 private fun ProfileEditorScreen(session: CloudSession, onBack: () -> Unit, onSaved: (String) -> Unit) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
