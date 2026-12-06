@@ -2555,6 +2555,8 @@ private fun ChatScreen(
                             when (event.action) {
                                 MotionEvent.ACTION_DOWN -> {
                                     voiceTouchStartY = event.rawY
+                                    voiceTouchStartX = event.rawX
+                                    voiceGestureMode = "SEND"
                                     if (!uploading && !isRecording) {
                                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startVoiceRecording()
                                         else voicePermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -2562,11 +2564,22 @@ private fun ChatScreen(
                                     true
                                 }
                                 MotionEvent.ACTION_MOVE -> {
-                                    if (isRecording && event.rawY < voiceTouchStartY - 100f * context.resources.displayMetrics.density) finishVoiceRecording(true)
+                                    if (isRecording) {
+                                        val screenWidth = context.resources.displayMetrics.widthPixels.toFloat()
+                                        voiceGestureMode = when {
+                                            event.rawY < voiceTouchStartY - 100f * context.resources.displayMetrics.density -> "CANCEL"
+                                            event.rawX < screenWidth * 0.34f -> "CANCEL"
+                                            event.rawX > screenWidth * 0.66f -> "TEXT"
+                                            else -> "SEND"
+                                        }
+                                    }
                                     true
                                 }
-                                MotionEvent.ACTION_UP -> { finishVoiceRecording(false); true }
-                                MotionEvent.ACTION_CANCEL -> { finishVoiceRecording(true); true }
+                                MotionEvent.ACTION_UP -> {
+                                    finishVoiceRecording(cancel = voiceGestureMode == "CANCEL", convertToText = voiceGestureMode == "TEXT")
+                                    true
+                                }
+                                MotionEvent.ACTION_CANCEL -> { finishVoiceRecording(cancel = true); true }
                                 else -> true
                             }
                         },
@@ -2575,26 +2588,8 @@ private fun ChatScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                         Text(if (isRecording) "▂ ▅ ▃ ▆" else "♫", color = if (isRecording) Color(0xFFFFD88A) else Color(0xFFB6D7C6), fontSize = 18.sp)
                         Spacer(Modifier.width(9.dp))
-                        Text(if (isRecording) "正在集声 · 松开发送" else "按住集声", color = if (isRecording) Color(0xFFFFE7B4) else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (isRecording) "正在集声 · 松手发送" else "按住说话", color = if (isRecording) Color(0xFFFFE7B4) else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
-                }
-                Spacer(Modifier.width(7.dp))
-                Surface(
-                    color = Green,
-                    shape = RoundedCornerShape(15.dp),
-                    modifier = Modifier.clickable(enabled = !uploading && !isRecording && !transcribing) {
-                        if (inputAsrRecording) {
-                            stopInputAsrRecording()
-                        } else if (OfflineAsr.isModelReady(context)) {
-                            startInputAsrRecording()
-                        } else {
-                            pendingVoiceMessage = null
-                            pendingInputAsrStart = true
-                            showAsrModelDialog = true
-                        }
-                    }
-                ) {
-                    Text(if (inputAsrRecording) "结束识别" else "转文字", color = Color(0xFF082116), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp))
                 }
             } else {
                 OutlinedTextField(
@@ -2603,7 +2598,26 @@ private fun ChatScreen(
                     modifier = Modifier.weight(1f),
                     placeholder = { Text("发送消息", fontSize = 14.sp) },
                     maxLines = 4,
-                    shape = RoundedCornerShape(5.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                showMorePanel = false
+                                if (inputAsrRecording) {
+                                    stopInputAsrRecording()
+                                } else if (OfflineAsr.isModelReady(context)) {
+                                    startInputAsrRecording()
+                                } else {
+                                    pendingVoiceMessage = null
+                                    pendingInputAsrStart = true
+                                    showAsrModelDialog = true
+                                }
+                            },
+                            enabled = !uploading && !transcribing
+                        ) {
+                            Text(if (inputAsrRecording) "■" else "🎙", fontSize = 18.sp, color = Green)
+                        }
+                    },
                     colors = OutlinedTextFieldDefaults.colors(
                         unfocusedBorderColor = Color.Transparent,
                         focusedBorderColor = Color.Transparent,
@@ -2615,9 +2629,13 @@ private fun ChatScreen(
                 Text("☺", color = Ink, fontSize = 25.sp, modifier = Modifier.clickable { showEmojiPanel = !showEmojiPanel }.padding(horizontal = 3.dp))
                 Text(
                     if (uploading) "…" else "＋",
-                    color = Ink,
-                    fontSize = 26.sp,
-                    modifier = Modifier.clickable(enabled = !uploading && !isRecording) { showMorePanel = true }.padding(horizontal = 5.dp)
+                    color = if (showMorePanel) Green else Ink,
+                    fontSize = 28.sp,
+                    modifier = Modifier.clickable(enabled = !uploading && !isRecording) {
+                        showMorePanel = !showMorePanel
+                        morePanelPage = 0
+                        showEmojiPanel = false
+                    }.padding(horizontal = 5.dp)
                 )
                 if (draft.isNotBlank()) {
                     Button(
