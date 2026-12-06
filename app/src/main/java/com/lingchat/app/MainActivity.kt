@@ -2054,6 +2054,8 @@ private fun ChatScreen(
     var inputAsrFile by remember { mutableStateOf<java.io.File?>(null) }
     var pendingInputAsrFile by remember { mutableStateOf<java.io.File?>(null) }
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val voicePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         chatError = if (granted) "麦克风权限已开启，请再次点击转文字或按住集声" else "需要麦克风权限才能发送语音"
     }
@@ -2555,6 +2557,8 @@ private fun ChatScreen(
                 shape = CircleShape,
                 border = BorderStroke(1.2.dp, if (voiceMode) Green else Color(0xFF5A6670)),
                 modifier = Modifier.size(46.dp).clickable(enabled = !uploading && !isRecording) {
+                    keyboardController?.hide()
+                    focusManager.clearFocus(force = true)
                     voiceMode = !voiceMode
                     showEmojiPanel = false
                     showMorePanel = false
@@ -2616,13 +2620,21 @@ private fun ChatScreen(
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
-                    modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 52.dp).onFocusChanged { state ->
+                        if (state.isFocused) {
+                            voiceMode = false
+                            showEmojiPanel = false
+                            showMorePanel = false
+                        }
+                    },
                     placeholder = { Text("发送消息", fontSize = 14.sp, color = Sub) },
                     maxLines = 4,
                     shape = RoundedCornerShape(14.dp),
                     trailingIcon = {
                         IconButton(
                             onClick = {
+                                keyboardController?.hide()
+                                focusManager.clearFocus(force = true)
                                 showMorePanel = false
                                 showEmojiPanel = false
                                 if (inputAsrRecording) {
@@ -2663,6 +2675,8 @@ private fun ChatScreen(
                     shape = CircleShape,
                     border = BorderStroke(1.dp, if (showEmojiPanel) Green else Color(0xFF3B454E)),
                     modifier = Modifier.size(42.dp).clickable(enabled = !uploading && !isRecording) {
+                        keyboardController?.hide()
+                        focusManager.clearFocus(force = true)
                         voiceMode = false
                         showMorePanel = false
                         showEmojiPanel = !showEmojiPanel
@@ -2678,6 +2692,8 @@ private fun ChatScreen(
                     shape = CircleShape,
                     border = BorderStroke(1.2.dp, if (showMorePanel) Green else Color(0xFF3B454E)),
                     modifier = Modifier.size(42.dp).clickable(enabled = !uploading && !isRecording) {
+                        keyboardController?.hide()
+                        focusManager.clearFocus(force = true)
                         voiceMode = false
                         showMorePanel = !showMorePanel
                         morePanelPage = 0
