@@ -937,6 +937,67 @@ private fun ContactsScreen(
             if (notice.isNotBlank()) Text(notice, color = Color(0xFFD84A43), fontSize = 12.sp, modifier = Modifier.padding(12.dp))
         }
     }
+    if (profileTarget != null) {
+        AlertDialog(
+            onDismissRequest = { profileTarget = null },
+            title = { Text("好友资料设置") },
+            text = {
+                Column {
+                    OutlinedTextField(value = remarkDraft, onValueChange = { remarkDraft = it }, label = { Text("好友备注") }, singleLine = true)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = groupDraft, onValueChange = { groupDraft = it }, label = { Text("好友分组") }, singleLine = true)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = careDraft, onCheckedChange = { careDraft = it })
+                        Text("特别关心", color = Ink, fontSize = 13.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = blockedDraft, onCheckedChange = { blockedDraft = it })
+                        Text("加入黑名单（屏蔽后续互动）", color = Ink, fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = profileTarget ?: return@TextButton
+                    scope.launch {
+                        try {
+                            val payload = JSONObject()
+                                .put("remark", if (remarkDraft.isBlank()) JSONObject.NULL else remarkDraft.trim())
+                                .put("groupName", groupDraft.trim().ifBlank { "我的好友" })
+                                .put("specialCare", careDraft)
+                                .put("blocked", blockedDraft)
+                            cloudRequest("/v1/friends/${target.id}/profile", session.accessToken, "PATCH", payload)
+                            friends = friends.map { if (it.id == target.id) it.copy(remark = remarkDraft.trim().ifBlank { null }, groupName = groupDraft.trim().ifBlank { "我的好友" }, specialCare = careDraft, blocked = blockedDraft) else it }
+                            notice = "好友资料已保存"
+                            profileTarget = null
+                        } catch (e: Exception) { notice = e.message ?: "保存失败" }
+                    }
+                }) { Text("保存", color = Green) }
+            },
+            dismissButton = { TextButton(onClick = { profileTarget = null }) { Text("取消") } }
+        )
+    }
+    if (deleteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("删除好友") },
+            text = { Text("确定删除「${deleteTarget?.displayName}」吗？删除后需要重新发送好友申请才能添加。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = deleteTarget ?: return@TextButton
+                    scope.launch {
+                        try {
+                            cloudRequest("/v1/friends/${target.id}", session.accessToken, "DELETE")
+                            friends = friends.filterNot { it.id == target.id }
+                            notice = "好友已删除"
+                        } catch (e: Exception) { notice = e.message ?: "删除失败" }
+                        deleteTarget = null
+                    }
+                }) { Text("删除", color = Color(0xFFD84A43)) }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } }
+        )
+    }
     if (showAdd) AlertDialog(
         onDismissRequest = { showAdd = false; results = emptyList() },
         title = { Text("添加朋友") },
