@@ -978,7 +978,48 @@ private fun ContactsScreen(
             if (notice.isNotBlank()) Text(notice, color = Color(0xFFD84A43), fontSize = 12.sp, modifier = Modifier.padding(12.dp))
         }
     }
-    if (profileTarget != null) {
+    if (showCreateGroup) AlertDialog(
+        onDismissRequest = { showCreateGroup = false; selectedMemberIds = emptySet() },
+        title = { Text("创建群聊") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp)) {
+                OutlinedTextField(value = groupTitle, onValueChange = { groupTitle = it }, label = { Text("群名称") }, singleLine = true)
+                Spacer(Modifier.height(8.dp))
+                Text("选择好友（至少选择 2 位）", color = Sub, fontSize = 12.sp)
+                LazyColumn(Modifier.weight(1f, fill = false)) {
+                    items(friends, key = { it.id }) { friend ->
+                        Row(Modifier.fillMaxWidth().clickable { selectedMemberIds = if (friend.id in selectedMemberIds) selectedMemberIds - friend.id else selectedMemberIds + friend.id }.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = friend.id in selectedMemberIds, onCheckedChange = { checked -> selectedMemberIds = if (checked) selectedMemberIds + friend.id else selectedMemberIds - friend.id })
+                            Text(friend.remark?.takeIf { it.isNotBlank() } ?: friend.displayName, color = Ink, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (selectedMemberIds.size < 2) { notice = "创建群聊至少需要选择 2 位好友"; return@TextButton }
+                scope.launch {
+                    try {
+                        val ids = JSONArray()
+                        selectedMemberIds.forEach { ids.put(it) }
+                        val payload = JSONObject().put("participantIds", ids).put("title", groupTitle.trim().ifBlank { "夏小集群聊" })
+                        val result = cloudRequest("/v1/conversations", session.accessToken, "POST", payload)
+                        val item = result.getJSONObject("conversation")
+                        val title = item.optString("title").ifBlank { groupTitle.trim().ifBlank { "夏小集群聊" } }
+                        val group = Conversation(item.getString("id"), title, "群聊已创建，开始聊天吧", "刚刚", title.take(1), group = true)
+                        groupConversations = listOf(group) + groupConversations
+                        onCreateGroup(group)
+                        showCreateGroup = false
+                        groupTitle = ""
+                        selectedMemberIds = emptySet()
+                    } catch (e: Exception) { notice = e.message ?: "创建群聊失败" }
+                }
+            }) { Text("创建", color = Green) }
+        },
+        dismissButton = { TextButton(onClick = { showCreateGroup = false }) { Text("取消") } }
+    )
+        if (profileTarget != null) {
         AlertDialog(
             onDismissRequest = { profileTarget = null },
             title = { Text("好友资料设置") },
