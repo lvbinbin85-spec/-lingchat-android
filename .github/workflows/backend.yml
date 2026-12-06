@@ -238,6 +238,10 @@ jobs:
           jq -e '.error == "DIRECT_MESSAGE_BLOCKED"' /tmp/blocked-message.json
           curl --fail --silent --show-error -X PATCH "http://127.0.0.1:8080/v1/friends/$SECOND_ID/profile" \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"blocked":false}' > /dev/null
+      - name: Verify service capability flags reflect missing credentials
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/ai/capabilities -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.capabilities.aiChat == false and .capabilities.aiImage == false and .capabilities.aiVideo == false and .capabilities.payments == false and .capabilities.pushNotifications == false and .capabilities.voiceVideoCalls == false'
       - name: Verify optional AI and media services fail closed when unconfigured
         run: |
           set -euo pipefail
