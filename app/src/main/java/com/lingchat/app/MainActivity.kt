@@ -607,6 +607,7 @@ private fun XiaXiaoJiApp() {
                                         val result = cloudRequest("/v1/conversations", signedIn.accessToken, "POST", JSONObject().put("participantIds", JSONArray().put(friend.id)))
                                         val item = result.getJSONObject("conversation")
                                         val chat = Conversation(item.getString("id"), friend.displayName, "开始聊天吧", "刚刚", friend.displayName.take(1), avatarUrl = friend.avatarUrl)
+                                        deletedConversationIds = deletedConversationIds - chat.id
                                         conversations = listOf(chat) + conversations.filterNot { it.id == chat.id }
                                         activeChat = chat
                                     } catch (e: Exception) { syncMessage = e.message ?: "创建会话失败" }
