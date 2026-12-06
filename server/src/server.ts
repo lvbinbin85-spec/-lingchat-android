@@ -911,27 +911,6 @@ app.get("/v1/media/download-url", async (request, reply) => {
   const url = await getSignedUrl(client, new GetObjectCommand({ Bucket: bucket, Key: query.data }), { expiresIn: 300 });
   return { url, expiresIn: 300 };
 });
-app.get("/v1/wallet", async (request, reply) => {
-  const userId = await authenticate(request, reply);
-  if (!userId) return;
-  const account = await prisma.walletAccount.upsert({
-    where: { userId },
-    create: { userId },
-    update: {},
-    include: { transactions: { orderBy: { createdAt: "desc" }, take: 100 } }
-  });
-  return {
-    wallet: {
-      id: account.id,
-      balanceCents: account.balanceCents.toString(),
-      currency: account.currency,
-      transactions: account.transactions.map((item) => ({
-        id: item.id, type: item.type, status: item.status, amountCents: item.amountCents.toString(),
-        description: item.description, createdAt: item.createdAt, providerReference: item.providerReference
-      }))
-    }
-  };
-});
 function sha256Hex(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -1027,7 +1006,6 @@ app.get("/v1/ai/capabilities", async (request, reply) => {
     aiChat: hasAgnes,
     aiImage: hasAgnes && hasStorage,
     aiVideo: process.env.AGNES_VIDEO_ENABLED === "true" && hasAgnes && hasStorage,
-    walletLedger: true,
     payments: false,
     pushNotifications: false,
     voiceVideoCalls: false,
