@@ -507,6 +507,24 @@ app.get("/v1/realtime", { websocket: true }, (socket, request) => {
     const sockets = connectedSockets.get(userId) ?? new Set();
     sockets.add(socket);
     connectedSockets.set(userId, sockets);
+
+    // Detect half-open mobile connections so stale sockets do not linger in the delivery registry.
+    let socketAlive = true;
+    const heartbeat = setInterval(() => {
+      if (!socketAlive) {
+        clearInterval(heartbeat);
+        socket.terminate();
+        return;
+      }
+      socketAlive = false;
+      try {
+        socket.ping();
+      } catch {
+        clearInterval(heartbeat);
+        socket.terminate();
+      }
+    }, 25000);
+    socket.on("pong", () => { socketAlive = true; });
     socket.send(JSON.stringify({ type: "connection.ready" }));
 
     socket.on("message", async (raw: Buffer | string) => {
@@ -527,11 +545,13 @@ app.get("/v1/realtime", { websocket: true }, (socket, request) => {
     });
 
     socket.on("close", () => {
+      clearInterval(heartbeat);
       const current = connectedSockets.get(userId);
       current?.delete(socket);
       if (current?.size === 0) connectedSockets.delete(userId);
     });
     socket.on("error", () => {
+      clearInterval(heartbeat);
       const current = connectedSockets.get(userId);
       current?.delete(socket);
       if (current?.size === 0) connectedSockets.delete(userId);
