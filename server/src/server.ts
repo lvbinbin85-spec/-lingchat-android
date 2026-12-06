@@ -974,7 +974,7 @@ app.post("/v1/ai/video", { config: { rateLimit: { max: 1, timeWindow: "1 minute"
       body: JSON.stringify({
         model,
         prompt: parsed.data.prompt,
-        mode: parsed.data.imageUrl ? "img2video" : "text",
+        mode: parsed.data.imageUrl ? "keyframe" : "text",
         seconds: String(parsed.data.duration),
         size: "720P",
         aspect_ratio: parsed.data.aspectRatio,
