@@ -410,6 +410,7 @@ private fun XiaXiaoJiApp() {
                 realtimeEvents = realtimeEvents,
                 onBack = { activeChat = null },
                 onGroupSettings = { if (activeChat?.group == true) showGroupSettings = true },
+                onOpenFavorites = { activeChat = null; detailTitle = "收藏" },
                 onMessagesLoaded = { loaded ->
                     messagesByChat = messagesByChat + (activeChat!!.id to loaded)
                     conversations = conversations.map { if (it.id == activeChat!!.id) it.copy(unread = 0) else it }
@@ -2003,6 +2004,7 @@ private fun ChatScreen(
     realtimeEvents: kotlinx.coroutines.flow.SharedFlow<String>,
     onBack: () -> Unit,
     onGroupSettings: () -> Unit,
+    onOpenFavorites: () -> Unit,
     onMessagesLoaded: (List<ChatMessage>) -> Unit,
     onSend: (String, List<ChatMessage>) -> Unit
 ) {
@@ -2010,6 +2012,7 @@ private fun ChatScreen(
     var draft by remember(conversation.id) { mutableStateOf("") }
     var showEmojiPanel by remember(conversation.id) { mutableStateOf(false) }
     var showMorePanel by remember(conversation.id) { mutableStateOf(false) }
+    var morePanelPage by remember(conversation.id) { mutableIntStateOf(0) }
     var messages by remember(conversation.id) { mutableStateOf(initial) }
     val messageListState = rememberLazyListState()
     var sending by remember { mutableStateOf(false) }
@@ -2019,6 +2022,9 @@ private fun ChatScreen(
     var voiceMode by remember { mutableStateOf(false) }
     var recordingStartedAt by remember { mutableLongStateOf(0L) }
     var voiceTouchStartY by remember { mutableFloatStateOf(0f) }
+    var voiceTouchStartX by remember { mutableFloatStateOf(0f) }
+    var voiceGestureMode by remember { mutableStateOf("SEND") }
+    var recordingElapsedSeconds by remember { mutableIntStateOf(0) }
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordingFile by remember { mutableStateOf<java.io.File?>(null) }
     var activeVoicePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
@@ -2031,6 +2037,7 @@ private fun ChatScreen(
     var inputAsrRecording by remember { mutableStateOf(false) }
     var inputAsrRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var inputAsrFile by remember { mutableStateOf<java.io.File?>(null) }
+    var pendingInputAsrFile by remember { mutableStateOf<java.io.File?>(null) }
     val context = LocalContext.current
     val voicePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         chatError = if (granted) "麦克风权限已开启，请再次点击转文字或按住集声" else "需要麦克风权限才能发送语音"
@@ -2219,7 +2226,7 @@ private fun ChatScreen(
             }
         }
     }
-    fun finishVoiceRecording(cancel: Boolean = false) {
+    fun finishVoiceRecording(cancel: Boolean = false, convertToText: Boolean = false) {
         if (!isRecording) return
         val duration = ((System.currentTimeMillis() - recordingStartedAt) / 1000L).toInt().coerceAtLeast(1)
         val file = recordingFile
@@ -2237,6 +2244,17 @@ private fun ChatScreen(
         if (file == null || !file.exists() || file.length() < 500) {
             file?.delete()
             chatError = "录音太短，请重新录制"
+            return
+        }
+        if (convertToText) {
+            if (OfflineAsr.isModelReady(context)) {
+                scope.launch { transcribeLocalFile(file, appendToDraft = true) }
+            } else {
+                pendingInputAsrFile = file
+                pendingVoiceMessage = null
+                pendingInputAsrStart = false
+                showAsrModelDialog = true
+            }
             return
         }
         scope.launch {
@@ -2366,6 +2384,18 @@ private fun ChatScreen(
             messageListState.animateScrollToItem(messages.lastIndex)
         }
     }
+    LaunchedEffect(isRecording, recordingStartedAt) {
+        if (isRecording) {
+            while (isRecording) {
+                recordingElapsedSeconds = ((System.currentTimeMillis() - recordingStartedAt) / 1000L).toInt().coerceAtLeast(0)
+                delay(200)
+            }
+        } else {
+            recordingElapsedSeconds = 0
+            voiceGestureMode = "SEND"
+        }
+    }
+    Box(Modifier.fillMaxSize().background(AppBg)) {
     Column(Modifier.fillMaxSize().background(AppBg)) {
         var chatMenuExpanded by remember { mutableStateOf(false) }
         ChatHeader(conversation.name, conversation.group, onBack) { chatMenuExpanded = true }
