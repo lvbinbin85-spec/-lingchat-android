@@ -1,6 +1,7 @@
 package com.lingchat.app
 
 import android.os.Bundle
+import kotlinx.coroutines.launch
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
