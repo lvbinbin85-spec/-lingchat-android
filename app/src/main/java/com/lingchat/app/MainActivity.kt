@@ -2597,7 +2597,7 @@ private fun ChatScreen(
         AlertDialog(
             onDismissRequest = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false },
             title = { Text("首次使用离线语音识别") },
-            text = { Text("需要一次性下载约 239MB 的中文语音模型。建议连接 Wi-Fi。下载完成后，语音识别完全在手机本地运行，不会把语音上传到第三方。") },
+            text = { Text("需要一次性下载约 223MB 的中文语音模型。建议连接 Wi-Fi。下载完成后，语音识别完全在手机本地运行，不会把语音上传到第三方。") },
             confirmButton = {
                 TextButton(enabled = !transcribing, onClick = {
                     showAsrModelDialog = false
