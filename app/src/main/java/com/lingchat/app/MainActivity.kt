@@ -263,6 +263,7 @@ private fun XiaXiaoJiApp() {
             )
         }
         showWallet -> WalletScreen(
+            session = signedIn,
             onBack = { showWallet = false },
             onOpen = { detailTitle = it }
         )
@@ -1886,33 +1887,62 @@ private fun ProfileRow(title: String, subtitle: String, symbol: String, onClick:
 }
 
 @Composable
-private fun WalletScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
+private fun WalletScreen(session: CloudSession, onBack: () -> Unit, onOpen: (String) -> Unit) {
+    var balanceCents by remember { mutableStateOf(0L) }
+    var transactions by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var loading by remember { mutableStateOf(true) }
+    var notice by remember { mutableStateOf("") }
+    LaunchedEffect(session.accessToken) {
+        try {
+            val result = cloudRequest("/v1/wallet", session.accessToken)
+            val wallet = result.optJSONObject("wallet")
+            balanceCents = wallet?.optString("balanceCents")?.toLongOrNull() ?: 0L
+            val array = wallet?.optJSONArray("transactions") ?: JSONArray()
+            transactions = buildList { for (i in 0 until array.length()) add(array.getJSONObject(i)) }
+        } catch (e: Exception) { notice = e.message ?: "钱包信息加载失败" }
+        finally { loading = false }
+    }
     Column(Modifier.fillMaxSize().background(AppBg)) {
         TopBar("钱包", showBack = true, onBack = onBack)
-        LocalPreviewNote()
         Surface(Modifier.fillMaxWidth().padding(14.dp), color = Color(0xFF202124), shape = RoundedCornerShape(12.dp)) {
             Column(Modifier.padding(20.dp)) {
                 Text("夏小集钱包", color = Color(0xFFF0F1F2), fontSize = 14.sp)
                 Spacer(Modifier.height(10.dp))
-                Text("尚未开通", color = White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
-                Text("当前没有真实资金账户或支付能力", color = Color(0xFFB8BBC0), fontSize = 12.sp)
+                Text("账户余额（人民币）", color = Color(0xFFB8BBC0), fontSize = 12.sp)
+                Text(if (loading) "读取中…" else "¥ " + String.format("%.2f", balanceCents / 100.0), color = White, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                Text("账本已建立；充值、提现及转账需完成支付商户接入后开放。", color = Color(0xFFB8BBC0), fontSize = 11.sp)
             }
         }
+        if (notice.isNotBlank()) Text(notice, color = Color(0xFFD84A43), fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         Text("支付与服务", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 5.dp, bottom = 8.dp))
         Column(Modifier.background(White)) {
-            ProfileRow("收付款", "扫码收款与付款", "⇄") { onOpen("收付款") }
+            ProfileRow("收付款", "支付服务尚未配置", "⇄") { onOpen("收付款") }
             DividerLine()
-            ProfileRow("红包", "向朋友发送祝福", "福") { onOpen("红包") }
+            ProfileRow("红包", "支付服务开通后可用", "福") { onOpen("红包") }
             DividerLine()
-            ProfileRow("账单", "查看交易记录", "≡") { onOpen("账单") }
-            DividerLine()
-            ProfileRow("银行卡", "管理支付方式", "▤") { onOpen("银行卡") }
+            ProfileRow("银行卡", "暂未绑定支付渠道", "▤") { onOpen("银行卡") }
         }
-        Text("说明：真实支付需要接入合规支付机构并完成资质审核。当前页面不处理真实资金。", color = Sub, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(16.dp))
+        Text("最近账单", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp))
+        if (transactions.isEmpty()) {
+            Text("暂无账单记录", color = Sub, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().background(White).padding(18.dp))
+        } else {
+            LazyColumn(Modifier.weight(1f).background(White)) {
+                items(transactions, key = { it.optString("id") }) { item ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(item.optString("description"), color = Ink, fontSize = 14.sp)
+                            Text(item.optString("createdAt").take(16).replace("T", " "), color = Sub, fontSize = 10.sp)
+                        }
+                        val amount = item.optString("amountCents").toLongOrNull() ?: 0L
+                        Text((if (item.optString("type") == "DEBIT") "-" else "+") + String.format("%.2f", amount / 100.0), color = Ink, fontSize = 14.sp)
+                    }
+                    DividerLine()
+                }
+            }
+        }
     }
 }
-
 @Composable
 private fun ProfileEditorScreen(session: CloudSession, onBack: () -> Unit, onSaved: (String) -> Unit) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
