@@ -313,7 +313,7 @@ private fun XiaXiaoJiApp() {
                             onMomentsChange = { moments = it },
                             onOpen = { detailTitle = it }
                         )
-                        MainTab.Assistant -> AssistantScreen()
+                        MainTab.Assistant -> AssistantScreen(session = signedIn)
                         MainTab.Me -> MeScreen(
                             displayName = signedIn.displayName,
                             accountId = signedIn.identifier,
@@ -1334,8 +1334,11 @@ private fun MomentCard(moment: Moment, onLike: () -> Unit, onComment: () -> Unit
 }
 
 @Composable
-private fun AssistantScreen() {
+private fun AssistantScreen(session: CloudSession) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var aiError by remember { mutableStateOf("") }
     var messages by remember {
         mutableStateOf(
             listOf(
@@ -1348,7 +1351,6 @@ private fun AssistantScreen() {
         TopBar("AI 助手", "新对话", onRight = {
             messages = listOf(ChatMessage("你好，我是夏小集 AI 助手。", false, "现在"))
         })
-        LocalPreviewNote()
         Column(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp)) {
                 items(messages) { message ->
@@ -1385,17 +1387,27 @@ private fun AssistantScreen() {
                 )
                 Spacer(Modifier.width(8.dp))
                 Button(
+                    enabled = !sending,
                     onClick = {
-                        if (draft.isNotBlank()) {
+                        if (draft.isNotBlank() && !sending) {
                             val q = draft.trim()
-                            messages = messages + ChatMessage(q, true, "现在") + ChatMessage(
-                                "我收到你的问题了。当前版本尚未连接 AI 服务，因此还不能调用真实模型回答。接入后，这里将支持智能问答、总结、翻译和创作。", false, "现在"
-                            )
+                            messages = messages + ChatMessage(q, true, "现在")
                             draft = ""
+                            sending = true
+                            aiError = ""
+                            scope.launch {
+                                try {
+                                    val result = cloudRequest("/v1/ai/chat", session.accessToken, "POST", JSONObject().put("prompt", q))
+                                    messages = messages + ChatMessage(result.optString("answer"), false, "现在")
+                                } catch (e: Exception) {
+                                    aiError = e.message ?: "AI 暂时不可用"
+                                    messages = messages + ChatMessage("这次没有连接成功：${aiError}", false, "现在")
+                                } finally { sending = false }
+                            }
                         }
                     },
                     contentPadding = PaddingValues(horizontal = 15.dp, vertical = 13.dp)
-                ) { Text("发送") }
+                ) { Text(if (sending) "思考中…" else "发送") }
             }
         }
     }
