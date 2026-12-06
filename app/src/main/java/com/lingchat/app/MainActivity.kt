@@ -6,6 +6,7 @@ import android.media.MediaRecorder
 import android.media.MediaPlayer
 import android.view.MotionEvent
 import androidx.core.content.ContextCompat
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import android.os.Bundle
 import android.os.Handler
@@ -337,11 +338,6 @@ private fun XiaXiaoJiApp() {
             connect()
         }
         onDispose {
-            try { recorder?.stop() } catch (_: Exception) { }
-            try { recorder?.release() } catch (_: Exception) { }
-            recordingFile?.delete()
-            try { activeVoicePlayer?.release() } catch (_: Exception) { }
-            activeVoicePlayer = null
             disposed = true
             foreground = false
             closeSocket()
@@ -1927,6 +1923,7 @@ private fun GroupSettingsScreen(
         dismissButton = { TextButton(onClick = { showInvite = false }) { Text("取消") } }
     )
 }
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun ChatScreen(
     conversation: Conversation,
@@ -2190,6 +2187,11 @@ private fun ChatScreen(
         }
         connect()
         onDispose {
+            try { recorder?.stop() } catch (_: Exception) { }
+            try { recorder?.release() } catch (_: Exception) { }
+            recordingFile?.delete()
+            try { activeVoicePlayer?.release() } catch (_: Exception) { }
+            activeVoicePlayer = null
             disposed = true
             handler.removeCallbacksAndMessages(null)
             currentSocket?.close(1000, "Chat closed")
