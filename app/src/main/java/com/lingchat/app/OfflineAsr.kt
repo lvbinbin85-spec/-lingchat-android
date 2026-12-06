@@ -187,7 +187,7 @@ object OfflineAsr {
             if (code == 416) error("下载断点已失效，请重新尝试")
             var total = existingBytes
             connection.inputStream.use { input ->
-                temp.outputStream().buffered().use { output ->
+                java.io.FileOutputStream(temp, append).buffered().use { output ->
                     val buffer = ByteArray(256 * 1024)
                     while (true) {
                         val count = input.read(buffer)
