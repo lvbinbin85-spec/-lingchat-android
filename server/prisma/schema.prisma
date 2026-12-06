@@ -26,14 +26,20 @@ model User {
   identifier             String          @unique
   displayName            String
   passwordHash           String
+  bio                    String          @default("")
+  avatarUrl              String?
   createdAt              DateTime        @default(now())
   updatedAt              DateTime        @updatedAt
   sentFriendRequests     FriendRequest[] @relation("FriendRequestSender")
   receivedFriendRequests FriendRequest[] @relation("FriendRequestReceiver")
   memberships            ConversationMember[]
   messages               Message[]
-
-  @@index([displayName])
+  moments                Moment[]
+  momentLikes            MomentLike[]
+  momentComments         MomentComment[]
+  friendProfiles         FriendProfile[] @relation("FriendProfileOwner")
+  friendOfProfiles       FriendProfile[] @relation("FriendProfileTarget")
+  favorites              Favorite[]
 }
 
 model FriendRequest {
@@ -50,14 +56,30 @@ model FriendRequest {
   @@index([receiverId, status, createdAt])
 }
 
+model FriendProfile {
+  id          String  @id @default(cuid())
+  ownerId     String
+  friendId    String
+  remark      String?
+  groupName   String  @default("我的好友")
+  specialCare Boolean @default(false)
+  blocked     Boolean @default(false)
+  owner       User    @relation("FriendProfileOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  friend      User    @relation("FriendProfileTarget", fields: [friendId], references: [id], onDelete: Cascade)
+
+  @@unique([ownerId, friendId])
+  @@index([ownerId, groupName])
+}
+
 model Conversation {
-  id        String               @id @default(cuid())
-  title     String?
-  isGroup   Boolean              @default(false)
-  createdAt DateTime             @default(now())
-  updatedAt DateTime             @updatedAt
-  members   ConversationMember[]
-  messages  Message[]
+  id           String               @id @default(cuid())
+  title        String?
+  announcement String?
+  isGroup      Boolean              @default(false)
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+  members      ConversationMember[]
+  messages     Message[]
 
   @@index([updatedAt])
 }
@@ -66,6 +88,8 @@ model ConversationMember {
   id             String       @id @default(cuid())
   conversationId String
   userId         String
+  role           String       @default("MEMBER")
+  nickname       String?
   joinedAt       DateTime     @default(now())
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -80,10 +104,60 @@ model Message {
   senderId       String
   content        String
   type           MessageType  @default(TEXT)
+  recalledAt     DateTime?
   createdAt      DateTime     @default(now())
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User         @relation(fields: [senderId], references: [id], onDelete: Restrict)
 
   @@index([conversationId, createdAt])
   @@index([senderId, createdAt])
+}
+
+model Moment {
+  id        String         @id @default(cuid())
+  authorId  String
+  content   String
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  author    User           @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  likes     MomentLike[]
+  comments  MomentComment[]
+
+  @@index([createdAt])
+  @@index([authorId, createdAt])
+}
+
+model MomentLike {
+  id        String   @id @default(cuid())
+  momentId  String
+  userId    String
+  createdAt DateTime @default(now())
+  moment    Moment   @relation(fields: [momentId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([momentId, userId])
+}
+
+model MomentComment {
+  id        String   @id @default(cuid())
+  momentId  String
+  userId    String
+  content   String
+  createdAt DateTime @default(now())
+  moment    Moment   @relation(fields: [momentId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([momentId, createdAt])
+}
+
+model Favorite {
+  id          String   @id @default(cuid())
+  userId      String
+  kind        String
+  content     String
+  sourceId    String?
+  createdAt   DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
 }
