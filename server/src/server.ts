@@ -118,7 +118,7 @@ async function createMessage(userId: string, conversationId: string, content: st
 
 app.get("/healthz", async (_request, reply) => {
   try {
-    await prisma.$queryRaw\`SELECT 1\`;
+    await prisma.$queryRawUnsafe("SELECT 1");
     return { status: "ok", service: "xiaxiaoji-api", database: "connected" };
   } catch {
     return reply.code(503).send({ status: "error", service: "xiaxiaoji-api", database: "unavailable" });
