@@ -839,6 +839,59 @@ async function callTencentMps(action: string, params: Record<string, unknown>) {
   }
   return result;
 }
+async function callTencentTcb(action: string, params: Record<string, unknown>) {
+  const secretId = process.env.TENCENTCLOUD_SECRET_ID;
+  const secretKey = process.env.TENCENTCLOUD_SECRET_KEY;
+  if (!secretId || !secretKey) throw new Error("TENCENT_CLOUDBASE_NOT_CONFIGURED");
+  const host = "tcb.tencentcloudapi.com";
+  const service = "tcb";
+  const timestamp = Math.floor(Date.now() / 1000);
+  const date = new Date(timestamp * 1000).toISOString().slice(0, 10);
+  const payload = JSON.stringify(params);
+  const contentType = "application/json; charset=utf-8";
+  const canonicalHeaders = "content-type:" + contentType + "\nhost:" + host + "\nx-tc-action:" + action.toLowerCase() + "\n";
+  const signedHeaders = "content-type;host;x-tc-action";
+  const canonicalRequest = "POST\n/\n\n" + canonicalHeaders + "\n" + signedHeaders + "\n" + sha256Hex(payload);
+  const credentialScope = date + "/" + service + "/tc3_request";
+  const stringToSign = "TC3-HMAC-SHA256\n" + timestamp + "\n" + credentialScope + "\n" + sha256Hex(canonicalRequest);
+  const secretDate = hmacSha256("TC3" + secretKey, date);
+  const secretService = hmacSha256(secretDate, service);
+  const secretSigning = hmacSha256(secretService, "tc3_request");
+  const signature = hmacSha256(secretSigning, stringToSign).toString("hex");
+  const authorization = "TC3-HMAC-SHA256 Credential=" + secretId + "/" + credentialScope + ", SignedHeaders=" + signedHeaders + ", Signature=" + signature;
+  const response = await fetch("https://" + host, {
+    method: "POST",
+    headers: { "Authorization": authorization, "Content-Type": contentType, "X-TC-Action": action, "X-TC-Version": "2018-06-08", "X-TC-Timestamp": String(timestamp) },
+    body: payload,
+    signal: AbortSignal.timeout(30000)
+  });
+  const data = await response.json() as { Response?: Record<string, unknown> };
+  const result = data.Response ?? {};
+  if (!response.ok || result.Error) {
+    const error = result.Error as { Code?: string; Message?: string } | undefined;
+    throw new Error(error?.Code ? error.Code + ": " + (error.Message ?? "CloudBase API request failed") : "CLOUDBASE_API_FAILED");
+  }
+  return result;
+}
+
+async function getCloudBaseAi() {
+  const env = process.env.CLOUDBASE_ENV_ID;
+  const secretId = process.env.TENCENTCLOUD_SECRET_ID;
+  const secretKey = process.env.TENCENTCLOUD_SECRET_KEY;
+  if (!env || !secretId || !secretKey) return null;
+  const sdk = await import("@cloudbase/node-sdk");
+  const app = sdk.init({ env, secretId, secretKey, timeout: 120000 });
+  return app.ai();
+}
+
+async function ensureCloudBaseModelEnabled(modelName: string) {
+  const env = process.env.CLOUDBASE_ENV_ID;
+  if (!env) return false;
+  const result = await callTencentTcb("DescribeAIModels", { EnvId: env });
+  const groups = Array.isArray(result.AIModels) ? result.AIModels as Array<{ GroupName?: string; Status?: number; Models?: Array<{ Model?: string }> }> : [];
+  const group = groups.find((item) => item.GroupName === "cloudbase" && item.Status === 1);
+  return Boolean(group?.Models?.some((item) => item.Model === modelName));
+}
 const aiImageSchema = z.object({
   prompt: z.string().trim().min(3).max(3000),
   size: z.enum(["1024x1024", "1536x1024", "1024x1536"]).default("1024x1024")
