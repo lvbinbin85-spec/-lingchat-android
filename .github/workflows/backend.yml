@@ -184,6 +184,17 @@ jobs:
             second.close();
           }
           NODE
+      - name: Verify optional AI and media services fail closed when unconfigured
+        run: |
+          set -euo pipefail
+          ai_status=$(curl --silent --output /tmp/ai-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/ai/chat \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"prompt":"测试","mode":"summary"}')
+          test "$ai_status" = "503"
+          jq -e '.error == "AI_NOT_CONFIGURED"' /tmp/ai-response.json
+          media_status=$(curl --silent --output /tmp/media-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/media/upload-url \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"fileName":"test.png","contentType":"image/png","size":100}')
+          test "$media_status" = "503"
+          jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/media-response.json
       - name: Build deployment Docker image
         run: docker build -t xiaxiaoji-api:ci .
       - name: Report API log on failure
