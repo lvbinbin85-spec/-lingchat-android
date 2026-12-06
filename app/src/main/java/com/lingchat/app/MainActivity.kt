@@ -125,7 +125,7 @@ private data class MessageSearchResult(
     val time: String,
     val conversation: Conversation
 )
-private data class CloudFriend(val id: String, val identifier: String, val displayName: String, val remark: String? = null, val groupName: String = "我的好友", val specialCare: Boolean = false, val blocked: Boolean = false)
+private data class CloudFriend(val id: String, val identifier: String, val displayName: String, val remark: String? = null, val groupName: String = "我的好友", val specialCare: Boolean = false, val blocked: Boolean = false, val avatarUrl: String? = null)
 private data class CloudFriendRequest(val id: String, val sender: CloudFriend)
 
 private fun parseCloudFriend(item: JSONObject): CloudFriend =
@@ -136,7 +136,8 @@ private fun parseCloudFriend(item: JSONObject): CloudFriend =
         remark = item.optString("remark").takeIf { it.isNotBlank() && it != "null" },
         groupName = item.optString("groupName", "我的好友"),
         specialCare = item.optBoolean("specialCare"),
-        blocked = item.optBoolean("blocked")
+        blocked = item.optBoolean("blocked"),
+        avatarUrl = item.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
     )
 
 
@@ -438,7 +439,12 @@ private fun XiaXiaoJiApp() {
         detailTitle == "个人资料" -> ProfileEditorScreen(
             session = signedIn,
             onBack = { detailTitle = null },
-            onSaved = { name -> val updated = signedIn.copy(displayName = name); saveCloudSession(prefs, updated); activeAccount = updated; detailTitle = null }
+            onSaved = { name, bio, avatarUrl ->
+                val updated = signedIn.copy(displayName = name, bio = bio, avatarUrl = avatarUrl)
+                saveCloudSession(prefs, updated)
+                activeAccount = updated
+                detailTitle = null
+            }
         )
         detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, onBack = { detailTitle = null })
@@ -519,7 +525,9 @@ private data class CloudSession(
     val userId: String,
     val identifier: String,
     val displayName: String,
-    val accessToken: String
+    val accessToken: String,
+    val bio: String = "",
+    val avatarUrl: String? = null
 )
 
 private const val API_BASE_URL = "https://xiaxiaoji-api-difc.onrender.com"
@@ -529,7 +537,9 @@ private fun loadCloudSession(prefs: android.content.SharedPreferences): CloudSes
     val userId = prefs.getString("cloud_user_id", null) ?: return null
     val identifier = prefs.getString("cloud_identifier", null) ?: return null
     val displayName = prefs.getString("cloud_display_name", null) ?: return null
-    return CloudSession(userId, identifier, displayName, token)
+    val bio = prefs.getString("cloud_bio", "").orEmpty()
+    val avatarUrl = prefs.getString("cloud_avatar_url", null)
+    return CloudSession(userId, identifier, displayName, token, bio, avatarUrl)
 }
 
 private fun saveCloudSession(prefs: android.content.SharedPreferences, session: CloudSession) {
@@ -538,6 +548,8 @@ private fun saveCloudSession(prefs: android.content.SharedPreferences, session: 
         .putString("cloud_user_id", session.userId)
         .putString("cloud_identifier", session.identifier)
         .putString("cloud_display_name", session.displayName)
+        .putString("cloud_bio", session.bio)
+        .putString("cloud_avatar_url", session.avatarUrl)
         .apply()
 }
 
@@ -547,6 +559,8 @@ private fun clearCloudSession(prefs: android.content.SharedPreferences) {
         .remove("cloud_user_id")
         .remove("cloud_identifier")
         .remove("cloud_display_name")
+        .remove("cloud_bio")
+        .remove("cloud_avatar_url")
         .apply()
 }
 
@@ -609,7 +623,9 @@ private suspend fun requestCloudAuth(path: String, payload: JSONObject): CloudSe
                 userId = user.getString("id"),
                 identifier = user.getString("identifier"),
                 displayName = user.getString("displayName"),
-                accessToken = response.getString("accessToken")
+                accessToken = response.getString("accessToken"),
+                bio = user.optString("bio"),
+                avatarUrl = user.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
             )
         } finally {
             connection.disconnect()
