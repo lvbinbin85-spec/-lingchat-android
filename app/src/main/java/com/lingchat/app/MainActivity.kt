@@ -1565,7 +1565,7 @@ private fun AssistantScreen(session: CloudSession) {
                                             session.accessToken,
                                             "POST",
                                             JSONObject().put("prompt", q).put("size", imageSize),
-                                            readTimeoutMs = 180000
+                                            readTimeoutMs = 300000
                                         )
                                         messages = messages + ChatMessage("AI 图片已生成，点击打开查看。", false, "现在", null, "IMAGE", result.optString("key"))
                                     } else {
