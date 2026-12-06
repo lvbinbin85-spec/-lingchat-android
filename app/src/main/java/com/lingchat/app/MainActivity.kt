@@ -1995,6 +1995,9 @@ private fun ChatScreen(
     var inputAsrRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var inputAsrFile by remember { mutableStateOf<java.io.File?>(null) }
     val context = LocalContext.current
+    val voicePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        chatError = if (granted) "麦克风权限已开启，请再次点击转文字或按住集声" else "需要麦克风权限才能发送语音"
+    }
 
     fun startInputAsrRecording() {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -2132,9 +2135,6 @@ private fun ChatScreen(
             isRecording = false
             chatError = e.message ?: "无法开始录音"
         }
-    }
-    val voicePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        chatError = if (granted) "麦克风权限已开启，请再次按住说话" else "需要麦克风权限才能发送语音"
     }
     val speechInput = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
