@@ -1619,7 +1619,7 @@ private fun AssistantScreen(session: CloudSession) {
                                 if (!upstreamBusy || attempt >= retryDelays.size) throw e
                                 val waitMs = retryDelays[attempt]
                                 val waitSeconds = waitMs / 1000
-                                val waiting = ChatMessage("视频服务当前繁忙，\${waitSeconds}秒后自动重试（\${attempt + 1}/3）…", false, "现在")
+                                val waiting = ChatMessage("视频服务当前繁忙，${waitSeconds}秒后自动重试（${attempt + 1}/3）…", false, "现在")
                                 messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = waiting }
                                 delay(waitMs)
                             }
