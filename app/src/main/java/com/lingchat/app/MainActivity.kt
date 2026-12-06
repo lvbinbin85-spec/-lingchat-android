@@ -33,6 +33,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -2314,6 +2315,9 @@ private fun ChatScreen(
                                 chatError = ""
                             } catch (e: Exception) { chatError = e.message ?: "撤回失败（仅支持发送后两分钟内）" }
                         }
+                    }) else null,
+                    onTranscribeVoice = if (message.type == "VOICE") ({
+                        chatError = "已加入语音转文字入口；免费离线中文识别引擎正在接入，当前不会生成错误转写。"
                     }) else null
                 )
             }
@@ -2340,8 +2344,8 @@ private fun ChatScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp)
-                        .background(if (isRecording) Color(0xFFE5E5E5) else White, RoundedCornerShape(5.dp))
+                        .height(54.dp)
+                        .background(if (isRecording) Color(0xFFF1E8D8) else Color(0xFF202124), RoundedCornerShape(18.dp))
                         .pointerInteropFilter { event ->
                             when (event.action) {
                                 MotionEvent.ACTION_DOWN -> {
@@ -2363,22 +2367,27 @@ private fun ChatScreen(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(if (isRecording) "正在录音… 松开发送" else "按住 说话", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                        Text(if (isRecording) "▂ ▅ ▃ ▆" else "♫", color = if (isRecording) Color(0xFF9B7842) else Color(0xFFE7D5B5), fontSize = 18.sp)
+                        Spacer(Modifier.width(9.dp))
+                        Text(if (isRecording) "正在集声 · 松开发送" else "按住集声", color = if (isRecording) Ink else White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    "转文字",
-                    color = Color(0xFF555B63),
-                    fontSize = 12.sp,
+                Spacer(Modifier.width(7.dp))
+                Surface(
+                    color = Color(0xFFF1E7D5),
+                    shape = RoundedCornerShape(15.dp),
                     modifier = Modifier.clickable(enabled = !uploading && !isRecording) {
                         val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                             putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                             putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
                             putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "请说出要发送的内容")
                         }
-                        try { speechInput.launch(intent) } catch (_: Exception) { chatError = "这台手机没有可用的系统语音识别服务；离线识别尚未安装" }
-                    }.padding(horizontal = 3.dp, vertical = 10.dp)
-                )
+                        try { speechInput.launch(intent) } catch (_: Exception) { chatError = "系统语音识别不可用，离线识别模块尚未接入" }
+                    }
+                ) {
+                    Text("转文字", color = Color(0xFF8A6835), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp))
+                }
             } else {
                 OutlinedTextField(
                     value = draft,
@@ -2443,7 +2452,8 @@ private fun ChatScreen(
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null, onRecall: (() -> Unit)? = null, onOpenAttachment: (() -> Unit)? = null, onRetry: (() -> Unit)? = null) {
+private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null, onRecall: (() -> Unit)? = null, onOpenAttachment: (() -> Unit)? = null, onRetry: (() -> Unit)? = null, onTranscribeVoice: (() -> Unit)? = null) {
+    var voiceMenuExpanded by remember(message.id) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
         if (!message.fromMe) {
             Avatar("夏", 34, Color(0xFFB7C5D8))
@@ -2461,13 +2471,28 @@ private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null
                     val seconds = Regex("(\\d+)s").find(message.text)?.groupValues?.getOrNull(1) ?: "?"
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable(enabled = onOpenAttachment != null) { onOpenAttachment?.invoke() }.padding(horizontal = 12.dp, vertical = 10.dp)
+                        modifier = Modifier
+                            .combinedClickable(
+                                onClick = { onOpenAttachment?.invoke() },
+                                onLongClick = { voiceMenuExpanded = true }
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
-                        Text("▶", color = Ink, fontSize = 15.sp)
-                        Spacer(Modifier.width(8.dp))
+                        Text("♫", color = if (message.fromMe) Color(0xFF5B6B50) else Ink, fontSize = 17.sp)
+                        Spacer(Modifier.width(9.dp))
                         Text("语音消息", color = Ink, fontSize = 14.sp)
                         Spacer(Modifier.width(12.dp))
                         Text("${seconds}″", color = Ink, fontSize = 12.sp)
+                    }
+                    DropdownMenu(expanded = voiceMenuExpanded, onDismissRequest = { voiceMenuExpanded = false }) {
+                        DropdownMenuItem(
+                            text = { Text("转文字") },
+                            onClick = { voiceMenuExpanded = false; onTranscribeVoice?.invoke() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("播放语音") },
+                            onClick = { voiceMenuExpanded = false; onOpenAttachment?.invoke() }
+                        )
                     }
                 } else {
                     Text(message.text, color = Ink, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.clickable(enabled = onOpenAttachment != null) { onOpenAttachment?.invoke() }.padding(horizontal = 11.dp, vertical = 9.dp))
