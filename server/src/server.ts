@@ -304,6 +304,20 @@ app.post("/v1/conversations", async (request, reply) => {
   const participantIds = [...new Set([userId, ...parsed.data.participantIds])];
   const existingUsers = await prisma.user.count({ where: { id: { in: participantIds } } });
   if (existingUsers !== participantIds.length) return reply.code(400).send({ error: "UNKNOWN_PARTICIPANT" });
+  const others = participantIds.filter((id) => id !== userId);
+  const acceptedEdges = await prisma.friendRequest.findMany({
+    where: {
+      status: "ACCEPTED",
+      OR: others.map((id) => ({ senderId: userId, receiverId: id })).concat(others.map((id) => ({ senderId: id, receiverId: userId })))
+    },
+    select: { senderId: true, receiverId: true }
+  });
+  const acceptedIds = new Set(acceptedEdges.map((edge) => edge.senderId === userId ? edge.receiverId : edge.senderId));
+  if (others.some((id) => !acceptedIds.has(id))) return reply.code(403).send({ error: "FRIENDS_ONLY", message: "只能与已添加的好友创建会话。" });
+  const blocked = await prisma.friendProfile.findFirst({
+    where: { blocked: true, OR: others.map((id) => ({ ownerId: userId, friendId: id })).concat(others.map((id) => ({ ownerId: id, friendId: userId }))) }
+  });
+  if (blocked) return reply.code(403).send({ error: "BLOCKED_CONTACT", message: "你或对方已屏蔽此联系人，无法创建会话。" });
   const conversation = await prisma.conversation.create({
     data: {
       title: parsed.data.title,
