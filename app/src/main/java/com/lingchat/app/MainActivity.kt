@@ -1951,7 +1951,7 @@ private fun GroupSettingsScreen(
         dismissButton = { TextButton(onClick = { showInvite = false }) { Text("取消") } }
     )
 }
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatScreen(
     conversation: Conversation,
