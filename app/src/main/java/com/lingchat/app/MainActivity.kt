@@ -2672,8 +2672,14 @@ private fun ChatScreen(
                 )
             }
         }
-        if (asrDownloadStatus.isDownloading) {
-            Text("离线语音模型正在后台下载：${asrDownloadStatus.progress}% · 离开聊天页不会中断", color = Color(0xFFE0A45A), fontSize = 11.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp))
+        if (asrDownloadStatus.isDownloading || (!asrDownloadStatus.isReady && asrDownloadStatus.progress > 0)) {
+            Text(
+                if (asrDownloadStatus.isDownloading) "离线语音模型正在后台下载：${asrDownloadStatus.progress}% · 离开聊天页不会中断"
+                else "离线语音模型已缓存约 ${asrDownloadStatus.progress}%，点击麦克风可继续下载",
+                color = Color(0xFFE0A45A),
+                fontSize = 11.sp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+            )
         }
         if (asrDownloadStatus.error != null) {
             Text("离线语音模型下载未完成：${asrDownloadStatus.error}。再次点击麦克风可继续下载。", color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp))
@@ -2957,6 +2963,8 @@ private fun ChatScreen(
             text = {
                 Text(
                     if (asrDownloadStatus.isDownloading) "语音模型正在后台下载：${asrDownloadStatus.progress}%。你可以返回其他页面，下载不会中断。"
+                    else if (asrDownloadStatus.progress > 0) "已有 ${asrDownloadStatus.progress}% 的模型文件保存在手机上，可以继续下载。"
+                    else "需要一次性下载约 223MB 的中文语音模型。建议连接 Wi-Fi。下载完成后，语音识别完全在手机本地运行；下载支持断点续传。"
                     else "需要一次性下载约 223MB 的中文语音模型。建议连接 Wi-Fi。下载完成后，语音识别完全在手机本地运行；下载支持断点续传。"
                 )
             },
@@ -3011,7 +3019,7 @@ private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null
                 shape = RoundedCornerShape(15.dp)
             ) {
                 if (message.type == "VOICE") {
-                    val seconds = Regex("(\\d+)s").find(message.text)?.groupValues?.getOrNull(1) ?: "?"
+                    val seconds = Regex("(\\d+)").find(message.text)?.groupValues?.getOrNull(1) ?: "?"
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -3543,7 +3551,7 @@ private fun QrScanScreen(session: CloudSession, onBack: () -> Unit) {
                 val matches = buildList {
                     for (index in 0 until array.length()) {
                         val item = array.getJSONObject(index)
-                        add(CloudFriend(item.optString("id"), item.optString("identifier"), item.optString("displayName")))
+                        add(CloudFriend(item.optString("id"), item.optString("identifier"), item.optString("displayName"), avatarUrl = item.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }))
                     }
                 }
                 val target = matches.firstOrNull { it.identifier.equals(identifier, ignoreCase = true) }
