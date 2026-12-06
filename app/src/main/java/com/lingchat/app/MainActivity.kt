@@ -1746,7 +1746,30 @@ private fun ChatScreen(
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     reconnectDelay = 1000L
                     reconnectScheduled = false
-                    Handler(Looper.getMainLooper()).post { chatError = "" }
+                    Handler(Looper.getMainLooper()).post {
+                        scope.launch {
+                            try {
+                                val refreshed = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken)
+                                val arr = refreshed.optJSONArray("messages") ?: JSONArray()
+                                val serverMessages = buildList {
+                                    for (i in 0 until arr.length()) {
+                                        val item = arr.getJSONObject(i)
+                                        val parsed = parseMessageContent(item.optString("content"), item.optString("type"))
+                                        add(ChatMessage(parsed.first, item.optJSONObject("sender")?.optString("id") == session.userId, item.optString("createdAt").take(16).replace("T", " "), item.optString("id"), item.optString("type", "TEXT"), parsed.second, readByCount = item.optInt("readByCount"), readRecipientCount = item.optInt("readRecipientCount")))
+                                    }
+                                }
+                                val serverIds = serverMessages.mapNotNull { it.id }.toSet()
+                                val pendingLocal = messages.filter { (it.id?.startsWith("local-") == true || it.deliveryStatus == "FAILED") && it.id !in serverIds }
+                                val merged = serverMessages + pendingLocal
+                                messages = merged
+                                onMessagesLoaded(merged)
+                                cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject())
+                                chatError = ""
+                            } catch (_: Exception) {
+                                chatError = "实时连接已恢复，消息同步稍后重试"
+                            }
+                        }
+                    }
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     try {
