@@ -5,6 +5,7 @@ import kotlinx.coroutines.launch
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -137,6 +138,16 @@ private fun XiaXiaoJiApp() {
     var showWallet by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
     val signedIn = activeAccount
+    if (signedIn != null) {
+        BackHandler(enabled = activeChat != null || detailTitle != null || showWallet || selectedTab != MainTab.Messages) {
+            when {
+                activeChat != null -> activeChat = null
+                detailTitle != null -> detailTitle = null
+                showWallet -> showWallet = false
+                selectedTab != MainTab.Messages -> selectedTab = MainTab.Messages
+            }
+        }
+    }
     if (signedIn == null) {
         AuthScreen(
             onLogin = { session ->
