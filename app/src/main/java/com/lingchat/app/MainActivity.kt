@@ -1985,7 +1985,129 @@ private fun ChatScreen(
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordingFile by remember { mutableStateOf<java.io.File?>(null) }
     var activeVoicePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var showAsrModelDialog by remember { mutableStateOf(false) }
+    var showTranscriptDialog by remember { mutableStateOf(false) }
+    var transcriptText by remember { mutableStateOf("") }
+    var transcribing by remember { mutableStateOf(false) }
+    var pendingVoiceMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var pendingInputAsrStart by remember { mutableStateOf(false) }
+    var inputAsrRecording by remember { mutableStateOf(false) }
+    var inputAsrRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var inputAsrFile by remember { mutableStateOf<java.io.File?>(null) }
     val context = LocalContext.current
+
+    fun startInputAsrRecording() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            chatError = "请允许麦克风权限，然后再次点击转文字"
+            voicePermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        try {
+            val file = java.io.File(context.cacheDir, "input_asr_${System.currentTimeMillis()}.m4a")
+            val active = MediaRecorder()
+            active.setAudioSource(MediaRecorder.AudioSource.MIC)
+            active.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            active.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            active.setAudioSamplingRate(16000)
+            active.setAudioEncodingBitRate(64000)
+            active.setMaxDuration(60000)
+            active.setOutputFile(file.absolutePath)
+            active.prepare()
+            active.start()
+            inputAsrRecorder = active
+            inputAsrFile = file
+            inputAsrRecording = true
+            chatError = "正在录音，再次点击“转文字”结束并识别"
+        } catch (e: Exception) {
+            try { inputAsrRecorder?.release() } catch (_: Exception) {}
+            inputAsrRecorder = null
+            inputAsrRecording = false
+            chatError = e.message ?: "无法开始语音识别录音"
+        }
+    }
+
+    fun transcribeLocalFile(file: java.io.File, appendToDraft: Boolean) {
+        scope.launch {
+            transcribing = true
+            chatError = "正在本机离线识别语音…"
+            try {
+                val recognized = withContext(Dispatchers.IO) { OfflineAsr.transcribe(context, file) }
+                if (recognized.isBlank()) {
+                    chatError = "没有识别到清晰语音，请尝试靠近麦克风重新录制"
+                } else if (appendToDraft) {
+                    draft = if (draft.isBlank()) recognized else draft + recognized
+                    chatError = "语音已在本机转换为文字，可检查后发送"
+                } else {
+                    transcriptText = recognized
+                    showTranscriptDialog = true
+                    chatError = ""
+                }
+            } catch (e: Exception) {
+                chatError = e.message ?: "离线语音识别失败"
+            } finally {
+                transcribing = false
+                file.delete()
+            }
+        }
+    }
+
+    fun stopInputAsrRecording() {
+        if (!inputAsrRecording) return
+        try { inputAsrRecorder?.stop() } catch (_: Exception) {}
+        try { inputAsrRecorder?.release() } catch (_: Exception) {}
+        inputAsrRecorder = null
+        inputAsrRecording = false
+        val file = inputAsrFile
+        inputAsrFile = null
+        if (file == null || !file.exists() || file.length() < 500) {
+            file?.delete()
+            chatError = "录音太短，请重新说一遍"
+            return
+        }
+        transcribeLocalFile(file, appendToDraft = true)
+    }
+
+    fun transcribeVoiceMessage(message: ChatMessage) {
+        val key = message.attachmentKey
+        if (key.isNullOrBlank()) {
+            chatError = "找不到这条语音的文件"
+            return
+        }
+        scope.launch {
+            transcribing = true
+            chatError = "正在读取语音文件…"
+            var localFile: java.io.File? = null
+            try {
+                localFile = withContext(Dispatchers.IO) {
+                    val encodedKey = java.net.URLEncoder.encode(key, "UTF-8")
+                    val connection = (java.net.URL(API_BASE_URL + "/v1/media/download?key=" + encodedKey).openConnection() as java.net.HttpURLConnection)
+                    try {
+                        connection.requestMethod = "GET"
+                        connection.connectTimeout = 20000
+                        connection.readTimeout = 90000
+                        connection.setRequestProperty("Authorization", "Bearer ${session.accessToken}")
+                        connection.setRequestProperty("Accept", "audio/mp4, application/octet-stream")
+                        val code = connection.responseCode
+                        if (code !in 200..299) throw IllegalStateException("语音文件下载失败（HTTP $code）")
+                        val file = java.io.File(context.cacheDir, "voice_asr_${message.id ?: System.currentTimeMillis()}.m4a")
+                        connection.inputStream.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+                        if (!file.exists() || file.length() < 500) {
+                            file.delete()
+                            throw IllegalStateException("语音文件为空或已损坏")
+                        }
+                        file
+                    } finally { connection.disconnect() }
+                }
+                transcribeLocalFile(localFile, appendToDraft = false)
+                localFile = null
+            } catch (e: Exception) {
+                chatError = e.message ?: "语音转文字失败"
+            } finally {
+                localFile?.delete()
+                transcribing = false
+            }
+        }
+    }
     fun startVoiceRecording() {
         try {
             val file = java.io.File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
@@ -2126,6 +2248,9 @@ private fun ChatScreen(
             recordingFile?.delete()
             try { activeVoicePlayer?.release() } catch (_: Exception) { }
             activeVoicePlayer = null
+            try { inputAsrRecorder?.stop() } catch (_: Exception) { }
+            try { inputAsrRecorder?.release() } catch (_: Exception) { }
+            inputAsrFile?.delete()
         }
     }
     // One app-level WebSocket feeds this screen; reconnect events trigger a durable history catch-up.
@@ -2323,7 +2448,15 @@ private fun ChatScreen(
                         }
                     }) else null,
                     onTranscribeVoice = if (message.type == "VOICE") ({
-                        chatError = "已加入语音转文字入口；免费离线中文识别引擎正在接入，当前不会生成错误转写。"
+                        if (transcribing) {
+                            chatError = "正在识别上一条语音，请稍候"
+                        } else if (OfflineAsr.isModelReady(context)) {
+                            transcribeVoiceMessage(message)
+                        } else {
+                            pendingVoiceMessage = message
+                            pendingInputAsrStart = false
+                            showAsrModelDialog = true
+                        }
                     }) else null
                 )
             }
@@ -2383,16 +2516,19 @@ private fun ChatScreen(
                 Surface(
                     color = Color(0xFFF1E7D5),
                     shape = RoundedCornerShape(15.dp),
-                    modifier = Modifier.clickable(enabled = !uploading && !isRecording) {
-                        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                            putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "请说出要发送的内容")
+                    modifier = Modifier.clickable(enabled = !uploading && !isRecording && !transcribing) {
+                        if (inputAsrRecording) {
+                            stopInputAsrRecording()
+                        } else if (OfflineAsr.isModelReady(context)) {
+                            startInputAsrRecording()
+                        } else {
+                            pendingVoiceMessage = null
+                            pendingInputAsrStart = true
+                            showAsrModelDialog = true
                         }
-                        try { speechInput.launch(intent) } catch (_: Exception) { chatError = "系统语音识别不可用，离线识别模块尚未接入" }
                     }
                 ) {
-                    Text("转文字", color = Color(0xFF8A6835), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp))
+                    Text(if (inputAsrRecording) "结束识别" else "转文字", color = Color(0xFF8A6835), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp))
                 }
             } else {
                 OutlinedTextField(
@@ -2454,6 +2590,65 @@ private fun ChatScreen(
                 }
             }
         }
+    }
+
+    if (showAsrModelDialog) {
+        AlertDialog(
+            onDismissRequest = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false },
+            title = { Text("首次使用离线语音识别") },
+            text = { Text("需要一次性下载约 239MB 的中文语音模型。建议连接 Wi-Fi。下载完成后，语音识别完全在手机本地运行，不会把语音上传到第三方。") },
+            confirmButton = {
+                TextButton(enabled = !transcribing, onClick = {
+                    showAsrModelDialog = false
+                    transcribing = true
+                    chatError = "正在准备离线语音模型…"
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                OfflineAsr.downloadModel(context) { progress ->
+                                    Handler(Looper.getMainLooper()).post {
+                                        chatError = "正在下载离线语音模型：$progress%"
+                                    }
+                                }
+                            }
+                            transcribing = false
+                            val message = pendingVoiceMessage
+                            pendingVoiceMessage = null
+                            if (message != null) {
+                                transcribeVoiceMessage(message)
+                            } else if (pendingInputAsrStart) {
+                                pendingInputAsrStart = false
+                                startInputAsrRecording()
+                            }
+                        } catch (e: Exception) {
+                            transcribing = false
+                            chatError = e.message ?: "离线语音模型下载失败"
+                        }
+                    }
+                }) { Text("下载并启用") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false }) { Text("暂不下载") }
+            }
+        )
+    }
+
+    if (showTranscriptDialog) {
+        AlertDialog(
+            onDismissRequest = { showTranscriptDialog = false },
+            title = { Text("语音转文字") },
+            text = { Text(transcriptText, color = Ink, fontSize = 15.sp, lineHeight = 22.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    draft = if (draft.isBlank()) transcriptText else draft + transcriptText
+                    showTranscriptDialog = false
+                    chatError = "识别结果已放入输入框，可检查后发送"
+                }) { Text("放入输入框") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTranscriptDialog = false }) { Text("关闭") }
+            }
+        )
     }
 }
 
