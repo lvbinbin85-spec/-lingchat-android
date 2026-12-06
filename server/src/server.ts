@@ -555,6 +555,13 @@ app.post("/v1/messages/:messageId/recall", async (request, reply) => {
     where: { id: messageId },
     data: { content: "你撤回了一条消息", recalledAt: new Date() }
   });
+  const members = await prisma.conversationMember.findMany({ where: { conversationId: message.conversationId }, select: { userId: true } });
+  const event = JSON.stringify({ type: "message.recalled", message: updated });
+  for (const member of members) {
+    const sockets = connectedSockets.get(member.userId);
+    if (!sockets) continue;
+    for (const socket of sockets) if (socket.readyState === 1) socket.send(event);
+  }
   return { message: updated };
 });
 
