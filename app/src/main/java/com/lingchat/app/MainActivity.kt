@@ -110,7 +110,8 @@ private data class ChatMessage(
     val fromMe: Boolean,
     val time: String,
     val id: String? = null,
-    val type: String = "TEXT"
+    val type: String = "TEXT",
+    val attachmentKey: String? = null
 )
 
 private data class Moment(
@@ -1586,9 +1587,10 @@ private fun ChatScreen(
                     }
                     val kind = if (mime.startsWith("image/")) "IMAGE" else if (mime.startsWith("audio/")) "VOICE" else "FILE"
                     val label = when (kind) { "IMAGE" -> "图片"; "VOICE" -> "语音"; else -> "文件" }
-                    val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", "$label：$fileName").put("type", kind))
+                    val storedContent = "[[media:$key|$fileName]]"
+                    val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", storedContent).put("type", kind))
                     val item = response.optJSONObject("message")
-                    val updated = messages + ChatMessage("$label：$fileName", true, "刚刚", item?.optString("id"), kind)
+                    val updated = messages + ChatMessage("$label：$fileName", true, "刚刚", item?.optString("id"), kind, key)
                     messages = updated
                     onSend("$label：$fileName", updated)
                     chatError = "附件已上传并发送"
@@ -1620,11 +1622,14 @@ private fun ChatScreen(
                     if (eventType != "message.created") return
                     val senderId = item.optString("senderId")
                     val messageId = item.optString("id")
+                    val parsedMessage = parseMessageContent(item.optString("content"), item.optString("type"))
                     val incoming = ChatMessage(
-                        text = item.optString("content"),
+                        text = parsedMessage.first,
                         fromMe = senderId == session.userId,
                         time = item.optString("createdAt").take(16).replace("T", " "),
-                        id = messageId
+                        id = messageId,
+                        type = item.optString("type", "TEXT"),
+                        attachmentKey = parsedMessage.second
                     )
                     Handler(Looper.getMainLooper()).post {
                         if (messages.none { it.id == messageId }) {
@@ -1649,7 +1654,8 @@ private fun ChatScreen(
             val loaded = buildList {
                 for (i in 0 until arr.length()) {
                     val m = arr.getJSONObject(i)
-                    add(ChatMessage(m.optString("content"), m.optJSONObject("sender")?.optString("id") == session.userId, m.optString("createdAt").take(16).replace("T", " "), m.optString("id")))
+                    val parsedMessage = parseMessageContent(m.optString("content"), m.optString("type"))
+                    add(ChatMessage(parsedMessage.first, m.optJSONObject("sender")?.optString("id") == session.userId, m.optString("createdAt").take(16).replace("T", " "), m.optString("id"), m.optString("type", "TEXT"), parsedMessage.second))
                 }
             }
             messages = loaded
