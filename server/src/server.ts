@@ -772,7 +772,7 @@ const aiImageSchema = z.object({
   size: z.enum(["1024x1024", "1536x1024", "1024x1536"]).default("1024x1024")
 });
 
-app.post("/v1/ai/image", async (request, reply) => {
+app.post("/v1/ai/image", { config: { rateLimit: { max: 3, timeWindow: "1 minute" } } }, async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const parsed = aiImageSchema.safeParse(request.body);
@@ -831,7 +831,7 @@ const aiChatSchema = z.object({
   })).max(20).optional()
 });
 
-app.post("/v1/ai/chat", async (request, reply) => {
+app.post("/v1/ai/chat", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const parsed = aiChatSchema.safeParse(request.body);
