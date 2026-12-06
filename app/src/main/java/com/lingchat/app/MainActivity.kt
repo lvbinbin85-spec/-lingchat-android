@@ -2196,6 +2196,8 @@ private fun ChatScreen(
     onSend: (String, List<ChatMessage>) -> Unit
 ) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val context = LocalContext.current
+    val appPrefs = remember(session.userId) { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
     val chatDraftKey = "chat_draft_${session.userId}_${conversation.id}"
     var draft by remember(conversation.id, session.userId) {
         mutableStateOf(appPrefs.getString(chatDraftKey, "").orEmpty())
@@ -2225,8 +2227,6 @@ private fun ChatScreen(
     var showTranscriptDialog by remember { mutableStateOf(false) }
     var transcriptText by remember { mutableStateOf("") }
     var transcribing by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val appPrefs = remember(session.userId) { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
     val pendingAsrKey = "pending_voice_text_${session.userId}_${conversation.id}"
     val pendingVoiceKey = "pending_voice_transcript_${session.userId}_${conversation.id}"
     var pendingVoiceMessage by remember(conversation.id, session.userId) {
@@ -3344,7 +3344,6 @@ private fun ProfileRow(title: String, subtitle: String, symbol: String, onClick:
     }
 }
 
-@Composable
 private data class PreparedAvatar(val bitmap: Bitmap, val jpegBytes: ByteArray)
 
 private fun prepareAvatarUpload(context: Context, uri: Uri): PreparedAvatar {
