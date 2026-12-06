@@ -1973,6 +1973,7 @@ private fun ChatScreen(
 ) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var draft by remember(conversation.id) { mutableStateOf("") }
+    var showEmojiPanel by remember(conversation.id) { mutableStateOf(false) }
     var messages by remember(conversation.id) { mutableStateOf(initial) }
     val messageListState = rememberLazyListState()
     var sending by remember { mutableStateOf(false) }
@@ -2545,7 +2546,7 @@ private fun ChatScreen(
                     )
                 )
                 Spacer(Modifier.width(5.dp))
-                Text("☺", color = Ink, fontSize = 25.sp, modifier = Modifier.clickable { chatError = "表情面板后续完善" }.padding(horizontal = 3.dp))
+                Text("☺", color = Ink, fontSize = 25.sp, modifier = Modifier.clickable { showEmojiPanel = !showEmojiPanel }.padding(horizontal = 3.dp))
                 Text(
                     if (uploading) "…" else "＋",
                     color = Ink,
@@ -2587,6 +2588,37 @@ private fun ChatScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp)
                     ) { Text(if (sending) "…" else "发送") }
                 }
+            }
+        }
+        if (showEmojiPanel && !voiceMode) {
+            val emojiChoices = listOf(
+                "😀", "😁", "😂", "🤣", "😊", "😍", "🥰", "😘",
+                "😎", "🤔", "🥺", "😭", "😡", "👍", "👎", "👏",
+                "🙏", "❤️", "💕", "💯", "🎉", "🌹", "☀️", "🍀",
+                "🐱", "🐶", "🌈", "☕", "🍰", "🎁", "🔥", "✨"
+            )
+            Column(
+                Modifier.fillMaxWidth().background(Color(0xFFF7F7F7)).padding(horizontal = 8.dp, vertical = 7.dp)
+            ) {
+                emojiChoices.chunked(8).forEach { line ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                        line.forEach { emoji ->
+                            Text(
+                                emoji,
+                                fontSize = 25.sp,
+                                modifier = Modifier.clickable {
+                                    draft += emoji
+                                }.padding(horizontal = 5.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "点选表情加入消息",
+                    color = Sub,
+                    fontSize = 10.sp,
+                    modifier = Modifier.align(Alignment.End).padding(end = 8.dp, top = 2.dp)
+                )
             }
         }
     }
@@ -2744,13 +2776,9 @@ private fun MeScreen(
             }
         }
         Spacer(Modifier.height(10.dp))
-        ProfileRow("服务", "钱包、收付款、卡包", "¥") { onWallet() }
+        ProfileRow("钱包", "余额与账单", "¥") { onWallet() }
         DividerLine()
         ProfileRow("收藏", "收藏的消息和内容", "☆") { onOpen("收藏") }
-        DividerLine()
-        ProfileRow("相册", "分享过的照片和视频", "▧") { onOpen("相册") }
-        DividerLine()
-        ProfileRow("表情", "管理表情与贴纸", "☺") { onOpen("表情") }
         Spacer(Modifier.height(10.dp))
         ProfileRow("设置", "账号、安全、通知与隐私", "⚙") { onOpen("设置") }
         Spacer(Modifier.height(10.dp))
