@@ -46,6 +46,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalFocusManager
@@ -3855,12 +3856,51 @@ private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) 
 }
 
 @Composable
-private fun Avatar(text: String, size: Int, color: Color) {
+private fun Avatar(
+    text: String,
+    size: Int,
+    color: Color,
+    imageUrl: String? = null,
+    accessToken: String? = null,
+    bitmapOverride: Bitmap? = null
+) {
+    var remoteBitmap by remember(imageUrl, accessToken) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(imageUrl, accessToken) {
+        remoteBitmap = null
+        if (!imageUrl.isNullOrBlank()) {
+            remoteBitmap = withContext(Dispatchers.IO) {
+                runCatching {
+                    val connection = java.net.URL(imageUrl).openConnection() as java.net.HttpURLConnection
+                    try {
+                        connection.connectTimeout = 10000
+                        connection.readTimeout = 15000
+                        connection.setRequestProperty("Accept", "image/*")
+                        if (!accessToken.isNullOrBlank()) connection.setRequestProperty("Authorization", "Bearer $accessToken")
+                        if (connection.responseCode !in 200..299) null
+                        else if (connection.contentLengthLong > 8L * 1024 * 1024) null
+                        else connection.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) }
+                    } finally {
+                        connection.disconnect()
+                    }
+                }.getOrNull()
+            }
+        }
+    }
+    val bitmap = bitmapOverride ?: remoteBitmap
     Box(
-        Modifier.size(size.dp).background(color, CircleShape),
+        Modifier.size(size.dp).background(color, CircleShape).clip(CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        Text(text.take(1), color = Color.White, fontSize = (size / 2.5).sp, fontWeight = FontWeight.Medium)
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "$text 的头像",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clip(CircleShape)
+            )
+        } else {
+            Text(text.take(1), color = Color.White, fontSize = (size / 2.5).sp, fontWeight = FontWeight.Medium)
+        }
     }
 }
 
