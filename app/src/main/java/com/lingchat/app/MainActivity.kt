@@ -85,8 +85,20 @@ private data class Conversation(
     val unread: Int = 0,
     val group: Boolean = false
 )
-private data class CloudFriend(val id: String, val identifier: String, val displayName: String)
+private data class CloudFriend(val id: String, val identifier: String, val displayName: String, val remark: String? = null, val groupName: String = "我的好友", val specialCare: Boolean = false, val blocked: Boolean = false)
 private data class CloudFriendRequest(val id: String, val sender: CloudFriend)
+
+private fun parseCloudFriend(item: JSONObject): CloudFriend =
+    CloudFriend(
+        id = item.optString("id"),
+        identifier = item.optString("identifier"),
+        displayName = item.optString("displayName"),
+        remark = item.optString("remark").takeIf { it.isNotBlank() && it != "null" },
+        groupName = item.optString("groupName", "我的好友"),
+        specialCare = item.optBoolean("specialCare"),
+        blocked = item.optBoolean("blocked")
+    )
+
 
 private data class ChatMessage(
     val text: String,
@@ -809,7 +821,7 @@ private fun ContactsScreen(
             friends = buildList {
                 for (i in 0 until arr.length()) {
                     val u = arr.getJSONObject(i)
-                    add(CloudFriend(u.getString("id"), u.optString("identifier"), u.optString("displayName")))
+                    add(parseCloudFriend(u))
                 }
             }
             val requestData = cloudRequest("/v1/friends/requests", session.accessToken)
@@ -818,7 +830,7 @@ private fun ContactsScreen(
                 for (i in 0 until requestArray.length()) {
                     val item = requestArray.getJSONObject(i)
                     val sender = item.getJSONObject("sender")
-                    add(CloudFriendRequest(item.getString("id"), CloudFriend(sender.getString("id"), sender.optString("identifier"), sender.optString("displayName"))))
+                    add(CloudFriendRequest(item.getString("id"), parseCloudFriend(sender)))
                 }
             }
         } catch (e: Exception) { notice = e.message ?: "好友列表加载失败" }
