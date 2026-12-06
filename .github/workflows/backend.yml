@@ -113,6 +113,26 @@ jobs:
           echo "SECOND_TOKEN=$second_token" >> "$GITHUB_ENV"
           echo "SECOND_ID=$second_id" >> "$GITHUB_ENV"
           echo "CONVERSATION_ID=$conversation_id" >> "$GITHUB_ENV"
+          third=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
+            -H "Content-Type: application/json" -d '{"identifier":"third@example.test","displayName":"测试用户丙","password":"test-password-789"}')
+          third_token=$(printf '%s' "$third" | jq -r '.accessToken')
+          third_id=$(printf '%s' "$third" | jq -r '.user.id')
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/friends/requests \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"receiverId\":\"$third_id\"}" > /dev/null
+          third_request_id=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/friends/requests -H "Authorization: Bearer $third_token" | jq -r '.requests[0].id')
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/friends/requests/$third_request_id/accept" -H "Authorization: Bearer $third_token" > /dev/null
+          group=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/conversations \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d "{\"participantIds\":[\"$second_id\",\"$third_id\"],\"title\":\"CI 群聊\"}")
+          group_id=$(printf '%s' "$group" | jq -r '.conversation.id')
+          printf '%s' "$group" | jq -e '.conversation.isGroup == true and ([.conversation.members[].role] | any(. == "ADMIN"))'
+          curl --fail --silent --show-error -X PATCH "http://127.0.0.1:8080/v1/conversations/$group_id" \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d '{"title":"CI 群聊已更新","announcement":"群公告测试"}' | jq -e '.conversation.announcement == "群公告测试"'
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$group_id/messages" \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d '{"content":"群聊消息测试"}' | jq -e '.message.content == "群聊消息测试"'
+          echo "THIRD_TOKEN=$third_token" >> "$GITHUB_ENV"
+          echo "THIRD_ID=$third_id" >> "$GITHUB_ENV"
+          echo "GROUP_ID=$group_id" >> "$GITHUB_ENV"
       - name: Smoke test realtime WebSocket delivery
         run: |
           node --input-type=module <<'NODE'
