@@ -451,7 +451,7 @@ private fun MomentCard(moment: Moment, onLike: () -> Unit, onComment: () -> Unit
                     Text(moment.time, color = Color(0xFFADB1B6), fontSize = 11.sp)
                     Spacer(Modifier.weight(1f))
                     Text(if (moment.liked) "已赞" else "赞", color = if (moment.liked) Green else Sub, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onLike).padding(horizontal = 8.dp, vertical = 4.dp))
-                    Text("评论", color = Sub, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onComment).padding(start = 8.dp, vertical = 4.dp))
+                    Text("评论", color = Sub, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onComment).padding(horizontal = 8.dp, vertical = 4.dp))
                 }
                 if (moment.likes > 0 || moment.comments.isNotEmpty()) {
                     Spacer(Modifier.height(7.dp))
