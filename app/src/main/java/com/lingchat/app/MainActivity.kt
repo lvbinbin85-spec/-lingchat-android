@@ -904,6 +904,102 @@ private fun MessagesScreen(
             }
         }
     }
+    if (showMessageSearch) {
+        AlertDialog(
+            onDismissRequest = { showMessageSearch = false },
+            title = { Text("搜索聊天记录") },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
+                    OutlinedTextField(
+                        value = messageSearchQuery,
+                        onValueChange = { messageSearchQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("输入要查找的文字") }
+                    )
+                    if (messageSearchError.isNotBlank()) {
+                        Text(messageSearchError, color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                    }
+                    if (messageSearchLoading) {
+                        Text("正在搜索云端聊天记录…", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(vertical = 12.dp))
+                    }
+                    LazyColumn(Modifier.weight(1f, fill = false)) {
+                        items(messageSearchResults, key = { it.messageId }) { result ->
+                            Column(
+                                Modifier.fillMaxWidth().clickable {
+                                    showMessageSearch = false
+                                    onSearchResult(result.conversation)
+                                }.padding(vertical = 10.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(result.conversation.name, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                                    Text(result.time, color = Sub, fontSize = 10.sp)
+                                }
+                                Text(result.senderName + "：" + result.content, color = Sub, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            DividerLine()
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = messageSearchQuery.trim().isNotEmpty() && !messageSearchLoading,
+                    onClick = {
+                        val term = messageSearchQuery.trim()
+                        messageSearchLoading = true
+                        messageSearchError = ""
+                        searchScope.launch {
+                            try {
+                                val encoded = java.net.URLEncoder.encode(term, "UTF-8")
+                                val response = cloudRequest("/v1/messages/search?q=" + encoded, session.accessToken)
+                                val array = response.optJSONArray("results") ?: JSONArray()
+                                messageSearchResults = buildList {
+                                    for (i in 0 until array.length()) {
+                                        val item = array.getJSONObject(i)
+                                        val conversationJson = item.optJSONObject("conversation") ?: continue
+                                        val isGroup = conversationJson.optBoolean("isGroup")
+                                        val members = conversationJson.optJSONArray("members") ?: JSONArray()
+                                        var conversationName = conversationJson.optString("title").takeIf { it.isNotBlank() && it != "null" } ?: "聊天"
+                                        if (!isGroup) {
+                                            for (j in 0 until members.length()) {
+                                                val member = members.getJSONObject(j)
+                                                if (member.optString("userId") != session.userId) {
+                                                    conversationName = member.optString("displayName", conversationName)
+                                                    break
+                                                }
+                                            }
+                                        }
+                                        val kind = item.optString("type")
+                                        val rawContent = item.optString("content")
+                                        val displayContent = when (kind) {
+                                            "IMAGE" -> "[图片]"
+                                            "VOICE" -> "[语音]"
+                                            "FILE" -> "[文件]"
+                                            else -> rawContent
+                                        }
+                                        add(MessageSearchResult(
+                                            messageId = item.optString("id"),
+                                            content = displayContent,
+                                            senderName = item.optJSONObject("sender")?.optString("displayName") ?: "成员",
+                                            time = item.optString("createdAt").take(16).replace("T", " "),
+                                            conversation = Conversation(conversationJson.optString("id"), conversationName, displayContent, "搜索结果", conversationName.take(1), group = isGroup)
+                                        ))
+                                    }
+                                }
+                                if (messageSearchResults.isEmpty()) messageSearchError = "没有找到相关聊天记录"
+                            } catch (e: Exception) {
+                                messageSearchError = e.message ?: "搜索失败，请稍后重试"
+                            } finally {
+                                messageSearchLoading = false
+                            }
+                        }
+                    }
+                ) { Text("搜索") }
+            },
+            dismissButton = { TextButton(onClick = { showMessageSearch = false }) { Text("关闭") } }
+        )
+    }
 }
 
 @Composable
