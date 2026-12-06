@@ -1,0 +1,36 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: \${POSTGRES_DB:-xiaxiaoji}
+      POSTGRES_USER: \${POSTGRES_USER:-xiaxiaoji}
+      POSTGRES_PASSWORD: \${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the server .env file}
+    volumes:
+      - xiaxiaoji-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \${POSTGRES_USER:-xiaxiaoji} -d \${POSTGRES_DB:-xiaxiaoji}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://\${POSTGRES_USER:-xiaxiaoji}:\${POSTGRES_PASSWORD}@db:5432/\${POSTGRES_DB:-xiaxiaoji}?schema=public
+      JWT_SECRET: \${JWT_SECRET:?Set JWT_SECRET in the server .env file}
+      PORT: 8080
+      HOST: 0.0.0.0
+      CORS_ORIGIN: \${CORS_ORIGIN:-}
+    ports:
+      - "8080:8080"
+
+volumes:
+  xiaxiaoji-postgres:

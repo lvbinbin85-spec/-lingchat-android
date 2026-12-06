@@ -1,0 +1,394 @@
+import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
+import cors from "@fastify/cors";
+import helmet from "@fastify/helmet";
+import jwt from "@fastify/jwt";
+import rateLimit from "@fastify/rate-limit";
+import websocket from "@fastify/websocket";
+import bcrypt from "bcryptjs";
+import { Prisma, PrismaClient } from "@prisma/client";
+import { z } from "zod";
+
+const port = Number(process.env.PORT ?? 8080);
+const host = process.env.HOST ?? "0.0.0.0";
+const jwtSecret = process.env.JWT_SECRET ?? "";
+
+if (jwtSecret.length < 32) {
+  throw new Error("JWT_SECRET must be set to a random value of at least 32 characters.");
+}
+if (!process.env.DATABASE_URL) {
+  throw new Error("DATABASE_URL must be configured before the API can start.");
+}
+
+const prisma = new PrismaClient();
+const app = Fastify({ logger: true, bodyLimit: 1024 * 1024 });
+const connectedSockets = new Map<string, Set<{ send: (data: string) => void; readyState: number }>>();
+
+await app.register(helmet);
+await app.register(cors, {
+  origin: (process.env.CORS_ORIGIN ?? "").split(",").filter(Boolean),
+  credentials: true
+});
+await app.register(rateLimit, { max: 120, timeWindow: "1 minute" });
+await app.register(jwt, { secret: jwtSecret });
+await app.register(websocket, { options: { maxPayload: 64 * 1024 } });
+
+const identifierSchema = z.string().trim().min(3).max(190);
+const registerSchema = z.object({
+  identifier: identifierSchema,
+  displayName: z.string().trim().min(1).max(32),
+  password: z.string().min(8).max(128)
+});
+const loginSchema = z.object({
+  identifier: identifierSchema,
+  password: z.string().min(1).max(128)
+});
+const messageSchema = z.object({
+  conversationId: z.string().cuid(),
+  content: z.string().trim().min(1).max(10000)
+});
+const conversationSchema = z.object({
+  participantIds: z.array(z.string().cuid()).min(1).max(49),
+  title: z.string().trim().max(80).optional()
+});
+const friendRequestSchema = z.object({ receiverId: z.string().cuid() });
+const wsMessageSchema = z.object({
+  type: z.literal("message.send"),
+  conversationId: z.string().cuid(),
+  content: z.string().trim().min(1).max(10000)
+});
+
+function publicUser(user: { id: string; identifier: string; displayName: string; createdAt: Date }) {
+  return {
+    id: user.id,
+    identifier: user.identifier,
+    displayName: user.displayName,
+    createdAt: user.createdAt
+  };
+}
+
+function normalizeIdentifier(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+async function authenticate(request: FastifyRequest, reply: FastifyReply): Promise<string | null> {
+  const authorization = request.headers.authorization;
+  if (!authorization?.startsWith("Bearer ")) {
+    await reply.code(401).send({ error: "UNAUTHORIZED", message: "请先登录。" });
+    return null;
+  }
+  try {
+    const payload = await app.jwt.verify<{ sub: string }>(authorization.slice(7));
+    if (!payload.sub) throw new Error("Missing subject");
+    return payload.sub;
+  } catch {
+    await reply.code(401).send({ error: "INVALID_TOKEN", message: "登录状态已失效，请重新登录。" });
+    return null;
+  }
+}
+
+async function createMessage(userId: string, conversationId: string, content: string) {
+  const member = await prisma.conversationMember.findUnique({
+    where: { conversationId_userId: { conversationId, userId } }
+  });
+  if (!member) return null;
+
+  const message = await prisma.message.create({
+    data: { conversationId, senderId: userId, content, type: "TEXT" },
+    include: { sender: { select: { id: true, displayName: true } } }
+  });
+  await prisma.conversation.update({
+    where: { id: conversationId },
+    data: { updatedAt: new Date() }
+  });
+
+  const members = await prisma.conversationMember.findMany({
+    where: { conversationId },
+    select: { userId: true }
+  });
+  const event = JSON.stringify({ type: "message.created", message });
+  for (const memberEntry of members) {
+    const sockets = connectedSockets.get(memberEntry.userId);
+    if (!sockets) continue;
+    for (const socket of sockets) {
+      if (socket.readyState === 1) socket.send(event);
+    }
+  }
+  return message;
+}
+
+app.get("/healthz", async (_request, reply) => {
+  try {
+    await prisma.$queryRaw\`SELECT 1\`;
+    return { status: "ok", service: "xiaxiaoji-api", database: "connected" };
+  } catch {
+    return reply.code(503).send({ status: "error", service: "xiaxiaoji-api", database: "unavailable" });
+  }
+});
+
+app.post("/v1/auth/register", async (request, reply) => {
+  const parsed = registerSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.code(400).send({ error: "INVALID_INPUT", details: parsed.error.flatten() });
+  }
+  const identifier = normalizeIdentifier(parsed.data.identifier);
+  const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+  try {
+    const user = await prisma.user.create({
+      data: { identifier, displayName: parsed.data.displayName, passwordHash }
+    });
+    const accessToken = app.jwt.sign({ sub: user.id }, { expiresIn: "7d" });
+    return reply.code(201).send({ accessToken, tokenType: "Bearer", user: publicUser(user) });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      return reply.code(409).send({ error: "IDENTIFIER_TAKEN", message: "该手机号或邮箱已注册。" });
+    }
+    throw error;
+  }
+});
+
+app.post("/v1/auth/login", async (request, reply) => {
+  const parsed = loginSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return reply.code(400).send({ error: "INVALID_INPUT", details: parsed.error.flatten() });
+  }
+  const user = await prisma.user.findUnique({
+    where: { identifier: normalizeIdentifier(parsed.data.identifier) }
+  });
+  if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
+    return reply.code(401).send({ error: "INVALID_CREDENTIALS", message: "账号或密码不正确。" });
+  }
+  const accessToken = app.jwt.sign({ sub: user.id }, { expiresIn: "7d" });
+  return { accessToken, tokenType: "Bearer", user: publicUser(user) };
+});
+
+app.get("/v1/me", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user) return reply.code(404).send({ error: "USER_NOT_FOUND" });
+  return { user: publicUser(user) };
+});
+
+app.get("/v1/users/search", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const query = z.string().trim().min(2).max(64).safeParse((request.query as { q?: string }).q ?? "");
+  if (!query.success) return reply.code(400).send({ error: "INVALID_QUERY", message: "搜索内容至少需要 2 个字符。" });
+  const users = await prisma.user.findMany({
+    where: {
+      id: { not: userId },
+      OR: [
+        { identifier: { contains: query.data, mode: "insensitive" } },
+        { displayName: { contains: query.data, mode: "insensitive" } }
+      ]
+    },
+    take: 20,
+    orderBy: { displayName: "asc" },
+    select: { id: true, identifier: true, displayName: true, createdAt: true }
+  });
+  return { users };
+});
+
+app.post("/v1/friends/requests", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = friendRequestSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  if (parsed.data.receiverId === userId) {
+    return reply.code(400).send({ error: "SELF_REQUEST", message: "不能添加自己为好友。" });
+  }
+  const receiver = await prisma.user.findUnique({ where: { id: parsed.data.receiverId } });
+  if (!receiver) return reply.code(404).send({ error: "USER_NOT_FOUND" });
+  try {
+    const friendRequest = await prisma.friendRequest.create({
+      data: { senderId: userId, receiverId: receiver.id },
+      include: { sender: { select: { id: true, displayName: true, identifier: true } } }
+    });
+    return reply.code(201).send({ request: friendRequest });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      return reply.code(409).send({ error: "REQUEST_EXISTS", message: "好友申请已发送或已存在。" });
+    }
+    throw error;
+  }
+});
+
+app.get("/v1/friends/requests", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const requests = await prisma.friendRequest.findMany({
+    where: { receiverId: userId, status: "PENDING" },
+    include: { sender: { select: { id: true, displayName: true, identifier: true } } },
+    orderBy: { createdAt: "desc" }
+  });
+  return { requests };
+});
+
+app.post("/v1/friends/requests/:requestId/accept", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const requestId = (request.params as { requestId: string }).requestId;
+  const friendRequest = await prisma.friendRequest.findFirst({
+    where: { id: requestId, receiverId: userId, status: "PENDING" }
+  });
+  if (!friendRequest) return reply.code(404).send({ error: "REQUEST_NOT_FOUND" });
+  const updated = await prisma.friendRequest.update({
+    where: { id: requestId },
+    data: { status: "ACCEPTED" },
+    include: { sender: { select: { id: true, displayName: true } } }
+  });
+  return { request: updated };
+});
+
+app.get("/v1/friends", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const edges = await prisma.friendRequest.findMany({
+    where: { status: "ACCEPTED", OR: [{ senderId: userId }, { receiverId: userId }] },
+    include: {
+      sender: { select: { id: true, identifier: true, displayName: true } },
+      receiver: { select: { id: true, identifier: true, displayName: true } }
+    }
+  });
+  return {
+    friends: edges.map((edge) => edge.senderId === userId ? edge.receiver : edge.sender)
+  };
+});
+
+app.post("/v1/conversations", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = conversationSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", details: parsed.error.flatten() });
+  const participantIds = [...new Set([userId, ...parsed.data.participantIds])];
+  const existingUsers = await prisma.user.count({ where: { id: { in: participantIds } } });
+  if (existingUsers !== participantIds.length) return reply.code(400).send({ error: "UNKNOWN_PARTICIPANT" });
+  const conversation = await prisma.conversation.create({
+    data: {
+      title: parsed.data.title,
+      isGroup: participantIds.length > 2,
+      members: { create: participantIds.map((memberId) => ({ userId: memberId })) }
+    },
+    include: {
+      members: { include: { user: { select: { id: true, displayName: true } } } }
+    }
+  });
+  return reply.code(201).send({ conversation });
+});
+
+app.get("/v1/conversations", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const conversations = await prisma.conversation.findMany({
+    where: { members: { some: { userId } } },
+    include: {
+      members: { include: { user: { select: { id: true, displayName: true } } } },
+      messages: { orderBy: { createdAt: "desc" }, take: 1 }
+    },
+    orderBy: { updatedAt: "desc" },
+    take: 100
+  });
+  return { conversations };
+});
+
+app.get("/v1/conversations/:conversationId/messages", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const conversationId = (request.params as { conversationId: string }).conversationId;
+  const member = await prisma.conversationMember.findUnique({
+    where: { conversationId_userId: { conversationId, userId } }
+  });
+  if (!member) return reply.code(403).send({ error: "NOT_A_MEMBER" });
+  const query = request.query as { before?: string; limit?: string };
+  const limit = Math.min(Math.max(Number(query.limit ?? 50) || 50, 1), 100);
+  const messages = await prisma.message.findMany({
+    where: {
+      conversationId,
+      ...(query.before ? { createdAt: { lt: new Date(query.before) } } : {})
+    },
+    include: { sender: { select: { id: true, displayName: true } } },
+    orderBy: { createdAt: "desc" },
+    take: limit
+  });
+  return { messages: messages.reverse() };
+});
+
+app.post("/v1/conversations/:conversationId/messages", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const conversationId = (request.params as { conversationId: string }).conversationId;
+  const parsed = z.object({ content: z.string().trim().min(1).max(10000) }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const message = await createMessage(userId, conversationId, parsed.data.content);
+  if (!message) return reply.code(403).send({ error: "NOT_A_MEMBER" });
+  return reply.code(201).send({ message });
+});
+
+app.get("/v1/realtime", { websocket: true }, (socket, request) => {
+  const authorization = request.headers.authorization;
+  if (!authorization?.startsWith("Bearer ")) {
+    socket.close(1008, "Authentication required");
+    return;
+  }
+
+  void app.jwt.verify<{ sub: string }>(authorization.slice(7)).then((payload) => {
+    const userId = payload.sub;
+    if (!userId) {
+      socket.close(1008, "Invalid token");
+      return;
+    }
+    const sockets = connectedSockets.get(userId) ?? new Set();
+    sockets.add(socket);
+    connectedSockets.set(userId, sockets);
+    socket.send(JSON.stringify({ type: "connection.ready" }));
+
+    socket.on("message", async (raw) => {
+      try {
+        const decoded = JSON.parse(raw.toString()) as unknown;
+        const parsed = wsMessageSchema.safeParse(decoded);
+        if (!parsed.success) {
+          socket.send(JSON.stringify({ type: "error", code: "INVALID_MESSAGE" }));
+          return;
+        }
+        const message = await createMessage(userId, parsed.data.conversationId, parsed.data.content);
+        if (!message) {
+          socket.send(JSON.stringify({ type: "error", code: "NOT_A_MEMBER" }));
+        }
+      } catch {
+        socket.send(JSON.stringify({ type: "error", code: "BAD_PAYLOAD" }));
+      }
+    });
+
+    socket.on("close", () => {
+      const current = connectedSockets.get(userId);
+      current?.delete(socket);
+      if (current?.size === 0) connectedSockets.delete(userId);
+    });
+    socket.on("error", () => {
+      const current = connectedSockets.get(userId);
+      current?.delete(socket);
+      if (current?.size === 0) connectedSockets.delete(userId);
+    });
+  }).catch(() => socket.close(1008, "Invalid token"));
+});
+
+app.setErrorHandler((error, request, reply) => {
+  request.log.error(error);
+  if (!reply.sent) reply.code(500).send({ error: "INTERNAL_ERROR", message: "服务器暂时无法处理请求。" });
+});
+
+const shutdown = async () => {
+  await app.close();
+  await prisma.$disconnect();
+};
+process.on("SIGINT", () => void shutdown().finally(() => process.exit(0)));
+process.on("SIGTERM", () => void shutdown().finally(() => process.exit(0)));
+
+try {
+  await prisma.$connect();
+  await app.listen({ port, host });
+} catch (error) {
+  app.log.error(error);
+  await prisma.$disconnect();
+  process.exit(1);
+}
