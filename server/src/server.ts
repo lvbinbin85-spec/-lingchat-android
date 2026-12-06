@@ -1076,7 +1076,7 @@ app.post("/v1/ai/chat", { config: { rateLimit: { max: 20, timeWindow: "1 minute"
   ];
   const token = process.env.AGNES_API_KEY;
   if (!token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
-  const model = process.env.AGNES_CHAT_MODEL ?? "agnes-2.5-flash";
+  const model = process.env.AGNES_CHAT_MODEL ?? "agnes-3.0-flash";
   try {
     const response = await fetch((process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\/$/, "") + "/v1/chat/completions", {
       method: "POST",
