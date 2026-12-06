@@ -64,11 +64,13 @@ const wsMessageSchema = z.object({
   content: z.string().trim().min(1).max(10000)
 });
 
-function publicUser(user: { id: string; identifier: string; displayName: string; createdAt: Date }) {
+function publicUser(user: { id: string; identifier: string; displayName: string; bio: string; avatarUrl: string | null; createdAt: Date }) {
   return {
     id: user.id,
     identifier: user.identifier,
     displayName: user.displayName,
+    bio: user.bio,
+    avatarUrl: user.avatarUrl,
     createdAt: user.createdAt
   };
 }
