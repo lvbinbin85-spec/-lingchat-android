@@ -18,6 +18,8 @@ import okhttp3.WebSocketListener
 import kotlinx.coroutines.launch
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -205,6 +207,8 @@ private fun XiaXiaoJiApp() {
     var moments by remember(storagePrefix) { mutableStateOf(loadMoments(prefs, storagePrefix + "_moments")) }
     var syncMessage by remember { mutableStateOf("正在连接实时消息…") }
     val appRealtimeClient = remember { OkHttpClient() }
+    val hostActivity = LocalContext.current as? ComponentActivity
+    val appLifecycle = hostActivity?.lifecycle
 
     suspend fun refreshCloudConversations() {
         try {
@@ -233,33 +237,43 @@ private fun XiaXiaoJiApp() {
     }
 
     // Initial catch-up plus a low-frequency safety refresh; live updates arrive over WebSocket.
-    LaunchedEffect(signedIn.accessToken) {
+    LaunchedEffect(signedIn.accessToken, appLifecycle) {
         refreshCloudConversations()
         while (true) {
             kotlinx.coroutines.delay(120000)
-            refreshCloudConversations()
+            if (appLifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false) {
+                refreshCloudConversations()
+            }
         }
     }
 
-    // Keep one app-level socket so the chat list and unread badges update even outside a chat.
-    DisposableEffect(signedIn.accessToken) {
+    // Keep the app-level socket alive only while the app is foregrounded.
+    DisposableEffect(signedIn.accessToken, appLifecycle) {
         val handler = Handler(Looper.getMainLooper())
         var disposed = false
+        var foreground = appLifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
         var reconnectDelay = 1000L
         var reconnectScheduled = false
         var currentSocket: WebSocket? = null
         lateinit var connect: () -> Unit
+        fun closeSocket() {
+            handler.removeCallbacksAndMessages(null)
+            reconnectScheduled = false
+            currentSocket?.close(1000, "App backgrounded")
+            currentSocket = null
+        }
         fun scheduleReconnect() {
-            if (disposed || reconnectScheduled) return
+            if (disposed || !foreground || reconnectScheduled) return
             reconnectScheduled = true
             val wait = reconnectDelay
             reconnectDelay = (reconnectDelay * 2).coerceAtMost(30000L)
             handler.postDelayed({
                 reconnectScheduled = false
-                if (!disposed) connect()
+                if (!disposed && foreground) connect()
             }, wait)
         }
         connect = {
+            if (disposed || !foreground) return
             val request = Request.Builder()
                 .url(API_BASE_URL.replace("https://", "wss://") + "/v1/realtime")
                 .header("Authorization", "Bearer " + signedIn.accessToken)
@@ -268,7 +282,7 @@ private fun XiaXiaoJiApp() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     reconnectDelay = 1000L
                     reconnectScheduled = false
-                    handler.post { scope.launch { refreshCloudConversations() } }
+                    handler.post { if (!disposed && foreground) scope.launch { refreshCloudConversations() } }
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val shouldRefresh = runCatching {
@@ -276,11 +290,11 @@ private fun XiaXiaoJiApp() {
                         event.optString("type") in setOf("message.created", "message.recalled", "conversation.read")
                     }.getOrDefault(false)
                     if (shouldRefresh) {
-                        handler.post { if (!disposed) scope.launch { refreshCloudConversations() } }
+                        handler.post { if (!disposed && foreground) scope.launch { refreshCloudConversations() } }
                     }
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    handler.post { if (!disposed) syncMessage = "实时连接中断，正在重连…" }
+                    handler.post { if (!disposed && foreground) syncMessage = "实时连接中断，正在重连…" }
                     scheduleReconnect()
                 }
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -288,11 +302,30 @@ private fun XiaXiaoJiApp() {
                 }
             })
         }
-        connect()
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    foreground = true
+                    scope.launch { refreshCloudConversations() }
+                    connect()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    foreground = false
+                    closeSocket()
+                }
+                else -> Unit
+            }
+        }
+        appLifecycle?.addObserver(observer)
+        if (foreground) {
+            scope.launch { refreshCloudConversations() }
+            connect()
+        }
         onDispose {
             disposed = true
-            handler.removeCallbacksAndMessages(null)
-            currentSocket?.close(1000, "App session ended")
+            foreground = false
+            closeSocket()
+            appLifecycle?.removeObserver(observer)
         }
     }
     LaunchedEffect(moments, storagePrefix) { prefs.edit().putString(storagePrefix + "_moments", encodeMoments(moments)).apply() }
