@@ -180,6 +180,62 @@ private fun mergeChatMessages(existing: List<ChatMessage>, incoming: List<ChatMe
     }
 }
 
+private fun encodeChatCache(chats: Map<String, List<ChatMessage>>): String {
+    val root = JSONObject()
+    chats.entries.takeLast(40).forEach { (conversationId, messages) ->
+        val array = JSONArray()
+        messages.takeLast(300).forEach { message ->
+            array.put(
+                JSONObject()
+                    .put("text", message.text)
+                    .put("fromMe", message.fromMe)
+                    .put("time", message.time)
+                    .put("id", message.id)
+                    .put("type", message.type)
+                    .put("attachmentKey", message.attachmentKey)
+                    .put("deliveryStatus", message.deliveryStatus)
+                    .put("readByCount", message.readByCount)
+                    .put("readRecipientCount", message.readRecipientCount)
+            )
+        }
+        root.put(conversationId, array)
+    }
+    return root.toString()
+}
+
+private fun decodeChatCache(raw: String?): Map<String, List<ChatMessage>> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    return runCatching {
+        val root = JSONObject(raw)
+        buildMap {
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val array = root.optJSONArray(id) ?: continue
+                val messages = buildList {
+                    for (index in 0 until array.length()) {
+                        val item = array.optJSONObject(index) ?: continue
+                        add(
+                            ChatMessage(
+                                text = item.optString("text"),
+                                fromMe = item.optBoolean("fromMe"),
+                                time = item.optString("time", "之前"),
+                                id = item.optString("id").takeIf { it.isNotBlank() && it != "null" },
+                                type = item.optString("type", "TEXT"),
+                                attachmentKey = item.optString("attachmentKey").takeIf { it.isNotBlank() && it != "null" },
+                                deliveryStatus = item.optString("deliveryStatus", "SENT"),
+                                readByCount = item.optInt("readByCount"),
+                                readRecipientCount = item.optInt("readRecipientCount")
+                            )
+                        )
+                    }
+                }
+                put(id, messages)
+            }
+        }
+    }.getOrDefault(emptyMap())
+}
+
 private data class Moment(
     val id: String,
     val name: String,
@@ -260,7 +316,13 @@ private fun XiaXiaoJiApp() {
     var pinnedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_pinned_conversations", emptySet())?.toSet() ?: emptySet()) }
     var mutedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_muted_conversations", emptySet())?.toSet() ?: emptySet()) }
     var hiddenConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_hidden_conversations", emptySet())?.toSet() ?: emptySet()) }
-    var messagesByChat by remember(storagePrefix) { mutableStateOf(emptyMap<String, List<ChatMessage>>()) }
+    val chatCacheKey = storagePrefix + "_cloud_messages"
+    var messagesByChat by remember(storagePrefix) {
+        mutableStateOf(decodeChatCache(prefs.getString(chatCacheKey, null)))
+    }
+    SideEffect {
+        prefs.edit().putString(chatCacheKey, encodeChatCache(messagesByChat)).apply()
+    }
     var moments by remember(storagePrefix) { mutableStateOf(loadMoments(prefs, storagePrefix + "_moments")) }
     var syncMessage by remember { mutableStateOf("正在连接实时消息…") }
     val realtimeEvents = remember { kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 128) }
