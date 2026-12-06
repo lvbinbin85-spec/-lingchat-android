@@ -199,6 +199,58 @@ app.get("/v1/me", async (request, reply) => {
   return { user: publicUser(user) };
 });
 
+app.get("/v1/users/:userId/avatar", async (request, reply) => {
+  const viewerId = await authenticate(request, reply);
+  if (!viewerId) return;
+  const targetId = (request.params as { userId: string }).userId;
+  if (viewerId !== targetId) {
+    const friendship = await prisma.friendRequest.findFirst({
+      where: {
+        status: "ACCEPTED",
+        OR: [
+          { senderId: viewerId, receiverId: targetId },
+          { senderId: targetId, receiverId: viewerId }
+        ]
+      },
+      select: { id: true }
+    });
+    if (!friendship) return reply.code(404).send({ error: "AVATAR_NOT_FOUND" });
+  }
+  const user = await prisma.user.findUnique({
+    where: { id: targetId },
+    select: { avatarUrl: true }
+  });
+  if (!user?.avatarUrl) return reply.code(404).send({ error: "AVATAR_NOT_FOUND" });
+  let key: string | null = null;
+  try {
+    const storedUrl = new URL(user.avatarUrl);
+    if (storedUrl.pathname !== `/v1/users/${targetId}/avatar`) {
+      return reply.code(404).send({ error: "AVATAR_NOT_FOUND" });
+    }
+    key = storedUrl.searchParams.get("key");
+  } catch {
+    return reply.code(404).send({ error: "AVATAR_NOT_FOUND" });
+  }
+  if (!key || !key.startsWith(`users/${targetId}/`) || key.includes("..")) {
+    return reply.code(404).send({ error: "AVATAR_NOT_FOUND" });
+  }
+  const client = getStorageClient();
+  const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+  if (!client || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED" });
+  try {
+    const object = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+    if (!object.Body) return reply.code(404).send({ error: "AVATAR_NOT_FOUND" });
+    reply.header("Content-Type", object.ContentType ?? "image/jpeg");
+    if (object.ContentLength != null) reply.header("Content-Length", String(object.ContentLength));
+    reply.header("Cache-Control", "private, max-age=300");
+    reply.header("X-Content-Type-Options", "nosniff");
+    return reply.send(object.Body as import("node:stream").Readable);
+  } catch (error) {
+    request.log.warn({ errorName: error instanceof Error ? error.name : "UnknownError" }, "Avatar download failed");
+    return reply.code(502).send({ error: "AVATAR_DOWNLOAD_FAILED", message: "头像读取失败，请稍后重试。" });
+  }
+});
+
 app.get("/v1/users/search", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
@@ -214,7 +266,7 @@ app.get("/v1/users/search", async (request, reply) => {
     },
     take: 20,
     orderBy: { displayName: "asc" },
-    select: { id: true, identifier: true, displayName: true, createdAt: true }
+    select: { id: true, identifier: true, displayName: true, avatarUrl: true, createdAt: true }
   });
   return { users };
 });
@@ -276,8 +328,8 @@ app.get("/v1/friends", async (request, reply) => {
   const edges = await prisma.friendRequest.findMany({
     where: { status: "ACCEPTED", OR: [{ senderId: userId }, { receiverId: userId }] },
     include: {
-      sender: { select: { id: true, identifier: true, displayName: true } },
-      receiver: { select: { id: true, identifier: true, displayName: true } }
+      sender: { select: { id: true, identifier: true, displayName: true, avatarUrl: true } },
+      receiver: { select: { id: true, identifier: true, displayName: true, avatarUrl: true } }
     }
   });
   const profiles = await prisma.friendProfile.findMany({ where: { ownerId: userId } });
