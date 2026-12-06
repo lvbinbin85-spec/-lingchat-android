@@ -77,6 +77,7 @@ private data class Conversation(
     val unread: Int = 0,
     val group: Boolean = false
 )
+private data class CloudFriend(val id: String, val identifier: String, val displayName: String)
 
 private data class ChatMessage(
     val text: String,
@@ -147,13 +148,33 @@ private fun XiaXiaoJiApp() {
         return
     }
 
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val storagePrefix = remember(signedIn.userId) { accountStoragePrefix(signedIn.userId) }
-    var conversations by remember(storagePrefix) { mutableStateOf(loadConversations(prefs, storagePrefix + "_conversations")) }
-    var messagesByChat by remember(storagePrefix) { mutableStateOf(loadMessages(prefs, storagePrefix + "_messages")) }
+    var conversations by remember(storagePrefix) { mutableStateOf(emptyList<Conversation>()) }
+    var messagesByChat by remember(storagePrefix) { mutableStateOf(emptyMap<String, List<ChatMessage>>()) }
     var moments by remember(storagePrefix) { mutableStateOf(loadMoments(prefs, storagePrefix + "_moments")) }
+    var syncMessage by remember { mutableStateOf("正在同步云端会话…") }
 
-    LaunchedEffect(conversations, storagePrefix) { prefs.edit().putString(storagePrefix + "_conversations", encodeConversations(conversations)).apply() }
-    LaunchedEffect(messagesByChat, storagePrefix) { prefs.edit().putString(storagePrefix + "_messages", encodeMessages(messagesByChat)).apply() }
+    LaunchedEffect(signedIn.accessToken) {
+        try {
+            val result = cloudRequest("/v1/conversations", signedIn.accessToken)
+            val arr = result.optJSONArray("conversations") ?: JSONArray()
+            conversations = buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.getJSONObject(i)
+                    val members = item.optJSONArray("members") ?: JSONArray()
+                    var title = item.optString("title", "群聊")
+                    for (j in 0 until members.length()) {
+                        val u = members.getJSONObject(j).optJSONObject("user") ?: continue
+                        if (u.optString("id") != signedIn.userId) { title = u.optString("displayName", title); break }
+                    }
+                    val last = item.optJSONArray("messages")?.optJSONObject(0)
+                    add(Conversation(item.getString("id"), title, last?.optString("content") ?: "开始聊天吧", "云端", title.take(1), group = item.optBoolean("isGroup")))
+                }
+            }
+            syncMessage = if (conversations.isEmpty()) "云端已连接 · 暂无会话，请到通讯录添加朋友" else "云端会话已同步"
+        } catch (e: Exception) { syncMessage = e.message ?: "云端同步失败" }
+    }
     LaunchedEffect(moments, storagePrefix) { prefs.edit().putString(storagePrefix + "_moments", encodeMoments(moments)).apply() }
 
     when {
@@ -161,7 +182,9 @@ private fun XiaXiaoJiApp() {
             ChatScreen(
                 conversation = activeChat!!,
                 initial = messagesByChat[activeChat!!.id] ?: emptyList(),
+                session = signedIn,
                 onBack = { activeChat = null },
+                onMessagesLoaded = { loaded -> messagesByChat = messagesByChat + (activeChat!!.id to loaded) },
                 onSend = { text, updated ->
                     messagesByChat = messagesByChat + (activeChat!!.id to updated)
                     conversations = conversations.map {
@@ -184,10 +207,23 @@ private fun XiaXiaoJiApp() {
                     MainTab.Messages -> MessagesScreen(
                         conversations = conversations,
                         onOpenChat = { activeChat = it },
-                        onSearchResult = { activeChat = it }
+                        onSearchResult = { activeChat = it },
+                        onNewChat = { selectedTab = MainTab.Contacts },
+                        notice = syncMessage
                     )
                     MainTab.Contacts -> ContactsScreen(
-                        onOpenChat = { activeChat = it },
+                        session = signedIn,
+                        onCreateChat = { friend ->
+                            scope.launch {
+                                try {
+                                    val result = cloudRequest("/v1/conversations", signedIn.accessToken, "POST", JSONObject().put("participantIds", JSONArray().put(friend.id)))
+                                    val item = result.getJSONObject("conversation")
+                                    val chat = Conversation(item.getString("id"), friend.displayName, "开始聊天吧", "刚刚", friend.displayName.take(1))
+                                    conversations = listOf(chat) + conversations.filterNot { it.id == chat.id }
+                                    activeChat = chat
+                                } catch (e: Exception) { syncMessage = e.message ?: "创建会话失败" }
+                            }
+                        },
                         onOpenDetail = { detailTitle = it }
                     )
                     MainTab.Discover -> DiscoverScreen(
@@ -248,6 +284,28 @@ private fun clearCloudSession(prefs: android.content.SharedPreferences) {
         .remove("cloud_display_name")
         .apply()
 }
+
+private suspend fun cloudRequest(path: String, token: String, method: String = "GET", payload: JSONObject? = null): JSONObject =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val c = java.net.URL(API_BASE_URL + path).openConnection() as java.net.HttpURLConnection
+        try {
+            c.requestMethod = method
+            c.connectTimeout = 15000
+            c.readTimeout = 20000
+            c.setRequestProperty("Accept", "application/json")
+            c.setRequestProperty("Authorization", "Bearer $token")
+            if (payload != null) {
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                c.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            }
+            val status = c.responseCode
+            val body = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val json = runCatching { JSONObject(body) }.getOrElse { JSONObject() }
+            if (status !in 200..299) throw IllegalStateException(json.optString("message").ifBlank { "服务器请求失败（$status）" })
+            json
+        } finally { c.disconnect() }
+    }
 
 private suspend fun requestCloudAuth(path: String, payload: JSONObject): CloudSession =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -532,12 +590,18 @@ private fun LocalPreviewNote() {
 private fun MessagesScreen(
     conversations: List<Conversation>,
     onOpenChat: (Conversation) -> Unit,
-    onSearchResult: (Conversation) -> Unit
+    onSearchResult: (Conversation) -> Unit,
+    onNewChat: () -> Unit,
+    notice: String
 ) {
     var query by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
-        TopBar("微信", "＋", onRight = { onOpenChat(conversations.first()) })
-        LocalPreviewNote()
+        TopBar("微信", "＋", onRight = onNewChat)
+        Row(Modifier.fillMaxWidth().background(Color(0xFFEFF8F1)).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(6.dp).background(Green, CircleShape))
+            Spacer(Modifier.width(7.dp))
+            Text(notice, color = Color(0xFF568267), fontSize = 11.sp, maxLines = 1)
+        }
         Surface(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), color = Color(0xFFECEDEF), shape = RoundedCornerShape(9.dp)) {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("⌕", color = Sub, fontSize = 20.sp)
@@ -595,41 +659,104 @@ private fun ConversationRow(conversation: Conversation, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ContactsScreen(onOpenChat: (Conversation) -> Unit, onOpenDetail: (String) -> Unit) {
-    val contacts = listOf(
-        Conversation("friend1", "林间晚风", "在线", "", "林"),
-        Conversation("c1", "小周", "朋友", "", "周"),
-        Conversation("c2", "阿宁", "朋友", "", "宁"),
-        Conversation("c3", "陈同学", "朋友", "", "陈"),
-        Conversation("c4", "晚星", "朋友", "", "晚"),
-        Conversation("c5", "小鹿", "朋友", "", "鹿")
-    )
+private fun ContactsScreen(
+    session: CloudSession,
+    onCreateChat: (CloudFriend) -> Unit,
+    onOpenDetail: (String) -> Unit
+) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var friends by remember { mutableStateOf(emptyList<CloudFriend>()) }
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf(emptyList<CloudFriend>()) }
+    var notice by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+    var showAdd by remember { mutableStateOf(false) }
+    LaunchedEffect(session.accessToken) {
+        try {
+            val data = cloudRequest("/v1/friends", session.accessToken)
+            val arr = data.optJSONArray("friends") ?: JSONArray()
+            friends = buildList {
+                for (i in 0 until arr.length()) {
+                    val u = arr.getJSONObject(i)
+                    add(CloudFriend(u.getString("id"), u.optString("identifier"), u.optString("displayName")))
+                }
+            }
+        } catch (e: Exception) { notice = e.message ?: "好友列表加载失败" }
+    }
     Column(Modifier.fillMaxSize()) {
-        TopBar("通讯录", "＋", onRight = { onOpenDetail("添加朋友") })
-        LocalPreviewNote()
+        TopBar("通讯录", "＋", onRight = { showAdd = true })
+        Row(Modifier.fillMaxWidth().background(Color(0xFFEFF8F1)).padding(horizontal = 16.dp, vertical = 7.dp)) {
+            Text("好友列表来自云端账号", color = Color(0xFF568267), fontSize = 11.sp)
+        }
         Column(Modifier.fillMaxSize().background(White)) {
-            ContactShortcut("新的朋友", "＋", onOpenDetail)
-            ContactShortcut("群聊", "群", onOpenDetail)
-            ContactShortcut("标签", "标", onOpenDetail)
+            ContactShortcut("新的朋友", "＋") { showAdd = true }
+            ContactShortcut("群聊", "群") { onOpenDetail("群聊") }
+            ContactShortcut("标签", "标") { onOpenDetail("标签") }
             DividerLine()
-            Text("朋友", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
-            LazyColumn {
-                items(contacts) { contact ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable {
-                            if (contact.id == "friend1") onOpenChat(contact)
-                            else onOpenDetail(contact.name)
-                        }.padding(horizontal = 16.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Avatar(contact.avatar, 42, avatarColor(contact.id))
+            Text("朋友（${friends.size}）", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
+            if (friends.isEmpty()) EmptyMessage("还没有好友，点击右上角＋添加朋友")
+            else LazyColumn {
+                items(friends, key = { it.id }) { friend ->
+                    Row(Modifier.fillMaxWidth().clickable { onCreateChat(friend) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(friend.displayName, 42, avatarColor(friend.id))
                         Spacer(Modifier.width(12.dp))
-                        Text(contact.name, color = Ink, fontSize = 15.sp)
+                        Column {
+                            Text(friend.displayName, color = Ink, fontSize = 15.sp)
+                            Text(friend.identifier, color = Sub, fontSize = 11.sp)
+                        }
+                    }
+                    DividerLine()
+                }
+            }
+            if (notice.isNotBlank()) Text(notice, color = Color(0xFFD84A43), fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+        }
+    }
+    if (showAdd) AlertDialog(
+        onDismissRequest = { showAdd = false; results = emptyList() },
+        title = { Text("添加朋友") },
+        text = {
+            Column {
+                OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true, label = { Text("搜索昵称或手机号/邮箱") })
+                TextButton(enabled = !searching, onClick = {
+                    if (query.trim().length < 2) { notice = "请输入至少 2 个字符"; return@TextButton }
+                    searching = true
+                    scope.launch {
+                        try {
+                            val data = cloudRequest("/v1/users/search?q=" + java.net.URLEncoder.encode(query.trim(), "UTF-8"), session.accessToken)
+                            val arr = data.optJSONArray("users") ?: JSONArray()
+                            results = buildList {
+                                for (i in 0 until arr.length()) {
+                                    val u = arr.getJSONObject(i)
+                                    add(CloudFriend(u.getString("id"), u.optString("identifier"), u.optString("displayName")))
+                                }
+                            }
+                        } catch (e: Exception) { notice = e.message ?: "搜索失败" }
+                        finally { searching = false }
+                    }
+                }) { Text(if (searching) "搜索中…" else "搜索", color = Green) }
+                results.forEach { friend ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(friend.displayName, color = Ink, fontSize = 14.sp)
+                            Text(friend.identifier, color = Sub, fontSize = 11.sp)
+                        }
+                        TextButton(onClick = {
+                            scope.launch {
+                                try {
+                                    cloudRequest("/v1/friends/requests", session.accessToken, "POST", JSONObject().put("receiverId", friend.id))
+                                    notice = "好友申请已发送"
+                                    showAdd = false
+                                    results = emptyList()
+                                    query = ""
+                                } catch (e: Exception) { notice = e.message ?: "申请发送失败" }
+                            }
+                        }) { Text("添加", color = Green) }
                     }
                 }
             }
-        }
-    }
+        },
+        confirmButton = { TextButton(onClick = { showAdd = false }) { Text("完成") } }
+    )
 }
 
 @Composable
@@ -828,11 +955,30 @@ private fun AssistantScreen() {
 private fun ChatScreen(
     conversation: Conversation,
     initial: List<ChatMessage>,
+    session: CloudSession,
     onBack: () -> Unit,
+    onMessagesLoaded: (List<ChatMessage>) -> Unit,
     onSend: (String, List<ChatMessage>) -> Unit
 ) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var draft by remember(conversation.id) { mutableStateOf("") }
     var messages by remember(conversation.id) { mutableStateOf(initial) }
+    var sending by remember { mutableStateOf(false) }
+    var chatError by remember { mutableStateOf("") }
+    LaunchedEffect(conversation.id, session.accessToken) {
+        try {
+            val data = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken)
+            val arr = data.optJSONArray("messages") ?: JSONArray()
+            val loaded = buildList {
+                for (i in 0 until arr.length()) {
+                    val m = arr.getJSONObject(i)
+                    add(ChatMessage(m.optString("content"), m.optJSONObject("sender")?.optString("id") == session.userId, m.optString("createdAt").take(16).replace("T", " ")))
+                }
+            }
+            messages = loaded
+            onMessagesLoaded(loaded)
+        } catch (e: Exception) { chatError = e.message ?: "消息加载失败" }
+    }
     Column(Modifier.fillMaxSize().background(AppBg)) {
         TopBar(conversation.name, "···", onRight = { }, showBack = true, onBack = onBack)
         DividerLine()
@@ -843,6 +989,7 @@ private fun ChatScreen(
         ) {
             items(messages) { message -> MessageBubble(message) }
         }
+        if (chatError.isNotBlank()) Text(chatError, color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
         Row(
             Modifier.fillMaxWidth().background(Color(0xFFF7F7F7)).padding(horizontal = 9.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -859,16 +1006,25 @@ private fun ChatScreen(
             Spacer(Modifier.width(7.dp))
             Button(
                 onClick = {
-                    if (draft.isNotBlank()) {
+                    if (draft.isNotBlank() && !sending) {
                         val text = draft.trim()
-                        val updated = messages + ChatMessage(text, true, "刚刚")
-                        messages = updated
-                        onSend(text, updated)
-                        draft = ""
+                        sending = true
+                        scope.launch {
+                            try {
+                                cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", text))
+                                val updated = messages + ChatMessage(text, true, "刚刚")
+                                messages = updated
+                                onSend(text, updated)
+                                draft = ""
+                                chatError = ""
+                            } catch (e: Exception) { chatError = e.message ?: "发送失败" }
+                            finally { sending = false }
+                        }
                     }
                 },
+                enabled = !sending,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 13.dp)
-            ) { Text("发送") }
+            ) { Text(if (sending) "发送中" else "发送") }
         }
     }
 }
