@@ -2965,7 +2965,6 @@ private fun ChatScreen(
                     if (asrDownloadStatus.isDownloading) "语音模型正在后台下载：${asrDownloadStatus.progress}%。你可以返回其他页面，下载不会中断。"
                     else if (asrDownloadStatus.progress > 0) "已有 ${asrDownloadStatus.progress}% 的模型文件保存在手机上，可以继续下载。"
                     else "需要一次性下载约 223MB 的中文语音模型。建议连接 Wi-Fi。下载完成后，语音识别完全在手机本地运行；下载支持断点续传。"
-                    else "需要一次性下载约 223MB 的中文语音模型。建议连接 Wi-Fi。下载完成后，语音识别完全在手机本地运行；下载支持断点续传。"
                 )
             },
             confirmButton = {
