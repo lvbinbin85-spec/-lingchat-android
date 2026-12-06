@@ -3,6 +3,11 @@ package com.lingchat.app
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -104,7 +109,8 @@ private data class ChatMessage(
     val text: String,
     val fromMe: Boolean,
     val time: String,
-    val id: String? = null
+    val id: String? = null,
+    val type: String = "TEXT"
 )
 
 private data class Moment(
@@ -1548,8 +1554,49 @@ private fun ChatScreen(
     var draft by remember(conversation.id) { mutableStateOf("") }
     var messages by remember(conversation.id) { mutableStateOf(initial) }
     var sending by remember { mutableStateOf(false) }
+    var uploading by remember { mutableStateOf(false) }
     var chatError by remember { mutableStateOf("") }
+    val context = LocalContext.current
     val realtimeClient = remember { OkHttpClient() }
+    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null && !uploading) {
+            scope.launch {
+                uploading = true
+                try {
+                    val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                    val fileName = uri.lastPathSegment?.substringAfterLast("/")?.take(100)?.ifBlank { "attachment" } ?: "attachment"
+                    val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("无法读取所选文件") }
+                    if (bytes.isEmpty() || bytes.size > 20 * 1024 * 1024) throw IllegalStateException("文件为空或超过 20MB")
+                    val allowed = setOf("image/jpeg", "image/png", "image/webp", "image/gif", "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "application/pdf", "text/plain")
+                    if (mime !in allowed) throw IllegalStateException("暂不支持该文件格式")
+                    val signed = cloudRequest("/v1/media/upload-url", session.accessToken, "POST", JSONObject().put("fileName", fileName).put("contentType", mime).put("size", bytes.size))
+                    val uploadUrl = signed.getString("uploadUrl")
+                    withContext(Dispatchers.IO) {
+                        val connection = java.net.URL(uploadUrl).openConnection() as java.net.HttpURLConnection
+                        try {
+                            connection.requestMethod = "PUT"
+                            connection.connectTimeout = 20000
+                            connection.readTimeout = 30000
+                            connection.doOutput = true
+                            connection.setRequestProperty("Content-Type", mime)
+                            connection.setFixedLengthStreamingMode(bytes.size)
+                            connection.outputStream.use { it.write(bytes) }
+                            if (connection.responseCode !in 200..299) throw IllegalStateException("文件上传失败")
+                        } finally { connection.disconnect() }
+                    }
+                    val kind = if (mime.startsWith("image/")) "IMAGE" else if (mime.startsWith("audio/")) "VOICE" else "FILE"
+                    val label = when (kind) { "IMAGE" -> "图片"; "VOICE" -> "语音"; else -> "文件" }
+                    val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", "$label：$fileName").put("type", kind))
+                    val item = response.optJSONObject("message")
+                    val updated = messages + ChatMessage("$label：$fileName", true, "刚刚", item?.optString("id"), kind)
+                    messages = updated
+                    onSend("$label：$fileName", updated)
+                    chatError = "附件已上传并发送"
+                } catch (e: Exception) { chatError = e.message ?: "附件发送失败" }
+                finally { uploading = false }
+            }
+        }
+    }
     DisposableEffect(conversation.id, session.accessToken) {
         val request = Request.Builder()
             .url(API_BASE_URL.replace("https://", "wss://") + "/v1/realtime")
@@ -1651,7 +1698,7 @@ private fun ChatScreen(
             Modifier.fillMaxWidth().background(Color(0xFFF7F7F7)).padding(horizontal = 9.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("＋", color = Ink, fontSize = 25.sp, modifier = Modifier.padding(horizontal = 5.dp))
+            Text(if (uploading) "…" else "＋", color = Ink, fontSize = 25.sp, modifier = Modifier.clickable(enabled = !uploading) { attachmentPicker.launch("*/*") }.padding(horizontal = 5.dp))
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
