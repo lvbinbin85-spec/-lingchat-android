@@ -1205,7 +1205,7 @@ private fun ContactsScreen(
     }
     Column(Modifier.fillMaxSize()) {
         TopBar("通讯录", "＋", onRight = { showAdd = true })
-        Row(Modifier.fillMaxWidth().background(Color(0xFFEFF8F1)).padding(horizontal = 16.dp, vertical = 7.dp)) {
+        Row(Modifier.fillMaxWidth().background(Color(0xFF1C2B26)).padding(horizontal = 16.dp, vertical = 7.dp)) {
             Text("好友列表来自云端账号", color = Color(0xFF8FDDB8), fontSize = 11.sp)
         }
         Column(Modifier.fillMaxSize().background(White)) {
@@ -1470,7 +1470,7 @@ private fun ContactShortcut(title: String, symbol: String, onOpen: (String) -> U
         Modifier.fillMaxWidth().background(White).clickable { onOpen(title) }.padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(30.dp).background(Color(0xFFEAF6EE), RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(30.dp).background(PanelRaised, RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
             Text(symbol, color = Green, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         }
         Spacer(Modifier.width(13.dp))
@@ -1609,8 +1609,8 @@ private fun DiscoverScreen(
 @Composable
 private fun DiscoverEntry(title: String, subtitle: String, symbol: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(White).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(34.dp).background(Color(0xFFF1F3F4), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-            Text(symbol, color = Color(0xFF59616A), fontSize = 19.sp)
+        Box(Modifier.size(34.dp).background(PanelRaised, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+            Text(symbol, color = Green, fontSize = 19.sp)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -1640,9 +1640,9 @@ private fun MomentCard(moment: Moment, onLike: () -> Unit, onComment: () -> Unit
                 }
                 if (moment.likes > 0 || moment.comments.isNotEmpty()) {
                     Spacer(Modifier.height(7.dp))
-                    Column(Modifier.fillMaxWidth().background(Color(0xFFF6F7F8), RoundedCornerShape(5.dp)).padding(9.dp)) {
-                        if (moment.likes > 0) Text("♡  ${moment.likes} 人觉得不错", color = Color(0xFF647A98), fontSize = 12.sp)
-                        moment.comments.forEach { Text(it, color = Color(0xFF596F8D), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
+                    Column(Modifier.fillMaxWidth().background(PanelRaised, RoundedCornerShape(8.dp)).padding(9.dp)) {
+                        if (moment.likes > 0) Text("♡  ${moment.likes} 人觉得不错", color = Sub, fontSize = 12.sp)
+                        moment.comments.forEach { Text(it, color = Ink, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
                     }
                 }
             }
@@ -2500,7 +2500,7 @@ private fun ChatScreen(
         if (chatError.isNotBlank()) Text(chatError, color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
         Row(
             Modifier.fillMaxWidth()
-                .background(Color(0xFFF7F7F7))
+                .background(White)
                 .padding(horizontal = 8.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -2520,7 +2520,7 @@ private fun ChatScreen(
                     modifier = Modifier
                         .weight(1f)
                         .height(54.dp)
-                        .background(if (isRecording) Color(0xFFF1E8D8) else Color(0xFF202124), RoundedCornerShape(18.dp))
+                        .background(if (isRecording) Color(0xFF3D382C) else PanelRaised, RoundedCornerShape(18.dp))
                         .pointerInteropFilter { event ->
                             when (event.action) {
                                 MotionEvent.ACTION_DOWN -> {
@@ -2543,9 +2543,9 @@ private fun ChatScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                        Text(if (isRecording) "▂ ▅ ▃ ▆" else "♫", color = if (isRecording) Color(0xFF9B7842) else Color(0xFFE7D5B5), fontSize = 18.sp)
+                        Text(if (isRecording) "▂ ▅ ▃ ▆" else "♫", color = if (isRecording) Color(0xFFFFD88A) else Color(0xFFB6D7C6), fontSize = 18.sp)
                         Spacer(Modifier.width(9.dp))
-                        Text(if (isRecording) "正在集声 · 松开发送" else "按住集声", color = if (isRecording) Ink else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (isRecording) "正在集声 · 松开发送" else "按住集声", color = if (isRecording) Color(0xFFFFE7B4) else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 Spacer(Modifier.width(7.dp))
@@ -2634,7 +2634,7 @@ private fun ChatScreen(
                 "🐱", "🐶", "🌈", "☕", "🍰", "🎁", "🔥", "✨"
             )
             Column(
-                Modifier.fillMaxWidth().background(Color(0xFFF7F7F7)).padding(horizontal = 8.dp, vertical = 7.dp)
+                Modifier.fillMaxWidth().background(White).padding(horizontal = 8.dp, vertical = 7.dp)
             ) {
                 emojiChoices.chunked(8).forEach { line ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
@@ -2681,7 +2681,7 @@ private fun ChatScreen(
                                     }.padding(vertical = 8.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Box(Modifier.size(54.dp).background(Color(0xFFF4F5F6), RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+                                    Box(Modifier.size(54.dp).background(PanelRaised, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
                                         Text(item.first, fontSize = 25.sp)
                                     }
                                     Spacer(Modifier.height(7.dp))
