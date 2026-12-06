@@ -2683,7 +2683,7 @@ private fun ChatScreen(
                     peerName = conversation.name,
                     peerAvatarUrl = conversation.avatarUrl,
                     accessToken = session.accessToken,
-                    onRetry = if (message.fromMe && message.deliveryStatus == "FAILED") ({
+                    onRetry = if (message.fromMe && message.type == "TEXT" && message.deliveryStatus == "FAILED") ({
                         if (!sending) {
                             sending = true
                             scope.launch {
@@ -3206,7 +3206,13 @@ private fun MessageBubble(
                     Text("  $readLabel", color = if (message.readByCount >= message.readRecipientCount) Green else Sub, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
                 }
                 if (message.fromMe && message.deliveryStatus == "SENDING") Text("  发送中", color = Sub, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
-                if (message.fromMe && message.deliveryStatus == "FAILED" && onRetry != null) Text("  发送失败 · 重试", color = Color(0xFFD84A43), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onRetry).padding(start = 4.dp, top = 4.dp))
+                if (message.fromMe && message.deliveryStatus == "FAILED") {
+                    if (onRetry != null) {
+                        Text("  发送失败 · 重试", color = Color(0xFFD84A43), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onRetry).padding(start = 4.dp, top = 4.dp))
+                    } else {
+                        Text("  发送失败 · 请重新选择附件", color = Color(0xFFD84A43), fontSize = 10.sp, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
+                    }
+                }
                 if (onFavorite != null) Text("  ☆ 收藏", color = Sub, fontSize = 10.sp, modifier = Modifier.clickable(onClick = onFavorite).padding(start = 4.dp, top = 4.dp))
                 if (onRecall != null) Text("  撤回", color = Color(0xFFD07868), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onRecall).padding(start = 4.dp, top = 4.dp))
             }
