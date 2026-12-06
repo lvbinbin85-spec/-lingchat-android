@@ -6,8 +6,8 @@ services:
     region: singapore
     branch: main
     rootDir: server
-    dockerfilePath: server/Dockerfile
-    dockerContext: server
+    dockerfilePath: Dockerfile
+    dockerContext: .
     healthCheckPath: /healthz
     envVars:
       - key: NODE_ENV
