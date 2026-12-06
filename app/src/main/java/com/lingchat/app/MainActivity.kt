@@ -2632,18 +2632,37 @@ private fun ChatScreen(
                         cursorColor = Green
                     )
                 )
-                Spacer(Modifier.width(5.dp))
-                Text("☺", color = Ink, fontSize = 25.sp, modifier = Modifier.clickable { showEmojiPanel = !showEmojiPanel }.padding(horizontal = 3.dp))
-                Text(
-                    if (uploading) "…" else "＋",
-                    color = if (showMorePanel) Green else Ink,
-                    fontSize = 28.sp,
-                    modifier = Modifier.clickable(enabled = !uploading && !isRecording) {
+                Spacer(Modifier.width(7.dp))
+                Surface(
+                    color = if (showEmojiPanel) Color(0xFF244838) else PanelRaised,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, if (showEmojiPanel) Green else Color(0xFF3B454E)),
+                    modifier = Modifier.size(42.dp).clickable(enabled = !uploading && !isRecording) {
+                        voiceMode = false
+                        showMorePanel = false
+                        showEmojiPanel = !showEmojiPanel
+                    }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("☺", color = if (showEmojiPanel) Color(0xFF8BE4B7) else Color(0xFFE5E9EC), fontSize = 24.sp)
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                Surface(
+                    color = if (showMorePanel) Color(0xFF244838) else PanelRaised,
+                    shape = CircleShape,
+                    border = BorderStroke(1.2.dp, if (showMorePanel) Green else Color(0xFF3B454E)),
+                    modifier = Modifier.size(42.dp).clickable(enabled = !uploading && !isRecording) {
+                        voiceMode = false
                         showMorePanel = !showMorePanel
                         morePanelPage = 0
                         showEmojiPanel = false
-                    }.padding(horizontal = 5.dp)
-                )
+                    }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(if (uploading) "…" else "＋", color = Green, fontSize = 27.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
                 if (draft.isNotBlank()) {
                     Button(
                         onClick = {
