@@ -892,6 +892,30 @@ async function ensureCloudBaseModelEnabled(modelName: string) {
   const group = groups.find((item) => item.GroupName === "cloudbase" && item.Status === 1);
   return Boolean(group?.Models?.some((item) => item.Model === modelName));
 }
+app.get("/v1/ai/capabilities", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const hasStorage = Boolean(getStorageClient() && process.env.XIA_XIAOJI_STORAGE_BUCKET);
+  const hasCloudBase = Boolean(process.env.CLOUDBASE_ENV_ID && process.env.TENCENTCLOUD_SECRET_ID && process.env.TENCENTCLOUD_SECRET_KEY);
+  let textModelEnabled = false;
+  let imageModelEnabled = false;
+  if (hasCloudBase) {
+    try {
+      textModelEnabled = await ensureCloudBaseModelEnabled(process.env.CLOUDBASE_TEXT_MODEL ?? "hy4");
+      imageModelEnabled = await ensureCloudBaseModelEnabled("hy-image-v3.5-preview");
+    } catch (error) { request.log.warn({ error }, "CloudBase model capability check failed"); }
+  }
+  return { capabilities: {
+    aiChat: textModelEnabled,
+    aiImage: imageModelEnabled && hasStorage,
+    aiVideo: process.env.XIA_XIAOJI_ALLOW_PAID_VIDEO === "true" && Boolean(process.env.TENCENTCLOUD_SECRET_ID && process.env.TENCENTCLOUD_SECRET_KEY) && hasStorage,
+    walletLedger: true,
+    payments: false,
+    pushNotifications: false,
+    voiceVideoCalls: false,
+    smsOtp: false
+  } };
+});
 const aiImageSchema = z.object({
   prompt: z.string().trim().min(3).max(3000),
   size: z.enum(["1024x1024", "1536x1024", "1024x1536"]).default("1024x1024")
