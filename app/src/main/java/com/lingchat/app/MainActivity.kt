@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class MainTab(val title: String) {
-    Messages("微信"), Contacts("通讯录"), Discover("发现"), Assistant("AI"), Me("我")
+    Messages("聊天"), Contacts("通讯录"), Discover("发现"), Assistant("AI"), Me("我")
 }
 
 private data class Conversation(
@@ -599,7 +599,7 @@ private fun MessagesScreen(
 ) {
     var query by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
-        TopBar("微信", "＋", onRight = onNewChat)
+        TopBar("聊天", "＋", onRight = onNewChat)
         Row(Modifier.fillMaxWidth().background(Color(0xFFEFF8F1)).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(6.dp).background(Green, CircleShape))
             Spacer(Modifier.width(7.dp))
@@ -629,7 +629,7 @@ private fun MessagesScreen(
                 DividerLine()
             }
             if (filtered.isEmpty()) {
-                item { EmptyMessage("没有找到相关会话") }
+                item {\n                    Column(Modifier.fillMaxWidth().padding(top = 54.dp), horizontalAlignment = Alignment.CenterHorizontally) {\n                        Text(if (query.isBlank()) "还没有聊天" else "没有找到相关聊天", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)\n                        Spacer(Modifier.height(8.dp))\n                        Text(if (query.isBlank()) "添加朋友后，你们的聊天会显示在这里" else "试试其他昵称或消息关键词", color = Sub, fontSize = 12.sp)\n                        if (query.isBlank()) {\n                            Spacer(Modifier.height(16.dp))\n                            Text("去通讯录添加朋友  ›", color = Green, fontSize = 13.sp, modifier = Modifier.clickable(onClick = onNewChat).padding(8.dp))\n                        }\n                    }\n                }
             }
         }
     }
