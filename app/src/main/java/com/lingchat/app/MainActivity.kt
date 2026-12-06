@@ -449,6 +449,7 @@ private fun XiaXiaoJiApp() {
                             onOpenChat = { activeChat = it },
                             onSearchResult = { activeChat = it },
                             onNewChat = { selectedTab = MainTab.Contacts },
+                            onOpenProfile = { selectedTab = MainTab.Me },
                             notice = syncMessage
                         )
                         MainTab.Contacts -> ContactsScreen(
@@ -841,6 +842,41 @@ private fun LocalPreviewNote() {
 }
 
 @Composable
+private fun MessagesHeader(displayName: String, onOpenProfile: () -> Unit, onNewChat: () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(AppBg).padding(horizontal = 17.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).clickable(onClick = onOpenProfile), verticalAlignment = Alignment.CenterVertically) {
+            Avatar(displayName, 46, Color(0xFF347A68))
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(displayName, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(6.dp).background(Green, CircleShape))
+                    Spacer(Modifier.width(5.dp))
+                    Text("夏小集 · 把每次相遇好好收藏", color = Sub, fontSize = 10.sp)
+                }
+            }
+        }
+        Box(Modifier.size(40.dp).background(PanelRaised, CircleShape).clickable(onClick = onNewChat), contentAlignment = Alignment.Center) {
+            Text("+", color = Ink, fontSize = 26.sp, fontWeight = FontWeight.Light)
+        }
+    }
+}
+
+@Composable
+private fun ChatHeader(title: String, isGroup: Boolean, onBack: () -> Unit, onMore: () -> Unit) {
+    Row(Modifier.fillMaxWidth().height(62.dp).background(AppBg).padding(horizontal = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("‹", color = Ink, fontSize = 34.sp, modifier = Modifier.clickable(onClick = onBack).padding(end = 11.dp))
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(title, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (isGroup) "群聊 · 夏小集" else "夏小集私聊", color = Sub, fontSize = 10.sp)
+        }
+        Box(Modifier.size(38.dp).background(PanelRaised, CircleShape).clickable(onClick = onMore), contentAlignment = Alignment.Center) {
+            Text("···", color = Ink, fontSize = 20.sp)
+        }
+    }
+}
+
+@Composable
 private fun MessagesScreen(
     session: CloudSession,
     conversations: List<Conversation>,
@@ -853,6 +889,7 @@ private fun MessagesScreen(
     onOpenChat: (Conversation) -> Unit,
     onSearchResult: (Conversation) -> Unit,
     onNewChat: () -> Unit,
+    onOpenProfile: () -> Unit,
     notice: String
 ) {
     var query by remember { mutableStateOf("") }
@@ -863,7 +900,7 @@ private fun MessagesScreen(
     var messageSearchError by remember { mutableStateOf("") }
     val searchScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
-        TopBar("聊天", "＋", onRight = onNewChat)
+        MessagesHeader(displayName = session.displayName, onOpenProfile = onOpenProfile, onNewChat = onNewChat)
         Row(Modifier.fillMaxWidth().background(Color(0xFF1C2B26)).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(6.dp).background(Green, CircleShape))
             Spacer(Modifier.width(7.dp))
@@ -890,6 +927,11 @@ private fun MessagesScreen(
         val visibleConversations = conversations.filterNot { it.id in hiddenConversationIds }
         val filtered = visibleConversations.filter { it.name.contains(query, true) || it.preview.contains(query, true) }
         val hiddenConversations = conversations.filter { it.id in hiddenConversationIds }.filter { it.name.contains(query, true) || it.preview.contains(query, true) }
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("最近会话", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Text("${filtered.size} 个聊天", color = Sub, fontSize = 11.sp)
+        }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 10.dp)) {
             items(filtered, key = { it.id }) { conversation ->
                 ConversationRow(
@@ -2326,7 +2368,7 @@ private fun ChatScreen(
     }
     Column(Modifier.fillMaxSize().background(AppBg)) {
         var chatMenuExpanded by remember { mutableStateOf(false) }
-        TopBar(conversation.name, "···", onRight = { chatMenuExpanded = true }, showBack = true, onBack = onBack)
+        ChatHeader(conversation.name, conversation.group, onBack) { chatMenuExpanded = true }
         DropdownMenu(expanded = chatMenuExpanded, onDismissRequest = { chatMenuExpanded = false }) {
             if (conversation.group) DropdownMenuItem(text = { Text("群聊设置") }, onClick = { chatMenuExpanded = false; onGroupSettings() })
             else DropdownMenuItem(text = { Text("聊天信息") }, onClick = { chatMenuExpanded = false })
@@ -2790,29 +2832,66 @@ private fun MeScreen(
     onLogout: () -> Unit,
     onOpen: (String) -> Unit
 ) {
-    Column(Modifier.fillMaxSize()) {
-        TopBar("我")
-        LocalPreviewNote()
-        Column(Modifier.fillMaxWidth().background(White).clickable { onOpen("个人资料") }.padding(horizontal = 18.dp, vertical = 22.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Avatar("夏", 62, Color(0xFFB8C7D9))
-                Spacer(Modifier.width(15.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(displayName, color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(6.dp))
-                    Text("本机账号：" + accountId, color = Sub, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        Box(
+            Modifier.fillMaxWidth().height(282.dp).background(
+                Brush.linearGradient(listOf(Color(0xFF173E35), Color(0xFF233D48), Color(0xFF171D25)))
+            )
+        ) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 15.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("个人空间", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    Text("✧", color = Color(0xFF9DE7C5), fontSize = 23.sp)
                 }
-                Text("›", color = Color.LightGray, fontSize = 24.sp)
+                Spacer(Modifier.height(13.dp))
+                Text("把日常，聊成故事。", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                Text("在这里，收藏每一次真诚的相遇", color = Color(0xFFC4D6D0), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                Spacer(Modifier.height(16.dp))
+                Surface(color = Color(0xFF252E34), shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onOpen("个人资料") }.padding(horizontal = 15.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Avatar(displayName, 58, Color(0xFF347A68))
+                        Spacer(Modifier.width(13.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(displayName, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(5.dp))
+                            Text("小集号  $accountId", color = Color(0xFFB0BBC1), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("编辑个人名片 · 展示你的独特态度", color = Color(0xFF8FDDB8), fontSize = 10.sp, modifier = Modifier.padding(top = 6.dp))
+                        }
+                        Text("›", color = Color(0xFFB9C8C5), fontSize = 25.sp)
+                    }
+                }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        ProfileRow("收藏", "收藏的消息和内容", "☆") { onOpen("收藏") }
-        Spacer(Modifier.height(10.dp))
-        ProfileRow("设置", "账号、安全、通知与隐私", "⚙") { onOpen("设置") }
-        Spacer(Modifier.height(10.dp))
-        ProfileRow("退出登录", "退出当前本机体验账号", "↪") { onLogout() }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 13.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            ProfileQuickAction("收藏", "☆", Modifier.weight(1f)) { onOpen("收藏") }
+            ProfileQuickAction("个人资料", "⌁", Modifier.weight(1f)) { onOpen("个人资料") }
+            ProfileQuickAction("设置", "⚙", Modifier.weight(1f)) { onOpen("设置") }
+        }
+        Text("账户与偏好", color = Sub, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 17.dp, top = 2.dp, bottom = 8.dp))
+        ProfileRow("账号资料", "昵称与个人名片", "✎") { onOpen("个人资料") }
+        ProfileRow("我的收藏", "珍藏消息和重要内容", "☆") { onOpen("收藏") }
+        ProfileRow("设置与隐私", "通知、账号和个人隐私", "⚙") { onOpen("设置") }
+        ProfileRow("退出登录", "安全退出当前账号", "↪") { onLogout() }
         Spacer(Modifier.weight(1f))
-        Text("夏小集 · 本机体验版", color = Color(0xFFB7BBC0), fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 14.dp))
+        Text("夏小集 · 把心意好好收藏", color = Color(0xFF707B83), fontSize = 10.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp))
+    }
+}
+
+@Composable
+private fun ProfileQuickAction(title: String, symbol: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Surface(color = White, shape = RoundedCornerShape(15.dp), modifier = modifier.clickable(onClick = onClick)) {
+        Column(Modifier.padding(vertical = 13.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(symbol, color = Green, fontSize = 22.sp)
+            Spacer(Modifier.height(5.dp))
+            Text(title, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        }
     }
 }
 
@@ -2955,11 +3034,12 @@ private fun SimpleDetailScreen(title: String, onBack: () -> Unit) {
 @Composable
 private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(62.dp).background(White).padding(horizontal = 5.dp),
+        Modifier.fillMaxWidth().height(70.dp).background(Color(0xFF181D22)).padding(horizontal = 5.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically
     ) {
         MainTab.values().forEach { tab ->
+            val active = selected == tab
             Column(
                 Modifier.weight(1f).fillMaxHeight().clickable { onSelect(tab) },
                 verticalArrangement = Arrangement.Center,
@@ -2968,13 +3048,15 @@ private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) 
                 val symbol = when (tab) {
                     MainTab.Messages -> "▣"
                     MainTab.Contacts -> "♧"
-                    MainTab.Discover -> "◎"
+                    MainTab.Discover -> "◌"
                     MainTab.Assistant -> "✦"
                     MainTab.Me -> "◉"
                 }
-                Text(symbol, color = if (selected == tab) Green else Color(0xFF7D838A), fontSize = 19.sp)
+                Box(Modifier.size(31.dp).background(if (active) Color(0xFF254537) else Color.Transparent, CircleShape), contentAlignment = Alignment.Center) {
+                    Text(symbol, color = if (active) Color(0xFF82E2B4) else Color(0xFF8B959D), fontSize = 18.sp)
+                }
                 Spacer(Modifier.height(2.dp))
-                Text(tab.title, color = if (selected == tab) Green else Color(0xFF7D838A), fontSize = 10.sp)
+                Text(tab.title, color = if (active) Color(0xFF82E2B4) else Color(0xFF8B959D), fontSize = 10.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
             }
         }
     }
