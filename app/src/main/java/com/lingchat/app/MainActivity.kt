@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -1352,6 +1353,10 @@ private fun AssistantScreen(session: CloudSession) {
     var sending by remember { mutableStateOf(false) }
     var aiError by remember { mutableStateOf("") }
     var aiMode by remember { mutableStateOf("chat") }
+    var videoDuration by remember { mutableStateOf(5) }
+    var videoAspectRatio by remember { mutableStateOf("16:9") }
+    var videoImageUrl by remember { mutableStateOf("") }
+    var showVideoConfirm by remember { mutableStateOf(false) }
     var messages by remember {
         mutableStateOf(
             listOf(
@@ -1381,8 +1386,21 @@ private fun AssistantScreen(session: CloudSession) {
                 }
             }
             Row(Modifier.fillMaxWidth().background(White).padding(horizontal = 10.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("chat" to "问答", "summary" to "总结", "translate" to "翻译", "smart_reply" to "智能回复", "image" to "AI 生图").forEach { (mode, label) ->
+                listOf("chat" to "问答", "summary" to "总结", "translate" to "翻译", "smart_reply" to "智能回复", "image" to "AI 生图", "video" to "AI 视频").forEach { (mode, label) ->
                     FilterChip(selected = aiMode == mode, onClick = { aiMode = mode }, label = { Text(label, fontSize = 11.sp) })
+                }
+            }
+            if (aiMode == "video") {
+                Column(Modifier.fillMaxWidth().background(White).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("时长", color = Sub, fontSize = 11.sp)
+                        listOf(5, 10).forEach { seconds -> FilterChip(selected = videoDuration == seconds, onClick = { videoDuration = seconds }, label = { Text("${seconds}秒", fontSize = 11.sp) }) }
+                        Spacer(Modifier.width(8.dp))
+                        Text("比例", color = Sub, fontSize = 11.sp)
+                        listOf("16:9", "9:16", "1:1").forEach { ratio -> FilterChip(selected = videoAspectRatio == ratio, onClick = { videoAspectRatio = ratio }, label = { Text(ratio, fontSize = 10.sp) }) }
+                    }
+                    OutlinedTextField(value = videoImageUrl, onValueChange = { videoImageUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("可选：参考图片 HTTPS 地址") })
+                    Text("腾讯云混元 1.5 · 720P。生成会消耗云端额度或产生费用。", color = Sub, fontSize = 10.sp)
                 }
             }
             Row(Modifier.fillMaxWidth().background(White).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
