@@ -2647,6 +2647,11 @@ private fun ChatScreen(
             items(messages) { message ->
                 MessageBubble(
                     message = message,
+                    ownName = session.displayName,
+                    ownAvatarUrl = session.avatarUrl,
+                    peerName = conversation.name,
+                    peerAvatarUrl = conversation.avatarUrl,
+                    accessToken = session.accessToken,
                     onRetry = if (message.fromMe && message.deliveryStatus == "FAILED") ({
                         if (!sending) {
                             sending = true
@@ -3091,11 +3096,23 @@ private fun ChatScreen(
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null, onRecall: (() -> Unit)? = null, onOpenAttachment: (() -> Unit)? = null, onRetry: (() -> Unit)? = null, onTranscribeVoice: (() -> Unit)? = null) {
+private fun MessageBubble(
+    message: ChatMessage,
+    onFavorite: (() -> Unit)? = null,
+    onRecall: (() -> Unit)? = null,
+    onOpenAttachment: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
+    onTranscribeVoice: (() -> Unit)? = null,
+    ownName: String = "我",
+    ownAvatarUrl: String? = null,
+    peerName: String = "夏",
+    peerAvatarUrl: String? = null,
+    accessToken: String? = null
+) {
     var voiceMenuExpanded by remember(message.id) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
         if (!message.fromMe) {
-            Avatar("夏", 34, Color(0xFFB7C5D8))
+            Avatar(peerName, 34, Color(0xFFB7C5D8), imageUrl = peerAvatarUrl, accessToken = accessToken)
             Spacer(Modifier.width(8.dp))
         }
         Column(
@@ -3153,7 +3170,7 @@ private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null
         }
         if (message.fromMe) {
             Spacer(Modifier.width(8.dp))
-            Avatar("我", 34, Color(0xFFD7C6B9))
+            Avatar(ownName, 34, Color(0xFFD7C6B9), imageUrl = ownAvatarUrl, accessToken = accessToken)
         }
     }
 }
