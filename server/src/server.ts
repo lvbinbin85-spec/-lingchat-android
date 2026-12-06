@@ -732,7 +732,7 @@ function getStorageClient() {
   });
 }
 
-app.post("/v1/media/upload-url", async (request, reply) => {
+app.post("/v1/media/upload-url", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const parsed = mediaUploadSchema.safeParse(request.body);
