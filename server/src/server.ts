@@ -803,7 +803,8 @@ async function callTencentMps(action: string, params: Record<string, unknown>) {
   if (!secretId || !secretKey) throw new Error("TENCENT_MPS_NOT_CONFIGURED");
   const host = "mps.tencentcloudapi.com";
   const service = "mps";
-  const region = process.env.TENCENTCLOUD_REGION ?? "ap-guangzhou";
+  const region = process.env.TENCENTCLOUD_REGION;
+  if (!region) throw new Error("TENCENT_MPS_REGION_REQUIRED");
   const timestamp = Math.floor(Date.now() / 1000);
   const date = new Date(timestamp * 1000).toISOString().slice(0, 10);
   const payload = JSON.stringify(params);
@@ -1005,7 +1006,7 @@ app.post("/v1/ai/video", { config: { rateLimit: { max: 1, timeWindow: "1 minute"
   const parsed = aiVideoSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", message: "视频参数不正确。" });
   if (process.env.XIA_XIAOJI_ALLOW_PAID_VIDEO !== "true") return reply.code(503).send({ error: "VIDEO_PAID_SERVICE_DISABLED", message: "视频生成属于独立计费服务，尚未获准启用。" });
-  if (!process.env.TENCENTCLOUD_SECRET_ID || !process.env.TENCENTCLOUD_SECRET_KEY) return reply.code(503).send({ error: "VIDEO_PROVIDER_NOT_CONFIGURED", message: "腾讯云视频生成服务尚未配置。" });
+  if (!process.env.TENCENTCLOUD_SECRET_ID || !process.env.TENCENTCLOUD_SECRET_KEY || !process.env.TENCENTCLOUD_REGION) return reply.code(503).send({ error: "VIDEO_PROVIDER_NOT_CONFIGURED", message: "腾讯云视频生成服务尚未配置完整。" });
   const storage = getStorageClient();
   const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
   if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "视频存储尚未配置。" });
