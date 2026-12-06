@@ -273,12 +273,12 @@ private fun XiaXiaoJiApp() {
             }, wait)
         }
         connect = {
-            if (disposed || !foreground) return
-            val request = Request.Builder()
-                .url(API_BASE_URL.replace("https://", "wss://") + "/v1/realtime")
-                .header("Authorization", "Bearer " + signedIn.accessToken)
-                .build()
-            currentSocket = appRealtimeClient.newWebSocket(request, object : WebSocketListener() {
+            if (!disposed && foreground) {
+                val request = Request.Builder()
+                    .url(API_BASE_URL.replace("https://", "wss://") + "/v1/realtime")
+                    .header("Authorization", "Bearer " + signedIn.accessToken)
+                    .build()
+                currentSocket = appRealtimeClient.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     reconnectDelay = 1000L
                     reconnectScheduled = false
@@ -300,7 +300,8 @@ private fun XiaXiaoJiApp() {
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     scheduleReconnect()
                 }
-            })
+                })
+            }
         }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
