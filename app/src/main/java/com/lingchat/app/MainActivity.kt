@@ -3538,45 +3538,6 @@ private fun ProfileEditorScreen(
 }
 
 
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var displayName by remember { mutableStateOf(session.displayName) }
-    var bio by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(true) }
-    var saving by remember { mutableStateOf(false) }
-    var notice by remember { mutableStateOf("") }
-    LaunchedEffect(session.accessToken) {
-        try {
-            val data = cloudRequest("/v1/me", session.accessToken).optJSONObject("user")
-            if (data != null) { displayName = data.optString("displayName", session.displayName); bio = data.optString("bio") }
-        } catch (e: Exception) { notice = e.message ?: "资料加载失败" }
-        finally { loading = false }
-    }
-    Column(Modifier.fillMaxSize().background(AppBg)) {
-        TopBar("个人资料", "返回", onRight = onBack, showBack = true, onBack = onBack)
-        Column(Modifier.fillMaxWidth().background(White).padding(18.dp)) {
-            Text("昵称", color = Sub, fontSize = 12.sp)
-            OutlinedTextField(value = displayName, onValueChange = { displayName = it }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Spacer(Modifier.height(14.dp))
-            Text("个性签名", color = Sub, fontSize = 12.sp)
-            OutlinedTextField(value = bio, onValueChange = { bio = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp), maxLines = 4, placeholder = { Text("写一句介绍自己…") })
-            Spacer(Modifier.height(16.dp))
-            Text("账号：" + session.identifier, color = Sub, fontSize = 12.sp)
-            if (notice.isNotBlank()) Text(notice, color = Color(0xFFD84A43), fontSize = 12.sp)
-            Spacer(Modifier.height(12.dp))
-            Button(enabled = !loading && !saving && displayName.isNotBlank(), onClick = {
-                saving = true
-                scope.launch {
-                    try {
-                        cloudRequest("/v1/me", session.accessToken, "PATCH", JSONObject().put("displayName", displayName.trim()).put("bio", bio.trim()))
-                        onSaved(displayName.trim())
-                    } catch (e: Exception) { notice = e.message ?: "保存失败" }
-                    finally { saving = false }
-                }
-            }, modifier = Modifier.fillMaxWidth()) { Text(if (saving) "保存中…" else "保存资料") }
-        }
-    }
-}
-
 @Composable
 private fun FavoritesScreen(session: CloudSession, onBack: () -> Unit) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
