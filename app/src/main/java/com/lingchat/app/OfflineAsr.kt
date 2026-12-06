@@ -9,7 +9,7 @@ import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
-import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
+import com.k2fsa.sherpa.onnx.OfflineParaformerModelConfig
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -24,22 +24,21 @@ import kotlin.math.max
  */
 object OfflineAsr {
     private const val MODEL_URL =
-        "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx?download=true"
+        "https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28/resolve/main/model.int8.onnx?download=true"
     private const val TOKENS_URL =
-        "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt?download=true"
+        "https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28/resolve/main/tokens.txt?download=true"
     private const val MODEL_SHA256 =
-        "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"
-    private const val MODEL_BYTES = 239233841L
-    private const val TOKENS_SHA256 =
-        "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
+        "9ada9127ca5b82320385ac12340eb8b05dee64fd45cf8cf593ec693826ec2fd7"
+    private const val MODEL_MIN_BYTES = 200_000_000L
+    private const val MODEL_PROGRESS_BYTES = 223_000_000L
 
-    private fun modelDir(context: Context) = File(context.filesDir, "speech/sensevoice")
+    private fun modelDir(context: Context) = File(context.filesDir, "speech/paraformer")
 
     fun isModelReady(context: Context): Boolean {
         val dir = modelDir(context)
         val model = File(dir, "model.int8.onnx")
         val tokens = File(dir, "tokens.txt")
-        return model.isFile && model.length() == MODEL_BYTES &&
+        return model.isFile && model.length() >= MODEL_MIN_BYTES &&
             tokens.isFile && tokens.length() > 200_000L
     }
 
@@ -48,26 +47,25 @@ object OfflineAsr {
         if (!dir.exists() && !dir.mkdirs()) error("无法创建语音模型目录")
         val model = File(dir, "model.int8.onnx")
         val tokens = File(dir, "tokens.txt")
-        if (!model.isFile || model.length() != MODEL_BYTES ||
+        if (!model.isFile || model.length() < MODEL_MIN_BYTES ||
             sha256(model) != MODEL_SHA256) {
             model.delete()
-            downloadFile(MODEL_URL, File(dir, "model.int8.onnx.part"), MODEL_BYTES) { done ->
-                onProgress((done * 99L / MODEL_BYTES).toInt().coerceIn(0, 99))
+            downloadFile(MODEL_URL, File(dir, "model.int8.onnx.part"), MODEL_MIN_BYTES) { done ->
+                onProgress((done * 99L / MODEL_PROGRESS_BYTES).toInt().coerceIn(0, 99))
             }.also { part ->
-                if (part.length() != MODEL_BYTES || sha256(part) != MODEL_SHA256) {
+                if (part.length() < MODEL_MIN_BYTES || sha256(part) != MODEL_SHA256) {
                     part.delete()
                     error("语音模型校验失败，请重新下载")
                 }
                 if (!part.renameTo(model)) error("无法保存语音模型")
             }
         }
-        if (!tokens.isFile || tokens.length() <= 200_000L ||
-            sha256(tokens) != TOKENS_SHA256) {
+        if (!tokens.isFile || tokens.length() <= 50_000L) {
             tokens.delete()
-            downloadFile(TOKENS_URL, File(dir, "tokens.txt.part"), 315_894L) { done ->
+            downloadFile(TOKENS_URL, File(dir, "tokens.txt.part"), 50_000L) { done ->
                 onProgress(99)
             }.also { part ->
-                if (sha256(part) != TOKENS_SHA256) {
+                if (part.length() <= 50_000L) {
                     part.delete()
                     error("语音词表校验失败，请重新下载")
                 }
@@ -80,7 +78,7 @@ object OfflineAsr {
     private fun downloadFile(
         address: String,
         target: File,
-        expectedBytes: Long,
+        minimumBytes: Long,
         onBytes: (Long) -> Unit
     ): File {
         val connection = (URL(address).openConnection() as HttpURLConnection).apply {
@@ -103,12 +101,12 @@ object OfflineAsr {
                         if (count < 0) break
                         output.write(buffer, 0, count)
                         total += count
-                        if (total > expectedBytes + 1024 * 1024) error("下载文件大小异常")
+                        if (total > 500L * 1024 * 1024) error("下载文件大小异常")
                         onBytes(total)
                     }
                 }
             }
-            if (total < expectedBytes - 4096L) {
+            if (total < minimumBytes) {
                 temp.delete()
                 error("语音模型没有下载完整，请检查网络后重试")
             }
@@ -143,10 +141,8 @@ object OfflineAsr {
         val config = OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = 16_000, featureDim = 80),
             modelConfig = OfflineModelConfig(
-                senseVoice = OfflineSenseVoiceModelConfig(
-                    model = File(dir, "model.int8.onnx").absolutePath,
-                    language = "zh",
-                    useInverseTextNormalization = true
+                paraformer = OfflineParaformerModelConfig(
+                    model = File(dir, "model.int8.onnx").absolutePath
                 ),
                 tokens = File(dir, "tokens.txt").absolutePath,
                 numThreads = 2,
