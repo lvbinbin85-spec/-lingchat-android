@@ -284,7 +284,7 @@ app.post("/v1/friends/requests", async (request, reply) => {
   try {
     const friendRequest = await prisma.friendRequest.create({
       data: { senderId: userId, receiverId: receiver.id },
-      include: { sender: { select: { id: true, displayName: true, identifier: true } } }
+      include: { sender: { select: { id: true, displayName: true, identifier: true, avatarUrl: true } } }
     });
     return reply.code(201).send({ request: friendRequest });
   } catch (error) {
@@ -300,7 +300,7 @@ app.get("/v1/friends/requests", async (request, reply) => {
   if (!userId) return;
   const requests = await prisma.friendRequest.findMany({
     where: { receiverId: userId, status: "PENDING" },
-    include: { sender: { select: { id: true, displayName: true, identifier: true } } },
+    include: { sender: { select: { id: true, displayName: true, identifier: true, avatarUrl: true } } },
     orderBy: { createdAt: "desc" }
   });
   return { requests };
