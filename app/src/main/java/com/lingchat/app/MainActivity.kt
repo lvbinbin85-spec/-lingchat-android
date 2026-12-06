@@ -1,6 +1,13 @@
 package com.lingchat.app
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import kotlinx.coroutines.launch
 import android.content.Context
 import androidx.activity.ComponentActivity
@@ -84,7 +91,8 @@ private data class CloudFriendRequest(val id: String, val sender: CloudFriend)
 private data class ChatMessage(
     val text: String,
     val fromMe: Boolean,
-    val time: String
+    val time: String,
+    val id: String? = null
 )
 
 private data class Moment(
@@ -1168,14 +1176,51 @@ private fun ChatScreen(
     var messages by remember(conversation.id) { mutableStateOf(initial) }
     var sending by remember { mutableStateOf(false) }
     var chatError by remember { mutableStateOf("") }
-    LaunchedEffect(conversation.id, session.accessToken) {
-        try {
+    val realtimeClient = remember { OkHttpClient() }
+    DisposableEffect(conversation.id, session.accessToken) {
+        val request = Request.Builder()
+            .url(API_BASE_URL.replace("https://", "wss://") + "/v1/realtime")
+            .header("Authorization", "Bearer " + session.accessToken)
+            .build()
+        val socket = realtimeClient.newWebSocket(request, object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                try {
+                    val event = JSONObject(text)
+                    if (event.optString("type") != "message.created") return
+                    val item = event.optJSONObject("message") ?: return
+                    if (item.optString("conversationId") != conversation.id) return
+                    val senderId = item.optString("senderId")
+                    val messageId = item.optString("id")
+                    val incoming = ChatMessage(
+                        text = item.optString("content"),
+                        fromMe = senderId == session.userId,
+                        time = item.optString("createdAt").take(16).replace("T", " "),
+                        id = messageId
+                    )
+                    Handler(Looper.getMainLooper()).post {
+                        if (messages.none { it.id == messageId }) {
+                            messages = messages + incoming
+                            onMessagesLoaded(messages)
+                        }
+                    }
+                } catch (_: Exception) { }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                Handler(Looper.getMainLooper()).post {
+                    chatError = "实时连接暂不可用，正在使用云端消息接口"
+                }
+            }
+        })
+        onDispose { socket.close(1000, "Chat closed") }
+    }
+    LaunchedEffect(conversation.id, session.accessToken) {        try {
             val data = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken)
             val arr = data.optJSONArray("messages") ?: JSONArray()
             val loaded = buildList {
                 for (i in 0 until arr.length()) {
                     val m = arr.getJSONObject(i)
-                    add(ChatMessage(m.optString("content"), m.optJSONObject("sender")?.optString("id") == session.userId, m.optString("createdAt").take(16).replace("T", " ")))
+                    add(ChatMessage(m.optString("content"), m.optJSONObject("sender")?.optString("id") == session.userId, m.optString("createdAt").take(16).replace("T", " "), m.optString("id")))
                 }
             }
             messages = loaded
@@ -1214,8 +1259,9 @@ private fun ChatScreen(
                         sending = true
                         scope.launch {
                             try {
-                                cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", text))
-                                val updated = messages + ChatMessage(text, true, "刚刚")
+                                val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", text))
+                                val sent = response.optJSONObject("message")
+                                val updated = messages + ChatMessage(text, true, "刚刚", sent?.optString("id"))
                                 messages = updated
                                 onSend(text, updated)
                                 draft = ""
