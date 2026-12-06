@@ -125,7 +125,9 @@ app.get("/healthz", async (_request, reply) => {
   }
 });
 
-app.post("/v1/auth/register", async (request, reply) => {
+app.post("/v1/auth/register", {
+  config: { rateLimit: { max: 5, timeWindow: "1 minute" } }
+}, async (request, reply) => {
   const parsed = registerSchema.safeParse(request.body);
   if (!parsed.success) {
     return reply.code(400).send({ error: "INVALID_INPUT", details: parsed.error.flatten() });
@@ -146,7 +148,9 @@ app.post("/v1/auth/register", async (request, reply) => {
   }
 });
 
-app.post("/v1/auth/login", async (request, reply) => {
+app.post("/v1/auth/login", {
+  config: { rateLimit: { max: 10, timeWindow: "1 minute" } }
+}, async (request, reply) => {
   const parsed = loginSchema.safeParse(request.body);
   if (!parsed.success) {
     return reply.code(400).send({ error: "INVALID_INPUT", details: parsed.error.flatten() });
