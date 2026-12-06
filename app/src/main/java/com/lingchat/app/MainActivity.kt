@@ -163,6 +163,8 @@ private fun XiaXiaoJiApp() {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val storagePrefix = remember(signedIn.userId) { accountStoragePrefix(signedIn.userId) }
     var conversations by remember(storagePrefix) { mutableStateOf(emptyList<Conversation>()) }
+    var pinnedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_pinned_conversations", emptySet())?.toSet() ?: emptySet()) }
+    var mutedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_muted_conversations", emptySet())?.toSet() ?: emptySet()) }
     var messagesByChat by remember(storagePrefix) { mutableStateOf(emptyMap<String, List<ChatMessage>>()) }
     var moments by remember(storagePrefix) { mutableStateOf(loadMoments(prefs, storagePrefix + "_moments")) }
     var syncMessage by remember { mutableStateOf("正在同步云端会话…") }
@@ -188,6 +190,8 @@ private fun XiaXiaoJiApp() {
         } catch (e: Exception) { syncMessage = e.message ?: "云端同步失败" }
     }
     LaunchedEffect(moments, storagePrefix) { prefs.edit().putString(storagePrefix + "_moments", encodeMoments(moments)).apply() }
+    LaunchedEffect(pinnedConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_pinned_conversations", pinnedConversationIds.toSet()).apply() }
+    LaunchedEffect(mutedConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_muted_conversations", mutedConversationIds.toSet()).apply() }
 
     when {
         activeChat != null -> {
@@ -218,7 +222,11 @@ private fun XiaXiaoJiApp() {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (selectedTab) {
                         MainTab.Messages -> MessagesScreen(
-                            conversations = conversations,
+                            conversations = conversations.sortedByDescending { it.id in pinnedConversationIds },
+                            pinnedConversationIds = pinnedConversationIds,
+                            mutedConversationIds = mutedConversationIds,
+                            onTogglePin = { id -> pinnedConversationIds = if (id in pinnedConversationIds) pinnedConversationIds - id else pinnedConversationIds + id },
+                            onToggleMute = { id -> mutedConversationIds = if (id in mutedConversationIds) mutedConversationIds - id else mutedConversationIds + id },
                             onOpenChat = { activeChat = it },
                             onSearchResult = { activeChat = it },
                             onNewChat = { selectedTab = MainTab.Contacts },
@@ -603,6 +611,10 @@ private fun LocalPreviewNote() {
 @Composable
 private fun MessagesScreen(
     conversations: List<Conversation>,
+    pinnedConversationIds: Set<String>,
+    mutedConversationIds: Set<String>,
+    onTogglePin: (String) -> Unit,
+    onToggleMute: (String) -> Unit,
     onOpenChat: (Conversation) -> Unit,
     onSearchResult: (Conversation) -> Unit,
     onNewChat: () -> Unit,
@@ -636,7 +648,14 @@ private fun MessagesScreen(
         val filtered = conversations.filter { it.name.contains(query, true) || it.preview.contains(query, true) }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 10.dp)) {
             items(filtered, key = { it.id }) { conversation ->
-                ConversationRow(conversation) { onSearchResult(conversation) }
+                ConversationRow(
+                    conversation = conversation,
+                    isPinned = conversation.id in pinnedConversationIds,
+                    isMuted = conversation.id in mutedConversationIds,
+                    onTogglePin = { onTogglePin(conversation.id) },
+                    onToggleMute = { onToggleMute(conversation.id) },
+                    onClick = { onSearchResult(conversation) }
+                )
                 DividerLine()
             }
             if (filtered.isEmpty()) {
@@ -657,26 +676,57 @@ private fun MessagesScreen(
 }
 
 @Composable
-private fun ConversationRow(conversation: Conversation, onClick: () -> Unit) {
+private fun ConversationRow(
+    conversation: Conversation,
+    isPinned: Boolean,
+    isMuted: Boolean,
+    onTogglePin: () -> Unit,
+    onToggleMute: () -> Unit,
+    onClick: () -> Unit
+) {
+    var menuExpanded by remember(conversation.id) { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().background(White).clickable(onClick = onClick).padding(horizontal = 15.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().background(if (isPinned) Color(0xFFF8FAF8) else White).clickable(onClick = onClick).padding(horizontal = 15.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Avatar(conversation.avatar, 50, avatarColor(conversation.id))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(conversation.name, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(conversation.name, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (isPinned) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("置顶", color = Green, fontSize = 10.sp)
+                }
+                if (isMuted) {
+                    Spacer(Modifier.width(5.dp))
+                    Text("免打扰", color = Sub, fontSize = 10.sp)
+                }
+            }
             Spacer(Modifier.height(5.dp))
             Text(conversation.preview, color = Sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.End) {
             Text(conversation.time, color = Color(0xFFB0B3B8), fontSize = 11.sp)
-            if (conversation.unread > 0) {
+            if (conversation.unread > 0 && !isMuted) {
                 Spacer(Modifier.height(7.dp))
                 Box(Modifier.defaultMinSize(minWidth = 18.dp, minHeight = 18.dp).background(Color(0xFFFA5A52), CircleShape).padding(horizontal = 5.dp), contentAlignment = Alignment.Center) {
                     Text(conversation.unread.toString(), color = White, fontSize = 10.sp)
                 }
+            }
+        }
+        Box {
+            Text("⋯", color = Sub, fontSize = 22.sp, modifier = Modifier.clickable { menuExpanded = true }.padding(start = 10.dp, end = 2.dp))
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                DropdownMenuItem(
+                    text = { Text(if (isPinned) "取消置顶" else "置顶聊天") },
+                    onClick = { menuExpanded = false; onTogglePin() }
+                )
+                DropdownMenuItem(
+                    text = { Text(if (isMuted) "恢复提醒" else "消息免打扰") },
+                    onClick = { menuExpanded = false; onToggleMute() }
+                )
             }
         }
     }
