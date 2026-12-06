@@ -184,6 +184,30 @@ jobs:
             second.close();
           }
           NODE
+      - name: Smoke test friend profiles, moments, favorites and message recall
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error -X PATCH "http://127.0.0.1:8080/v1/friends/$SECOND_ID/profile" \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d '{"remark":"CI 好友备注","groupName":"测试分组","specialCare":true}' > /dev/null
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/friends \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.friends[] | select(.id == env.SECOND_ID and .remark == "CI 好友备注" and .specialCare == true)'
+          moment=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/moments \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"content":"CI 动态测试"}')
+          moment_id=$(printf '%s' "$moment" | jq -r '.moment.id')
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/moments/$moment_id/like" -H "Authorization: Bearer $SECOND_TOKEN" | jq -e '.liked == true'
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/moments/$moment_id/comments" \
+            -H "Authorization: Bearer $SECOND_TOKEN" -H "Content-Type: application/json" -d '{"content":"CI 评论"}' | jq -e '.comment.content == "CI 评论"'
+          favorite=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/favorites \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"kind":"TEXT","content":"CI 收藏内容"}')
+          favorite_id=$(printf '%s' "$favorite" | jq -r '.favorite.id')
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/favorites -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.favorites | length == 1'
+          curl --fail --silent --show-error -X DELETE "http://127.0.0.1:8080/v1/favorites/$favorite_id" -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.success == true'
+          message=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"content":"CI 撤回测试"}')
+          message_id=$(printf '%s' "$message" | jq -r '.message.id')
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/messages/$message_id/recall" \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.message.recalledAt != null'
       - name: Verify optional AI and media services fail closed when unconfigured
         run: |
           set -euo pipefail
