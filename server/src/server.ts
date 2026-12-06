@@ -730,12 +730,68 @@ app.get("/v1/media/download-url", async (request, reply) => {
       conversation: { members: { some: { userId } } }
     }
   });
-  if (!message || message.senderId !== keyOwnerId) return reply.code(404).send({ error: "MEDIA_NOT_FOUND" });
+  const isOwner = keyOwnerId === userId && query.data.startsWith("users/" + userId + "/generated/");
+  if (!isOwner && (!message || message.senderId !== keyOwnerId)) return reply.code(404).send({ error: "MEDIA_NOT_FOUND" });
   const client = getStorageClient();
   const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
   if (!client || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED" });
   const url = await getSignedUrl(client, new GetObjectCommand({ Bucket: bucket, Key: query.data }), { expiresIn: 300 });
   return { url, expiresIn: 300 };
+});
+const aiImageSchema = z.object({
+  prompt: z.string().trim().min(3).max(3000),
+  size: z.enum(["1024x1024", "1536x1024", "1024x1536"]).default("1024x1024")
+});
+
+app.post("/v1/ai/image", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = aiImageSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
+  const token = process.env.NEON_AI_GATEWAY_TOKEN;
+  const storage = getStorageClient();
+  const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+  if (!baseUrl || !token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED", message: "AI 图片生成服务尚未配置。" });
+  if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "图片存储尚未配置。" });
+  try {
+    const response = await fetch((baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl) + "/openai/v1/responses", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini",
+        input: "Generate an original image based on this user prompt: " + parsed.data.prompt,
+        stream: true,
+        tools: [{ type: "image_generation", model: "gpt-image-2", action: "generate", size: parsed.data.size, quality: "medium" }]
+      }),
+      signal: AbortSignal.timeout(120000)
+    });
+    if (!response.ok) {
+      const detail = await response.text();
+      request.log.warn({ status: response.status, detail: detail.slice(0, 500) }, "AI image generation failed");
+      return reply.code(502).send({ error: "AI_IMAGE_FAILED", message: "图片生成暂时失败，请稍后重试。" });
+    }
+    const streamBody = await response.text();
+    let imageBase64 = "";
+    for (const line of streamBody.split("\n")) {
+      if (!line.startsWith("data: ")) continue;
+      const payload = line.slice(6).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        const event = JSON.parse(payload) as { type?: string; response?: { output?: Array<{ type?: string; result?: string }> } };
+        if (event.type === "response.completed") imageBase64 = event.response?.output?.find((item) => item.type === "image_generation_call")?.result ?? "";
+      } catch {}
+    }
+    if (!imageBase64) return reply.code(502).send({ error: "AI_IMAGE_EMPTY", message: "图片生成服务没有返回图片，请重试。" });
+    const imageBytes = Buffer.from(imageBase64, "base64");
+    if (imageBytes.length === 0 || imageBytes.length > 15 * 1024 * 1024) return reply.code(502).send({ error: "AI_IMAGE_SIZE", message: "生成图片大小异常。" });
+    const key = "users/" + userId + "/generated/" + crypto.randomUUID() + ".png";
+    await storage.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: imageBytes, ContentType: "image/png" }));
+    return reply.code(201).send({ key, size: imageBytes.length, contentType: "image/png" });
+  } catch (error) {
+    request.log.warn({ error }, "AI image generation request failed");
+    return reply.code(502).send({ error: "AI_IMAGE_REQUEST_FAILED", message: "图片生成请求失败，请稍后重试。" });
+  }
 });
 const aiChatSchema = z.object({
   prompt: z.string().trim().min(1).max(8000),
