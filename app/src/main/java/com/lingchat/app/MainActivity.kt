@@ -114,7 +114,8 @@ private data class ChatMessage(
     val time: String,
     val id: String? = null,
     val type: String = "TEXT",
-    val attachmentKey: String? = null
+    val attachmentKey: String? = null,
+    val deliveryStatus: String = "SENT"
 )
 
 private data class Moment(
@@ -1816,6 +1817,25 @@ private fun ChatScreen(
             items(messages) { message ->
                 MessageBubble(
                     message = message,
+                    onRetry = if (message.fromMe && message.deliveryStatus == "FAILED") ({
+                        if (!sending) {
+                            sending = true
+                            scope.launch {
+                                try {
+                                    val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", message.text))
+                                    val sent = response.optJSONObject("message")
+                                    val updated = messages.map { current ->
+                                        if (current.id == message.id) current.copy(id = sent?.optString("id"), deliveryStatus = "SENT", time = "刚刚") else current
+                                    }
+                                    messages = updated
+                                    onSend(message.text, updated)
+                                    chatError = ""
+                                } catch (e: Exception) {
+                                    chatError = e.message ?: "重试发送失败"
+                                } finally { sending = false }
+                            }
+                        }
+                    }) else null,
                     onFavorite = {
                         scope.launch {
                             try {
@@ -1866,18 +1886,31 @@ private fun ChatScreen(
                 onClick = {
                     if (draft.isNotBlank() && !sending) {
                         val text = draft.trim()
+                        val localId = "local-" + System.currentTimeMillis().toString()
+                        val pending = ChatMessage(text, true, "刚刚", localId, deliveryStatus = "SENDING")
+                        val optimistic = messages + pending
+                        messages = optimistic
+                        onSend(text, optimistic)
+                        draft = ""
                         sending = true
                         scope.launch {
                             try {
                                 val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", text))
                                 val sent = response.optJSONObject("message")
-                                val updated = messages + ChatMessage(text, true, "刚刚", sent?.optString("id"))
-                                messages = updated
-                                onSend(text, updated)
-                                draft = ""
+                                val confirmed = messages.map { current ->
+                                    if (current.id == localId) current.copy(id = sent?.optString("id"), deliveryStatus = "SENT") else current
+                                }
+                                messages = confirmed
+                                onSend(text, confirmed)
                                 chatError = ""
-                            } catch (e: Exception) { chatError = e.message ?: "发送失败" }
-                            finally { sending = false }
+                            } catch (e: Exception) {
+                                val failed = messages.map { current ->
+                                    if (current.id == localId) current.copy(deliveryStatus = "FAILED") else current
+                                }
+                                messages = failed
+                                onSend(text, failed)
+                                chatError = e.message ?: "发送失败，可点击重试"
+                            } finally { sending = false }
                         }
                     }
                 },
@@ -1889,7 +1922,7 @@ private fun ChatScreen(
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null, onRecall: (() -> Unit)? = null, onOpenAttachment: (() -> Unit)? = null) {
+private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null, onRecall: (() -> Unit)? = null, onOpenAttachment: (() -> Unit)? = null, onRetry: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
         if (!message.fromMe) {
             Avatar("夏", 34, Color(0xFFB7C5D8))
@@ -1907,6 +1940,8 @@ private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(message.time, color = Color(0xFFB7BBC0), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+                if (message.fromMe && message.deliveryStatus == "SENDING") Text("  发送中", color = Sub, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+                if (message.fromMe && message.deliveryStatus == "FAILED" && onRetry != null) Text("  发送失败 · 重试", color = Color(0xFFD84A43), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onRetry).padding(start = 4.dp, top = 4.dp))
                 if (onFavorite != null) Text("  ☆ 收藏", color = Sub, fontSize = 10.sp, modifier = Modifier.clickable(onClick = onFavorite).padding(start = 4.dp, top = 4.dp))
                 if (onRecall != null) Text("  撤回", color = Color(0xFFD07868), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onRecall).padding(start = 4.dp, top = 4.dp))
             }
