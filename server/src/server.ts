@@ -387,6 +387,264 @@ app.get("/v1/realtime", { websocket: true }, (socket, request) => {
   }
 });
 
+
+const profileUpdateSchema = z.object({
+  displayName: z.string().trim().min(1).max(32).optional(),
+  bio: z.string().trim().max(300).optional(),
+  avatarUrl: z.string().url().max(2048).nullable().optional()
+}).refine((value) => Object.keys(value).length > 0);
+const friendProfileSchema = z.object({
+  remark: z.string().trim().max(32).nullable().optional(),
+  groupName: z.string().trim().min(1).max(32).optional(),
+  specialCare: z.boolean().optional(),
+  blocked: z.boolean().optional()
+}).refine((value) => Object.keys(value).length > 0);
+const momentSchema = z.object({ content: z.string().trim().min(1).max(3000) });
+const commentSchema = z.object({ content: z.string().trim().min(1).max(500) });
+const favoriteSchema = z.object({
+  kind: z.enum(["MESSAGE", "MOMENT", "TEXT", "IMAGE", "FILE"]),
+  content: z.string().trim().min(1).max(10000),
+  sourceId: z.string().max(128).optional()
+});
+const groupUpdateSchema = z.object({
+  title: z.string().trim().min(1).max(80).optional(),
+  announcement: z.string().trim().max(2000).nullable().optional()
+}).refine((value) => Object.keys(value).length > 0);
+const groupMembersSchema = z.object({ userIds: z.array(z.string().cuid()).min(1).max(48) });
+
+app.patch("/v1/me", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = profileUpdateSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", details: parsed.error.flatten() });
+  const user = await prisma.user.update({
+    where: { id: userId },
+    data: parsed.data,
+    select: { id: true, identifier: true, displayName: true, bio: true, avatarUrl: true, createdAt: true }
+  });
+  return { user };
+});
+
+app.patch("/v1/friends/:friendId/profile", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const friendId = (request.params as { friendId: string }).friendId;
+  const parsed = friendProfileSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const accepted = await prisma.friendRequest.findFirst({
+    where: { status: "ACCEPTED", OR: [{ senderId: userId, receiverId: friendId }, { senderId: friendId, receiverId: userId }] }
+  });
+  if (!accepted) return reply.code(404).send({ error: "FRIEND_NOT_FOUND" });
+  const profile = await prisma.friendProfile.upsert({
+    where: { ownerId_friendId: { ownerId: userId, friendId } },
+    create: { ownerId: userId, friendId, ...parsed.data },
+    update: parsed.data
+  });
+  return { profile };
+});
+
+app.delete("/v1/friends/:friendId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const friendId = (request.params as { friendId: string }).friendId;
+  await prisma.$transaction([
+    prisma.friendRequest.deleteMany({
+      where: { status: "ACCEPTED", OR: [{ senderId: userId, receiverId: friendId }, { senderId: friendId, receiverId: userId }] }
+    }),
+    prisma.friendProfile.deleteMany({ where: { OR: [{ ownerId: userId, friendId }, { ownerId: friendId, friendId: userId }] } })
+  ]);
+  return { success: true };
+});
+
+app.patch("/v1/conversations/:conversationId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const conversationId = (request.params as { conversationId: string }).conversationId;
+  const parsed = groupUpdateSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const membership = await prisma.conversationMember.findUnique({
+    where: { conversationId_userId: { conversationId, userId } },
+    include: { conversation: true }
+  });
+  if (!membership || !membership.conversation.isGroup) return reply.code(404).send({ error: "GROUP_NOT_FOUND" });
+  if (membership.role !== "ADMIN") return reply.code(403).send({ error: "ADMIN_REQUIRED" });
+  const group = await prisma.conversation.update({ where: { id: conversationId }, data: parsed.data });
+  return { conversation: group };
+});
+
+app.post("/v1/conversations/:conversationId/members", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const conversationId = (request.params as { conversationId: string }).conversationId;
+  const parsed = groupMembersSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const membership = await prisma.conversationMember.findUnique({
+    where: { conversationId_userId: { conversationId, userId } },
+    include: { conversation: true }
+  });
+  if (!membership || !membership.conversation.isGroup) return reply.code(404).send({ error: "GROUP_NOT_FOUND" });
+  if (membership.role !== "ADMIN") return reply.code(403).send({ error: "ADMIN_REQUIRED" });
+  const targetIds = [...new Set(parsed.data.userIds)].filter((id) => id !== userId);
+  const existingUsers = await prisma.user.count({ where: { id: { in: targetIds } } });
+  if (existingUsers !== targetIds.length) return reply.code(400).send({ error: "UNKNOWN_PARTICIPANT" });
+  const acceptedFriends = await prisma.friendRequest.findMany({
+    where: {
+      status: "ACCEPTED",
+      OR: targetIds.map((id) => ({ senderId: userId, receiverId: id })).concat(targetIds.map((id) => ({ senderId: id, receiverId: userId })))
+    },
+    select: { senderId: true, receiverId: true }
+  });
+  const acceptedIds = new Set(acceptedFriends.map((edge) => edge.senderId === userId ? edge.receiverId : edge.senderId));
+  if (targetIds.some((id) => !acceptedIds.has(id))) return reply.code(403).send({ error: "FRIENDS_ONLY", message: "只能邀请已添加的好友。" });
+  await prisma.conversationMember.createMany({
+    data: targetIds.map((id) => ({ conversationId, userId: id, role: "MEMBER" })),
+    skipDuplicates: true
+  });
+  const members = await prisma.conversationMember.findMany({
+    where: { conversationId },
+    include: { user: { select: { id: true, displayName: true, identifier: true } } },
+    orderBy: { joinedAt: "asc" }
+  });
+  return { members };
+});
+
+app.delete("/v1/conversations/:conversationId/members/:memberId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const params = request.params as { conversationId: string; memberId: string };
+  const actor = await prisma.conversationMember.findUnique({
+    where: { conversationId_userId: { conversationId: params.conversationId, userId } },
+    include: { conversation: true }
+  });
+  if (!actor || !actor.conversation.isGroup) return reply.code(404).send({ error: "GROUP_NOT_FOUND" });
+  if (params.memberId !== userId && actor.role !== "ADMIN") return reply.code(403).send({ error: "ADMIN_REQUIRED" });
+  const target = await prisma.conversationMember.findUnique({
+    where: { conversationId_userId: { conversationId: params.conversationId, userId: params.memberId } }
+  });
+  if (!target) return reply.code(404).send({ error: "MEMBER_NOT_FOUND" });
+  if (target.role === "ADMIN" && params.memberId !== userId) {
+    const otherAdmins = await prisma.conversationMember.count({ where: { conversationId: params.conversationId, role: "ADMIN", userId: { not: params.memberId } } });
+    if (otherAdmins === 0) return reply.code(400).send({ error: "LAST_ADMIN" });
+  }
+  await prisma.conversationMember.delete({ where: { id: target.id } });
+  return { success: true };
+});
+
+app.post("/v1/messages/:messageId/recall", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const messageId = (request.params as { messageId: string }).messageId;
+  const message = await prisma.message.findUnique({ where: { id: messageId } });
+  if (!message || message.senderId !== userId) return reply.code(404).send({ error: "MESSAGE_NOT_FOUND" });
+  if (Date.now() - message.createdAt.getTime() > 2 * 60 * 1000) return reply.code(400).send({ error: "RECALL_EXPIRED", message: "消息发送超过两分钟，无法撤回。" });
+  const updated = await prisma.message.update({
+    where: { id: messageId },
+    data: { content: "你撤回了一条消息", recalledAt: new Date() }
+  });
+  return { message: updated };
+});
+
+app.get("/v1/moments", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const moments = await prisma.moment.findMany({
+    include: {
+      author: { select: { id: true, displayName: true, avatarUrl: true } },
+      likes: { where: { userId }, select: { id: true } },
+      comments: {
+        take: 30,
+        orderBy: { createdAt: "asc" },
+        include: { user: { select: { id: true, displayName: true } } }
+      },
+      _count: { select: { likes: true, comments: true } }
+    },
+    orderBy: { createdAt: "desc" },
+    take: 100
+  });
+  return {
+    moments: moments.map(({ likes, _count, ...moment }) => ({
+      ...moment,
+      likedByMe: likes.length > 0,
+      likeCount: _count.likes,
+      commentCount: _count.comments
+    }))
+  };
+});
+
+app.post("/v1/moments", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = momentSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const moment = await prisma.moment.create({
+    data: { authorId: userId, content: parsed.data.content },
+    include: { author: { select: { id: true, displayName: true, avatarUrl: true } } }
+  });
+  return reply.code(201).send({ moment });
+});
+
+app.delete("/v1/moments/:momentId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const momentId = (request.params as { momentId: string }).momentId;
+  const deleted = await prisma.moment.deleteMany({ where: { id: momentId, authorId: userId } });
+  if (deleted.count === 0) return reply.code(404).send({ error: "MOMENT_NOT_FOUND" });
+  return { success: true };
+});
+
+app.post("/v1/moments/:momentId/like", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const momentId = (request.params as { momentId: string }).momentId;
+  const existing = await prisma.momentLike.findUnique({ where: { momentId_userId: { momentId, userId } } });
+  if (existing) await prisma.momentLike.delete({ where: { id: existing.id } });
+  else {
+    try { await prisma.momentLike.create({ data: { momentId, userId } }); }
+    catch { return reply.code(404).send({ error: "MOMENT_NOT_FOUND" }); }
+  }
+  const likeCount = await prisma.momentLike.count({ where: { momentId } });
+  return { liked: !existing, likeCount };
+});
+
+app.post("/v1/moments/:momentId/comments", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const momentId = (request.params as { momentId: string }).momentId;
+  const parsed = commentSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const comment = await prisma.momentComment.create({
+    data: { momentId, userId, content: parsed.data.content },
+    include: { user: { select: { id: true, displayName: true } } }
+  }).catch(() => null);
+  if (!comment) return reply.code(404).send({ error: "MOMENT_NOT_FOUND" });
+  return reply.code(201).send({ comment });
+});
+
+app.get("/v1/favorites", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const favorites = await prisma.favorite.findMany({ where: { userId }, orderBy: { createdAt: "desc" }, take: 200 });
+  return { favorites };
+});
+
+app.post("/v1/favorites", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = favoriteSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const favorite = await prisma.favorite.create({ data: { userId, ...parsed.data } });
+  return reply.code(201).send({ favorite });
+});
+
+app.delete("/v1/favorites/:favoriteId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const favoriteId = (request.params as { favoriteId: string }).favoriteId;
+  const deleted = await prisma.favorite.deleteMany({ where: { id: favoriteId, userId } });
+  if (deleted.count === 0) return reply.code(404).send({ error: "FAVORITE_NOT_FOUND" });
+  return { success: true };
+});
+
 app.setErrorHandler((error, request, reply) => {
   request.log.error(error);
   if (!reply.sent) reply.code(500).send({ error: "INTERNAL_ERROR", message: "服务器暂时无法处理请求。" });
