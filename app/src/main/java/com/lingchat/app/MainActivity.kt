@@ -2323,51 +2323,71 @@ private fun ChatScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(if (uploading) "…" else "＋", color = Ink, fontSize = 25.sp, modifier = Modifier.clickable(enabled = !uploading && !isRecording) { attachmentPicker.launch("*/*") }.padding(horizontal = 5.dp))
-            Text(
-                if (isRecording) "松开发送" else "按住说话",
-                color = if (isRecording) Color(0xFFD84A43) else Ink,
-                fontSize = 12.sp,
-                modifier = Modifier.pointerInteropFilter { event ->
-                    when (event.action) {
-                        MotionEvent.ACTION_DOWN -> {
-                            voiceTouchStartY = event.rawY
-                            if (!uploading && !isRecording) {
-                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startVoiceRecording()
-                                else voicePermission.launch(Manifest.permission.RECORD_AUDIO)
+            Surface(
+                color = Color(0xFFF0F0ED),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.padding(end = 7.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 5.dp, vertical = 4.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .background(if (isRecording) Color(0xFFB88B4A) else Color(0xFF252525), RoundedCornerShape(22.dp))
+                            .pointerInteropFilter { event ->
+                                when (event.action) {
+                                    MotionEvent.ACTION_DOWN -> {
+                                        voiceTouchStartY = event.rawY
+                                        if (!uploading && !isRecording) {
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startVoiceRecording()
+                                            else voicePermission.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                        true
+                                    }
+                                    MotionEvent.ACTION_MOVE -> {
+                                        if (isRecording && event.rawY < voiceTouchStartY - 100f * context.resources.displayMetrics.density) finishVoiceRecording(true)
+                                        true
+                                    }
+                                    MotionEvent.ACTION_UP -> { finishVoiceRecording(false); true }
+                                    MotionEvent.ACTION_CANCEL -> { finishVoiceRecording(true); true }
+                                    else -> true
+                                }
                             }
-                            true
-                        }
-                        MotionEvent.ACTION_MOVE -> {
-                            if (isRecording && event.rawY < voiceTouchStartY - 100f * context.resources.displayMetrics.density) finishVoiceRecording(true)
-                            true
-                        }
-                        MotionEvent.ACTION_UP -> { finishVoiceRecording(false); true }
-                        MotionEvent.ACTION_CANCEL -> { finishVoiceRecording(true); true }
-                        else -> true
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(if (isRecording) "●" else "🎙", color = Color.White, fontSize = 16.sp)
                     }
-                }.padding(horizontal = 7.dp, vertical = 13.dp)
-            )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        if (isRecording) "录音中" else "语音",
+                        color = Color(0xFF252525),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.width(1.dp).height(22.dp).background(Color(0xFFD5D4CF)))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "转文字",
+                        color = Color(0xFF8A6736),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable(enabled = !uploading && !isRecording) {
+                            val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                                putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "请说出要发送的内容")
+                            }
+                            try { speechInput.launch(intent) } catch (_: Exception) { chatError = "当前设备没有可用的语音识别服务" }
+                        }
+                    )
+                }
+            }
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
                 modifier = Modifier.weight(1f),
                 placeholder = { Text("发送消息") },
                 maxLines = 4,
-                shape = RoundedCornerShape(8.dp)
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                "语音转字",
-                color = Ink,
-                fontSize = 11.sp,
-                modifier = Modifier.clickable(enabled = !uploading && !isRecording) {
-                    val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                        putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "请说出要发送的内容")
-                    }
-                    try { speechInput.launch(intent) } catch (_: Exception) { chatError = "当前设备没有可用的语音识别服务" }
-                }.padding(horizontal = 4.dp)
+                shape = RoundedCornerShape(20.dp)
             )
             Spacer(Modifier.width(4.dp))
             Button(
