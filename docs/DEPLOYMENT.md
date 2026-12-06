@@ -1,36 +1,51 @@
-# 夏小集云端部署（测试环境）
+# 夏小集部署与当前线上状态
 
-服务端代码已经通过 CI 的数据库、REST 消息、WebSocket 双客户端和 Docker 构建测试。它目前尚未发布到公网。本文件说明如何建立一个测试环境。
+## 当前部署
 
-## 资源选择
+- API：Render Web Service `xiaxiaoji-api-difc`，Singapore，Free 实例。
+- 服务地址：`https://xiaxiaoji-api-difc.onrender.com`。
+- 健康检查路径：`/healthz`。
+- 数据库：Neon 项目 `xiaxiaoji-db`，主分支位于 AWS Singapore。
+- GitHub 仓库：`lvbinbin85-spec/-lingchat-android`，Render 跟踪 `main` 分支并启用自动部署。
 
-- API：Render Docker Web Service，Singapore，Free。
-- 数据库：Neon Free PostgreSQL，建议创建在 Singapore 区域。
-- Render 配置会自动生成 JWT_SECRET；数据库连接串由部署者在 Render 首次建立 Blueprint 时填写，不要写入 GitHub 仓库或发到聊天消息中。
+**版本说明：** Android 当前代码版本是 `0.8.0`（versionCode 9），不是 `8.0.0`。本次文档更新时，Render 最近一次成功部署仍对应旧的 `0.6.0` 提交；不要据此宣称 0.8.0 后端已经在线。
 
-## 开通步骤（手机浏览器也可完成）
+## 数据库迁移保护
 
-1. 在 Neon 注册并创建一个 PostgreSQL 项目，区域选择 Singapore。
-2. 打开 Neon 项目的 Connect 页面，复制 PostgreSQL connection string。优先使用 pooled connection string，并确认字符串包含 sslmode=require。这个连接串包含数据库密码，不能公开。
-3. 在 Render 注册并连接 GitHub 账号，授权访问 lvbinbin85-spec/-lingchat-android 仓库。
-4. 在 Render Dashboard 选择 New → Blueprint，选择这个仓库的 main 分支。
-5. Render 读取仓库根目录的 render.yaml。首次创建时，会提示填写 DATABASE_URL；把 Neon connection string 粘贴到这个密钥输入框。JWT_SECRET 会自动生成。
-6. 确认创建 xiaxiaoji-api 服务。镜像启动时会自动执行数据库迁移。
-7. 部署成功后，复制 Render 分配的 https://...onrender.com 地址，在浏览器打开 /healthz。正常结果应显示 status: ok 和 database: connected。
+当前仓库包含迁移 `20261207000000_remove_wallet`，其 SQL 会删除 `WalletTransaction` 和 `WalletAccount` 两张表。生产库曾存在钱包账户记录，因此该迁移属于数据破坏性变更。
 
-不要把 Neon connection string、数据库密码或 JWT_SECRET 发给任何人，也不要放在 Android 客户端、README 或 GitHub commit 里。
+在获得可验证的生产备份、确认钱包数据保留/归档方案，并在隔离分支验证迁移之前，不得对生产库执行该迁移或触发会自动执行迁移的部署。生产发布前应复核迁移 SQL、Prisma schema 和应用兼容性。
 
-## 免费版限制
+## Render 运行配置
 
-Render Free Web Service 在 15 分钟没有 HTTP 请求或 WebSocket 消息后会休眠；收到请求或新 WebSocket 连接时会唤醒，通常要等待约一分钟。免费服务可能被重启，不能作为正式商用承诺。Neon Free 有每项目 1 GB 存储、100 CU-hours/月等配额；额度耗尽可能暂停计算资源。真实用户规模增长前应升级并配置备份、监控、速率限制和安全审核。
+后端至少需要：
+- `DATABASE_URL`
+- `JWT_SECRET`（至少 32 个字符）
+- 视功能而定的 `AGNES_API_KEY`、Agnes 模型配置和 S3 兼容对象存储配置
 
-## 部署后尚需完成的工程工作
+完整变量名与说明见 `docs/EXTERNAL_SERVICES.md`。密钥值不得写入仓库或聊天记录。视频功能默认关闭，未经费用确认不得开启。
 
-- Android 客户端接入实际 API 地址、在线注册/登录、Token 安全存储和网络错误处理。
-- 短信验证码/邮箱验证、密码找回、账号封禁和用户隐私流程。
-- 图片、语音、文件的对象存储及访问权限。
-- 推送通知、群聊管理、消息送达状态、离线消息、消息撤回。
-- 多实例 WebSocket 需要 Redis Pub/Sub 或等效分布式消息总线；目前在线连接保存在单个 Node 进程内。
-- 数据库自动备份、监控告警、隐私政策、用户协议和合规评估。
+Docker 容器启动时会先执行 `npx prisma migrate deploy`，再启动 Node 服务。因此，触发部署前必须先审查待执行迁移。
 
-测试 API 接口见 docs/API_CONTRACT.md。
+## 发布验收步骤
+
+1. 对生产 Neon 分支创建手动快照，并确认快照可用于恢复。
+2. 在独立 Neon 分支执行待发布迁移，核对迁移结果和数据结构。
+3. 在 GitHub 确认后端 CI、类型检查和 Docker 构建通过。
+4. 核对 Render 环境变量名称与功能依赖；不回显密钥值。
+5. 确认生产数据迁移方案后再触发 Render 部署。
+6. 等待 Render 部署状态为 `live`，检查启动日志无迁移或数据库错误。
+7. 请求 `/healthz`，必须返回 `status: ok` 和 `database: connected`。
+8. 使用测试账号验证注册/登录、鉴权、好友、双客户端实时消息、消息历史、媒体上传/下载和 AI 功能；不得使用真实用户账号做破坏性测试。
+9. 记录部署 commit、迁移结果、回滚点和验收结果。
+
+## 免费实例限制
+
+Render Free 服务可能因空闲而休眠并在请求时唤醒，也可能重启；不应作为高可用或正式商用 SLA 承诺。Neon 和对象存储同样受套餐配额、网络流量和供应商价格影响。上线前应核实当前账户套餐及额度，避免未经批准产生费用。
+
+## 已知架构限制与后续工作
+
+- 当前 WebSocket 连接表保存在单个 Node 进程内；多实例部署前需 Redis Pub/Sub 或同等分布式事件总线。
+- 账号注册/登录当前不等于手机号/邮箱所有权验证。
+- 远程推送、RTC 通话、端到端加密、真实支付仍需独立设计、接入与安全审核。
+- API 契约见 `docs/API_CONTRACT.md`；技术概览见 `docs/TECH_SPEC.md`。
