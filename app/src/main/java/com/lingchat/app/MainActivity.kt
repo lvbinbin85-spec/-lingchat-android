@@ -3222,6 +3222,7 @@ private fun QrScanScreen(session: CloudSession, onBack: () -> Unit) {
     var notice by remember { mutableStateOf("扫描夏小集好友二维码，即可查找并添加好友") }
     var scannedFriend by remember { mutableStateOf<CloudFriend?>(null) }
     var sendingRequest by remember { mutableStateOf(false) }
+    var manualIdentifier by remember { mutableStateOf("") }
 
     fun searchScannedIdentifier(identifier: String) {
         searching = true
@@ -3310,6 +3311,23 @@ private fun QrScanScreen(session: CloudSession, onBack: () -> Unit) {
                 Text(if (scanning) "正在打开…" else if (searching) "正在查找…" else "开始扫描二维码", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
             Text(notice, color = if (scannedFriend != null) Green else Sub, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp))
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Text("扫码无法使用？也可以输入对方夏小集号", color = Sub, fontSize = 11.sp)
+            OutlinedTextField(
+                value = manualIdentifier,
+                onValueChange = { manualIdentifier = it },
+                modifier = Modifier.fillMaxWidth().padding(top = 7.dp),
+                singleLine = true,
+                placeholder = { Text("输入夏小集号", color = Sub) }
+            )
+            Button(
+                onClick = { searchScannedIdentifier(manualIdentifier.trim()) },
+                enabled = manualIdentifier.trim().length >= 2 && !searching && !scanning,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            ) {
+                Text("查找账号")
+            }
         }
         scannedFriend?.let { friend ->
             Row(
