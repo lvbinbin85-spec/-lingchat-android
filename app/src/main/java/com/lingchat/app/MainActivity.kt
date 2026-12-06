@@ -1353,29 +1353,7 @@ private fun AssistantScreen(session: CloudSession) {
         })
         Column(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp)) {
-                items(messages) { message ->
-                MessageBubble(
-                    message = message,
-                    onFavorite = {
-                        scope.launch {
-                            try {
-                                cloudRequest("/v1/favorites", session.accessToken, "POST", JSONObject().put("kind", "MESSAGE").put("content", message.text).put("sourceId", message.id ?: ""))
-                                chatError = "已收藏"
-                            } catch (e: Exception) { chatError = e.message ?: "收藏失败" }
-                        }
-                    },
-                    onRecall = if (message.fromMe && !message.id.isNullOrBlank() && message.text != "你撤回了一条消息") ({
-                        scope.launch {
-                            try {
-                                cloudRequest("/v1/messages/${message.id}/recall", session.accessToken, "POST", JSONObject())
-                                messages = messages.map { if (it.id == message.id) it.copy(text = "你撤回了一条消息") else it }
-                                onMessagesLoaded(messages)
-                                chatError = ""
-                            } catch (e: Exception) { chatError = e.message ?: "撤回失败（仅支持发送后两分钟内）" }
-                        }
-                    }) else null
-                )
-            }
+                items(messages) { message -> MessageBubble(message) }
             }
             Row(Modifier.fillMaxWidth().background(White).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
@@ -1644,7 +1622,29 @@ private fun ChatScreen(
             contentPadding = PaddingValues(horizontal = 13.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(messages) { message -> MessageBubble(message) }
+            items(messages) { message ->
+                MessageBubble(
+                    message = message,
+                    onFavorite = {
+                        scope.launch {
+                            try {
+                                cloudRequest("/v1/favorites", session.accessToken, "POST", JSONObject().put("kind", "MESSAGE").put("content", message.text).put("sourceId", message.id ?: ""))
+                                chatError = "已收藏"
+                            } catch (e: Exception) { chatError = e.message ?: "收藏失败" }
+                        }
+                    },
+                    onRecall = if (message.fromMe && !message.id.isNullOrBlank() && message.text != "你撤回了一条消息") ({
+                        scope.launch {
+                            try {
+                                cloudRequest("/v1/messages/${message.id}/recall", session.accessToken, "POST", JSONObject())
+                                messages = messages.map { if (it.id == message.id) it.copy(text = "你撤回了一条消息") else it }
+                                onMessagesLoaded(messages)
+                                chatError = ""
+                            } catch (e: Exception) { chatError = e.message ?: "撤回失败（仅支持发送后两分钟内）" }
+                        }
+                    }) else null
+                )
+            }
         }
         if (chatError.isNotBlank()) Text(chatError, color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
         Row(
