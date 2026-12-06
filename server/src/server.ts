@@ -908,7 +908,7 @@ app.post("/v1/ai/image", { config: { rateLimit: { max: 3, timeWindow: "1 minute"
   if (!apiKey) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
   const dimensions = parsed.data.size === "1536x1024" ? "3:2" : parsed.data.size === "1024x1536" ? "2:3" : "1:1";
   try {
-    const response = await fetch((process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\\/$/, "") + "/v1/images/generations", {
+    const response = await fetch((process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\/$/, "") + "/v1/images/generations", {
       method: "POST",
       headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -968,7 +968,7 @@ app.post("/v1/ai/video", { config: { rateLimit: { max: 1, timeWindow: "1 minute"
   if (activeJobs >= 1) return reply.code(429).send({ error: "VIDEO_JOB_ACTIVE", message: "已有视频正在生成，请完成后再提交。" });
   try {
     const model = process.env.AGNES_VIDEO_MODEL ?? "agnes-video-2.5-flash";
-    const response = await fetch((process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\\/$/, "") + "/v1/videos", {
+    const response = await fetch((process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\/$/, "") + "/v1/videos", {
       method: "POST",
       headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1008,10 +1008,12 @@ app.get("/v1/ai/video/:jobId", async (request, reply) => {
   const jobId = (request.params as { jobId: string }).jobId;
   let job = await prisma.videoGenerationJob.findFirst({ where: { id: jobId, userId } });
   if (!job) return reply.code(404).send({ error: "VIDEO_JOB_NOT_FOUND" });
+  const storage = getStorageClient();
+  const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
   if (job.status === "WAIT" || job.status === "RUN") {
     try {
       const model = job.modelName || process.env.AGNES_VIDEO_MODEL || "agnes-video-2.5-flash";
-      const pollUrl = (process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\\/$/, "") +
+      const pollUrl = (process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\/$/, "") +
         "/agnesapi?video_id=" + encodeURIComponent(job.providerTaskId) + "&model_name=" + encodeURIComponent(model);
       const response = await fetch(pollUrl, {
         headers: { "Authorization": "Bearer " + (process.env.AGNES_API_KEY ?? "") },
@@ -1041,8 +1043,6 @@ app.get("/v1/ai/video/:jobId", async (request, reply) => {
   }
   let downloadUrl: string | null = null;
   if (job.status === "DONE" && job.videoObjectKey) {
-    const storage = getStorageClient();
-    const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
     if (storage && bucket) downloadUrl = await getSignedUrl(storage, new GetObjectCommand({ Bucket: bucket, Key: job.videoObjectKey }), { expiresIn: 3600 });
   }
   return { job: { id: job.id, status: job.status, duration: job.duration, aspectRatio: job.aspectRatio, resolution: job.resolution, key: job.videoObjectKey, downloadUrl, failureMessage: job.failureMessage } };
@@ -1077,7 +1077,7 @@ app.post("/v1/ai/chat", { config: { rateLimit: { max: 20, timeWindow: "1 minute"
   if (!token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
   const model = process.env.AGNES_CHAT_MODEL ?? "agnes-2.5-flash";
   try {
-    const response = await fetch((process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\\/$/, "") + "/v1/chat/completions", {
+    const response = await fetch((process.env.AGNES_BASE_URL ?? "https://apihub.agnes-ai.com").replace(/\/$/, "") + "/v1/chat/completions", {
       method: "POST",
       headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify({ model, messages, temperature: 0.7, max_tokens: 1800, stream: false }),
