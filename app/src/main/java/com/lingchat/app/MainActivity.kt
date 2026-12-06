@@ -1682,11 +1682,54 @@ private fun MomentCard(moment: Moment, onLike: () -> Unit, onComment: () -> Unit
     }
 }
 
+private fun encodeAiHistory(messages: List<ChatMessage>): String {
+    val array = JSONArray()
+    messages.takeLast(300).forEach { message ->
+        array.put(
+            JSONObject()
+                .put("text", message.text)
+                .put("fromMe", message.fromMe)
+                .put("time", message.time)
+                .put("id", message.id)
+                .put("type", message.type)
+                .put("attachmentKey", message.attachmentKey)
+                .put("deliveryStatus", message.deliveryStatus)
+        )
+    }
+    return array.toString()
+}
+
+private fun decodeAiHistory(raw: String?): List<ChatMessage> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+        val array = JSONArray(raw)
+        buildList {
+            for (index in 0 until array.length()) {
+                val item = array.getJSONObject(index)
+                add(
+                    ChatMessage(
+                        text = item.optString("text"),
+                        fromMe = item.optBoolean("fromMe"),
+                        time = item.optString("time", "之前"),
+                        id = item.optString("id").takeIf { it.isNotBlank() && it != "null" },
+                        type = item.optString("type", "TEXT"),
+                        attachmentKey = item.optString("attachmentKey").takeIf { it.isNotBlank() && it != "null" },
+                        deliveryStatus = item.optString("deliveryStatus", "SENT")
+                    )
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
+}
+
 @Composable
 private fun AssistantScreen(session: CloudSession) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val context = LocalContext.current
-    var draft by remember { mutableStateOf("") }
+    val historyPrefs = remember(session.userId) { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
+    val historyKey = "ai_history_" + session.userId
+    val draftKey = "ai_draft_" + session.userId
+    var draft by remember(session.userId) { mutableStateOf(historyPrefs.getString(draftKey, "").orEmpty()) }
     var sending by remember { mutableStateOf(false) }
     var aiError by remember { mutableStateOf("") }
     var aiMode by remember { mutableStateOf("chat") }
@@ -1702,17 +1745,27 @@ private fun AssistantScreen(session: CloudSession) {
             videoServiceEnabled = capabilities?.optBoolean("aiVideo") == true
         } catch (_: Exception) { videoServiceEnabled = false }
     }
-    var messages by remember {
-        mutableStateOf(
-            listOf(
-                ChatMessage("你好，我是夏小集 AI 助手。", false, "现在"),
-                ChatMessage("可以直接问答、总结、翻译、智能回复，也可以使用 AI 生图和 AI 生视频。", false, "现在")
-            )
+    val welcomeMessages = remember {
+        listOf(
+            ChatMessage("你好，我是夏小集 AI 助手。", false, "现在"),
+            ChatMessage("可以直接问答、总结、翻译、智能回复，也可以使用 AI 生图和 AI 生视频。", false, "现在")
         )
+    }
+    var messages by remember(session.userId) {
+        val restored = decodeAiHistory(historyPrefs.getString(historyKey, null))
+        mutableStateOf(restored.ifEmpty { welcomeMessages })
+    }
+    SideEffect {
+        historyPrefs.edit()
+            .putString(historyKey, encodeAiHistory(messages))
+            .putString(draftKey, draft)
+            .apply()
     }
     Column(Modifier.fillMaxSize()) {
         TopBar("AI 助手", "新对话", onRight = {
-            messages = listOf(ChatMessage("你好，我是夏小集 AI 助手。", false, "现在"))
+            messages = welcomeMessages
+            draft = ""
+            historyPrefs.edit().remove(draftKey).apply()
         })
         Column(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp)) {
