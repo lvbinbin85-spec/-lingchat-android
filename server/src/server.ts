@@ -8,6 +8,8 @@ import bcrypt from "bcryptjs";
 import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
+import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? "0.0.0.0";
@@ -666,6 +668,51 @@ app.delete("/v1/favorites/:favoriteId", async (request, reply) => {
   return { success: true };
 });
 
+const mediaUploadSchema = z.object({
+  fileName: z.string().trim().min(1).max(180),
+  contentType: z.enum(["image/jpeg", "image/png", "image/webp", "image/gif", "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "application/pdf", "text/plain"]),
+  size: z.number().int().positive().max(20 * 1024 * 1024)
+});
+
+function getStorageClient() {
+  const endpoint = process.env.AWS_ENDPOINT_URL_S3;
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+  if (!endpoint || !accessKeyId || !secretAccessKey) return null;
+  return new S3Client({
+    endpoint,
+    region: process.env.AWS_REGION ?? "ap-southeast-1",
+    forcePathStyle: true,
+    credentials: { accessKeyId, secretAccessKey }
+  });
+}
+
+app.post("/v1/media/upload-url", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = mediaUploadSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_MEDIA", message: "文件类型不支持或文件超过 20MB。" });
+  const client = getStorageClient();
+  const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+  if (!client || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "文件存储尚未配置。" });
+  const safeName = parsed.data.fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100);
+  const key = "users/" + userId + "/" + crypto.randomUUID() + "-" + safeName;
+  const command = new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: parsed.data.contentType, ContentLength: parsed.data.size });
+  const uploadUrl = await getSignedUrl(client, command, { expiresIn: 300 });
+  return { uploadUrl, key, contentType: parsed.data.contentType, expiresIn: 300 };
+});
+
+app.get("/v1/media/download-url", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const query = z.string().min(1).max(500).safeParse((request.query as { key?: string }).key ?? "");
+  if (!query.success || !query.data.startsWith("users/" + userId + "/")) return reply.code(404).send({ error: "MEDIA_NOT_FOUND" });
+  const client = getStorageClient();
+  const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+  if (!client || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED" });
+  const url = await getSignedUrl(client, new GetObjectCommand({ Bucket: bucket, Key: query.data }), { expiresIn: 300 });
+  return { url, expiresIn: 300 };
+});
 const aiChatSchema = z.object({ prompt: z.string().trim().min(1).max(8000) });
 
 app.post("/v1/ai/chat", async (request, reply) => {
