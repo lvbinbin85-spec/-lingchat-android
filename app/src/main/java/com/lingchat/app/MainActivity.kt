@@ -2081,7 +2081,7 @@ private fun ChatScreen(
             chatError = "正在读取语音文件…"
             var localFile: java.io.File? = null
             try {
-                localFile = withContext(Dispatchers.IO) {
+                val downloadedVoiceFile = withContext(Dispatchers.IO) {
                     val encodedKey = java.net.URLEncoder.encode(key, "UTF-8")
                     val connection = (java.net.URL(API_BASE_URL + "/v1/media/download?key=" + encodedKey).openConnection() as java.net.HttpURLConnection)
                     try {
@@ -2101,7 +2101,8 @@ private fun ChatScreen(
                         file
                     } finally { connection.disconnect() }
                 }
-                transcribeLocalFile(localFile, appendToDraft = false)
+                localFile = downloadedVoiceFile
+                transcribeLocalFile(downloadedVoiceFile, appendToDraft = false)
                 localFile = null
             } catch (e: Exception) {
                 chatError = e.message ?: "语音转文字失败"
