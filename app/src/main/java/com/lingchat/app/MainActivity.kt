@@ -1714,7 +1714,7 @@ private fun ChatScreen(
                     val storedContent = "[[media:$key|$fileName]]"
                     val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", storedContent).put("type", kind))
                     val item = response.optJSONObject("message")
-                    val updated = messages + ChatMessage("$label：$fileName", true, "刚刚", item?.optString("id"), kind, key)
+                    val updated = messages + ChatMessage("$label：$fileName", true, "刚刚", item?.optString("id"), kind, key, readRecipientCount = item?.optInt("readRecipientCount") ?: 0)
                     messages = updated
                     onSend("$label：$fileName", updated)
                     chatError = "附件已上传并发送"
@@ -1856,7 +1856,7 @@ private fun ChatScreen(
                                     val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", message.text))
                                     val sent = response.optJSONObject("message")
                                     val updated = messages.map { current ->
-                                        if (current.id == message.id) current.copy(id = sent?.optString("id"), deliveryStatus = "SENT", time = "刚刚") else current
+                                        if (current.id == message.id) current.copy(id = sent?.optString("id"), deliveryStatus = "SENT", time = "刚刚", readRecipientCount = sent?.optInt("readRecipientCount") ?: 0) else current
                                     }
                                     messages = updated
                                     onSend(message.text, updated)
@@ -1929,7 +1929,7 @@ private fun ChatScreen(
                                 val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", text))
                                 val sent = response.optJSONObject("message")
                                 val confirmed = messages.map { current ->
-                                    if (current.id == localId) current.copy(id = sent?.optString("id"), deliveryStatus = "SENT") else current
+                                    if (current.id == localId) current.copy(id = sent?.optString("id"), deliveryStatus = "SENT", readRecipientCount = sent?.optInt("readRecipientCount") ?: 0) else current
                                 }
                                 messages = confirmed
                                 onSend(text, confirmed)
