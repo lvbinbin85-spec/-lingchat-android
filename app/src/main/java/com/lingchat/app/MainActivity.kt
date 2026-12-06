@@ -26,12 +26,14 @@ import okhttp3.WebSocketListener
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -45,6 +47,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -61,6 +69,9 @@ import java.security.SecureRandom
 import java.security.MessageDigest
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 
 private val AppBg = Color(0xFF111418)
 private val Ink = Color(0xFFF2F4F5)
@@ -95,7 +106,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class MainTab(val title: String) {
-    Messages("聊天"), Contacts("通讯录"), Discover("发现"), Assistant("AI"), Me("我")
+    Messages("聊天"), Contacts("好友"), Discover("探索"), Assistant("AI"), Me("我")
 }
 
 private data class Conversation(
@@ -431,6 +442,8 @@ private fun XiaXiaoJiApp() {
         )
         detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, onBack = { detailTitle = null })
+        detailTitle == "扫一扫" -> QrScanScreen(session = signedIn, onBack = { detailTitle = null })
+        detailTitle == "我的二维码" -> MyQrCodeScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle != null -> SimpleDetailScreen(
             title = detailTitle!!,
             onBack = { detailTitle = null }
@@ -1206,12 +1219,13 @@ private fun ContactsScreen(
         } catch (e: Exception) { notice = e.message ?: "好友列表加载失败" }
     }
     Column(Modifier.fillMaxSize()) {
-        TopBar("通讯录", "＋", onRight = { showAdd = true })
+        TopBar("好友", "＋", onRight = { showAdd = true })
         Row(Modifier.fillMaxWidth().background(Color(0xFF1C2B26)).padding(horizontal = 16.dp, vertical = 7.dp)) {
             Text("好友列表来自云端账号", color = Color(0xFF8FDDB8), fontSize = 11.sp)
         }
         Column(Modifier.fillMaxSize().background(White)) {
             ContactShortcut("新的朋友", "＋") { showAdd = true }
+            ContactShortcut("我的二维码", "▦") { onOpenDetail("我的二维码") }
             ContactShortcut("群聊", "群") { showCreateGroup = true }
             ContactShortcut("标签", "标") { onOpenDetail("标签") }
             DividerLine()
@@ -1262,7 +1276,7 @@ private fun ContactsScreen(
                     DividerLine()
                 }
             }
-            Text("朋友（${friends.size}）", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
+            Text("好友（${friends.size}）", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
             if (friends.isEmpty()) EmptyMessage("还没有好友，点击右上角＋添加朋友")
             else LazyColumn {
                 items(friends, key = { it.id }) { friend ->
@@ -1497,21 +1511,21 @@ private fun DiscoverScreen(
     var actionError by remember { mutableStateOf("") }
     var actionBusy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        TopBar("发现", "发表", onRight = { showPublish = true })
+        TopBar("探索", "发表", onRight = { showPublish = true })
         LocalPreviewNote()
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
-                DiscoverEntry("朋友圈", "分享生活中的此刻", "◎") { onOpen("朋友圈") }
+                DiscoverEntry("动态", "分享生活中的此刻", "◎") { onOpen("动态") }
                 DividerLine()
-                DiscoverEntry("视频动态", "记录并分享短视频", "▷") { onOpen("视频动态") }
+                DiscoverEntry("视频", "记录并分享短视频", "▷") { onOpen("视频") }
                 DividerLine()
-                DiscoverEntry("扫一扫", "扫描二维码", "▦") { onOpen("扫一扫") }
+                DiscoverEntry("扫一扫", "扫描二维码，快速添加好友", "▦") { onOpen("扫一扫") }
                 DividerLine()
-                DiscoverEntry("附近的人", "发现身边的新朋友", "⌖") { onOpen("附近的人") }
+                DiscoverEntry("短剧", "发现有趣的短剧内容", "⌖") { onOpen("短剧") }
                 DividerLine()
-                DiscoverEntry("兴趣社区", "找到志同道合的人", "◇") { onOpen("兴趣社区") }
+                DiscoverEntry("小游戏", "和好友一起轻松玩", "◇") { onOpen("小游戏") }
                 Spacer(Modifier.height(12.dp))
-                Text("朋友圈动态", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                Text("好友动态", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
             }
             item {
                 if (actionError.isNotBlank()) Text(actionError, color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
