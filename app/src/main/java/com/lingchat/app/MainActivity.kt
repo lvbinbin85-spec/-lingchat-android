@@ -256,6 +256,13 @@ private fun XiaXiaoJiApp() {
             onBack = { showWallet = false },
             onOpen = { detailTitle = it }
         )
+        detailTitle == "个人资料" -> ProfileEditorScreen(
+            session = signedIn,
+            onBack = { detailTitle = null },
+            onSaved = { name -> activeAccount = signedIn.copy(displayName = name); detailTitle = null }
+        )
+        detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
+        detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, onBack = { detailTitle = null })
         detailTitle != null -> SimpleDetailScreen(
             title = detailTitle!!,
             onBack = { detailTitle = null }
