@@ -2298,6 +2298,8 @@ private fun ChatScreen(
         if (uri != null && !uploading) {
             scope.launch {
                 uploading = true
+                var pendingLocalId: String? = null
+                var pendingText = ""
                 try {
                     val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
                     val fileName = uri.lastPathSegment?.substringAfterLast("/")?.take(100)?.ifBlank { "attachment" } ?: "attachment"
@@ -2324,8 +2326,10 @@ private fun ChatScreen(
                     val kind = if (mime.startsWith("image/")) "IMAGE" else if (mime.startsWith("audio/")) "VOICE" else "FILE"
                     val label = when (kind) { "IMAGE" -> "图片"; "VOICE" -> "语音"; else -> "文件" }
                     val messageText = "$label：$fileName"
+                    pendingText = messageText
                     val storedContent = "[[media:$key|$fileName]]"
                     val localId = "local-file-" + java.util.UUID.randomUUID().toString()
+                    pendingLocalId = localId
                     val optimistic = messages + ChatMessage(messageText, true, "刚刚", localId, kind, key, "SENDING")
                     messages = optimistic
                     onSend(messageText, optimistic)
@@ -2340,8 +2344,17 @@ private fun ChatScreen(
                     messages = mergeChatMessages(confirmed, emptyList())
                     onSend(messageText, messages)
                     chatError = "附件已上传并发送"
-                } catch (e: Exception) { chatError = e.message ?: "附件发送失败" }
-                finally { uploading = false }
+                } catch (e: Exception) {
+                    val failedId = pendingLocalId
+                    if (failedId != null) {
+                        val failed = messages.map { item ->
+                            if (item.id == failedId) item.copy(deliveryStatus = "FAILED") else item
+                        }
+                        messages = failed
+                        onSend(pendingText, failed)
+                    }
+                    chatError = e.message ?: "附件发送失败"
+                } finally { uploading = false }
             }
         }
     }
@@ -2379,6 +2392,8 @@ private fun ChatScreen(
         }
         scope.launch {
             uploading = true
+            var pendingLocalId: String? = null
+            var pendingLabel = ""
             try {
                 val bytes = withContext(Dispatchers.IO) { file.readBytes() }
                 val fileName = "voice_${duration}s.m4a"
@@ -2400,7 +2415,9 @@ private fun ChatScreen(
                 }
                 val stored = "[[media:$key|$fileName]]"
                 val label = "语音消息 · ${duration}″"
+                pendingLabel = label
                 val localId = "local-voice-" + java.util.UUID.randomUUID().toString()
+                pendingLocalId = localId
                 val optimistic = messages + ChatMessage(label, true, "刚刚", localId, "VOICE", key, "SENDING")
                 messages = optimistic
                 onSend(label, optimistic)
@@ -2416,6 +2433,14 @@ private fun ChatScreen(
                 onSend(label, messages)
                 chatError = ""
             } catch (e: Exception) {
+                val failedId = pendingLocalId
+                if (failedId != null) {
+                    val failed = messages.map { item ->
+                        if (item.id == failedId) item.copy(deliveryStatus = "FAILED") else item
+                    }
+                    messages = failed
+                    onSend(pendingLabel, failed)
+                }
                 chatError = e.message ?: "语音发送失败"
             } finally {
                 uploading = false
