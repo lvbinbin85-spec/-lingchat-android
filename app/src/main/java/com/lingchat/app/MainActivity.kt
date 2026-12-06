@@ -182,12 +182,12 @@ private fun mergeChatMessages(existing: List<ChatMessage>, incoming: List<ChatMe
 
 private fun encodeChatCache(chats: Map<String, List<ChatMessage>>): String {
     val root = JSONObject()
-    chats.entries.takeLast(40).forEach { (conversationId, messages) ->
+    chats.entries.toList().takeLast(12).forEach { (conversationId, messages) ->
         val array = JSONArray()
-        messages.takeLast(300).forEach { message ->
+        messages.takeLast(25).forEach { message ->
             array.put(
                 JSONObject()
-                    .put("text", message.text)
+                    .put("text", message.text.take(2500))
                     .put("fromMe", message.fromMe)
                     .put("time", message.time)
                     .put("id", message.id)
@@ -2590,8 +2590,10 @@ private fun ChatScreen(
                     add(ChatMessage(parsedMessage.first, m.optJSONObject("sender")?.optString("id") == session.userId, m.optString("createdAt").take(16).replace("T", " "), m.optString("id"), m.optString("type", "TEXT"), parsedMessage.second, readByCount = m.optInt("readByCount"), readRecipientCount = m.optInt("readRecipientCount")))
                 }
             }
-            messages = loaded
-            onMessagesLoaded(loaded)
+            val pendingLocal = messages.filter { it.id?.startsWith("local-") == true || it.deliveryStatus == "FAILED" }
+            val restored = mergeChatMessages(loaded, pendingLocal)
+            messages = restored
+            onMessagesLoaded(restored)
             cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject())
         } catch (e: Exception) { chatError = e.message ?: "消息加载失败" }
     }
