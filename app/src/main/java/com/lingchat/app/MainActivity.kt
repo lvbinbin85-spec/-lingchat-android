@@ -904,7 +904,7 @@ private fun MessagesScreen(
         Row(Modifier.fillMaxWidth().background(Color(0xFF1C2B26)).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(6.dp).background(Green, CircleShape))
             Spacer(Modifier.width(7.dp))
-            Text(notice, color = Color(0xFF568267), fontSize = 11.sp, maxLines = 1)
+            Text(notice, color = Color(0xFF8FDDB8), fontSize = 11.sp, maxLines = 1)
         }
         Surface(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), color = PanelRaised, shape = RoundedCornerShape(14.dp)) {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1206,7 +1206,7 @@ private fun ContactsScreen(
     Column(Modifier.fillMaxSize()) {
         TopBar("通讯录", "＋", onRight = { showAdd = true })
         Row(Modifier.fillMaxWidth().background(Color(0xFFEFF8F1)).padding(horizontal = 16.dp, vertical = 7.dp)) {
-            Text("好友列表来自云端账号", color = Color(0xFF568267), fontSize = 11.sp)
+            Text("好友列表来自云端账号", color = Color(0xFF8FDDB8), fontSize = 11.sp)
         }
         Column(Modifier.fillMaxSize().background(White)) {
             ContactShortcut("新的朋友", "＋") { showAdd = true }
@@ -2550,7 +2550,7 @@ private fun ChatScreen(
                 }
                 Spacer(Modifier.width(7.dp))
                 Surface(
-                    color = Color(0xFFF1E7D5),
+                    color = Green,
                     shape = RoundedCornerShape(15.dp),
                     modifier = Modifier.clickable(enabled = !uploading && !isRecording && !transcribing) {
                         if (inputAsrRecording) {
@@ -2564,7 +2564,7 @@ private fun ChatScreen(
                         }
                     }
                 ) {
-                    Text(if (inputAsrRecording) "结束识别" else "转文字", color = Color(0xFF8A6835), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp))
+                    Text(if (inputAsrRecording) "结束识别" else "转文字", color = Color(0xFF082116), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp))
                 }
             } else {
                 OutlinedTextField(
@@ -2786,9 +2786,9 @@ private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null
                     ) {
                         Text("♫", color = if (message.fromMe) Color(0xFF5B6B50) else Ink, fontSize = 17.sp)
                         Spacer(Modifier.width(9.dp))
-                        Text("语音消息", color = Ink, fontSize = 14.sp)
+                        Text("语音消息", color = if (message.fromMe) Color(0xFF082116) else Ink, fontSize = 14.sp)
                         Spacer(Modifier.width(12.dp))
-                        Text("${seconds}″", color = Ink, fontSize = 12.sp)
+                        Text("${seconds}″", color = if (message.fromMe) Color(0xFF082116) else Ink, fontSize = 12.sp)
                     }
                     DropdownMenu(expanded = voiceMenuExpanded, onDismissRequest = { voiceMenuExpanded = false }) {
                         DropdownMenuItem(
@@ -2801,7 +2801,7 @@ private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null
                         )
                     }
                 } else {
-                    Text(message.text, color = Ink, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.clickable(enabled = onOpenAttachment != null) { onOpenAttachment?.invoke() }.padding(horizontal = 11.dp, vertical = 9.dp))
+                    Text(message.text, color = if (message.fromMe) Color(0xFF082116) else Ink, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.clickable(enabled = onOpenAttachment != null) { onOpenAttachment?.invoke() }.padding(horizontal = 11.dp, vertical = 9.dp))
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
