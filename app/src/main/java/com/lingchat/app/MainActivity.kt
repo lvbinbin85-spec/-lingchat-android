@@ -1978,6 +1978,7 @@ private fun ChatScreen(
     var uploading by remember { mutableStateOf(false) }
     var chatError by remember { mutableStateOf("") }
     var isRecording by remember { mutableStateOf(false) }
+    var voiceMode by remember { mutableStateOf(false) }
     var recordingStartedAt by remember { mutableLongStateOf(0L) }
     var voiceTouchStartY by remember { mutableFloatStateOf(0f) }
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
@@ -2319,112 +2320,124 @@ private fun ChatScreen(
         }
         if (chatError.isNotBlank()) Text(chatError, color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
         Row(
-            Modifier.fillMaxWidth().background(Color(0xFFF7F7F7)).padding(horizontal = 9.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth()
+                .background(Color(0xFFF7F7F7))
+                .padding(horizontal = 8.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(if (uploading) "…" else "＋", color = Ink, fontSize = 25.sp, modifier = Modifier.clickable(enabled = !uploading && !isRecording) { attachmentPicker.launch("*/*") }.padding(horizontal = 5.dp))
+            // Familiar WeChat/QQ pattern: one left toggle switches between keyboard and hold-to-talk.
             Surface(
-                color = Color(0xFFF0F0ED),
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.padding(end = 7.dp)
+                color = Color.Transparent,
+                shape = CircleShape,
+                modifier = Modifier.size(42.dp).clickable(enabled = !uploading && !isRecording) { voiceMode = !voiceMode }
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 5.dp, vertical = 4.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .background(if (isRecording) Color(0xFFB88B4A) else Color(0xFF252525), RoundedCornerShape(22.dp))
-                            .pointerInteropFilter { event ->
-                                when (event.action) {
-                                    MotionEvent.ACTION_DOWN -> {
-                                        voiceTouchStartY = event.rawY
-                                        if (!uploading && !isRecording) {
-                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startVoiceRecording()
-                                            else voicePermission.launch(Manifest.permission.RECORD_AUDIO)
-                                        }
-                                        true
-                                    }
-                                    MotionEvent.ACTION_MOVE -> {
-                                        if (isRecording && event.rawY < voiceTouchStartY - 100f * context.resources.displayMetrics.density) finishVoiceRecording(true)
-                                        true
-                                    }
-                                    MotionEvent.ACTION_UP -> { finishVoiceRecording(false); true }
-                                    MotionEvent.ACTION_CANCEL -> { finishVoiceRecording(true); true }
-                                    else -> true
-                                }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Text(if (isRecording) "●" else "🎙", color = Color.White, fontSize = 16.sp)
-                    }
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        if (isRecording) "录音中" else "语音",
-                        color = Color(0xFF252525),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Box(Modifier.width(1.dp).height(22.dp).background(Color(0xFFD5D4CF)))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "转文字",
-                        color = Color(0xFF8A6736),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable(enabled = !uploading && !isRecording) {
-                            val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                                putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "请说出要发送的内容")
-                            }
-                            try { speechInput.launch(intent) } catch (_: Exception) { chatError = "当前设备没有可用的语音识别服务" }
-                        }
-                    )
+                Box(contentAlignment = Alignment.Center) {
+                    Text(if (voiceMode) "⌨" else "◖", color = Ink, fontSize = 25.sp)
                 }
             }
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("发送消息") },
-                maxLines = 4,
-                shape = RoundedCornerShape(20.dp)
-            )
-            Spacer(Modifier.width(4.dp))
-            Button(
-                onClick = {
-                    if (draft.isNotBlank() && !sending) {
-                        val text = draft.trim()
-                        val localId = "local-" + System.currentTimeMillis().toString()
-                        val pending = ChatMessage(text, true, "刚刚", localId, deliveryStatus = "SENDING")
-                        val optimistic = messages + pending
-                        messages = optimistic
-                        onSend(text, optimistic)
-                        draft = ""
-                        sending = true
-                        scope.launch {
-                            try {
-                                val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", text))
-                                val sent = response.optJSONObject("message")
-                                val confirmed = mergeChatMessages(messages.map { current ->
-                                    if (current.id == localId) current.copy(id = sent?.optString("id"), deliveryStatus = "SENT", readRecipientCount = sent?.optInt("readRecipientCount") ?: 0) else current
-                                }, emptyList())
-                                messages = confirmed
-                                onSend(text, confirmed)
-                                chatError = ""
-                            } catch (e: Exception) {
-                                val failed = messages.map { current ->
-                                    if (current.id == localId) current.copy(deliveryStatus = "FAILED") else current
+            Spacer(Modifier.width(5.dp))
+            if (voiceMode) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                        .background(if (isRecording) Color(0xFFE5E5E5) else White, RoundedCornerShape(5.dp))
+                        .pointerInteropFilter { event ->
+                            when (event.action) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    voiceTouchStartY = event.rawY
+                                    if (!uploading && !isRecording) {
+                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startVoiceRecording()
+                                        else voicePermission.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                    true
                                 }
-                                messages = failed
-                                onSend(text, failed)
-                                chatError = e.message ?: "发送失败，可点击重试"
-                            } finally { sending = false }
+                                MotionEvent.ACTION_MOVE -> {
+                                    if (isRecording && event.rawY < voiceTouchStartY - 100f * context.resources.displayMetrics.density) finishVoiceRecording(true)
+                                    true
+                                }
+                                MotionEvent.ACTION_UP -> { finishVoiceRecording(false); true }
+                                MotionEvent.ACTION_CANCEL -> { finishVoiceRecording(true); true }
+                                else -> true
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(if (isRecording) "正在录音… 松开发送" else "按住 说话", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "转文字",
+                    color = Color(0xFF555B63),
+                    fontSize = 12.sp,
+                    modifier = Modifier.clickable(enabled = !uploading && !isRecording) {
+                        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                            putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "请说出要发送的内容")
                         }
-                    }
-                },
-                enabled = !sending,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 13.dp)
-            ) { Text(if (sending) "发送中" else "发送") }
+                        try { speechInput.launch(intent) } catch (_: Exception) { chatError = "这台手机没有可用的系统语音识别服务；离线识别尚未安装" }
+                    }.padding(horizontal = 3.dp, vertical = 10.dp)
+                )
+            } else {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("发送消息", fontSize = 14.sp) },
+                    maxLines = 4,
+                    shape = RoundedCornerShape(5.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedContainerColor = White,
+                        focusedContainerColor = White
+                    )
+                )
+                Spacer(Modifier.width(5.dp))
+                Text("☺", color = Ink, fontSize = 25.sp, modifier = Modifier.clickable { chatError = "表情面板后续完善" }.padding(horizontal = 3.dp))
+                Text(
+                    if (uploading) "…" else "＋",
+                    color = Ink,
+                    fontSize = 26.sp,
+                    modifier = Modifier.clickable(enabled = !uploading && !isRecording) { attachmentPicker.launch("*/*") }.padding(horizontal = 5.dp)
+                )
+                if (draft.isNotBlank()) {
+                    Button(
+                        onClick = {
+                            if (!sending) {
+                                val text = draft.trim()
+                                val localId = "local-" + System.currentTimeMillis().toString()
+                                val pending = ChatMessage(text, true, "刚刚", localId, deliveryStatus = "SENDING")
+                                val optimistic = messages + pending
+                                messages = optimistic
+                                onSend(text, optimistic)
+                                draft = ""
+                                sending = true
+                                scope.launch {
+                                    try {
+                                        val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", text))
+                                        val sent = response.optJSONObject("message")
+                                        val confirmed = mergeChatMessages(messages.map { current ->
+                                            if (current.id == localId) current.copy(id = sent?.optString("id"), deliveryStatus = "SENT", readRecipientCount = sent?.optInt("readRecipientCount") ?: 0) else current
+                                        }, emptyList())
+                                        messages = confirmed
+                                        onSend(text, confirmed)
+                                        chatError = ""
+                                    } catch (e: Exception) {
+                                        val failed = messages.map { current -> if (current.id == localId) current.copy(deliveryStatus = "FAILED") else current }
+                                        messages = failed
+                                        onSend(text, failed)
+                                        chatError = e.message ?: "发送失败，可点击重试"
+                                    } finally { sending = false }
+                                }
+                            }
+                        },
+                        enabled = !sending,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp)
+                    ) { Text(if (sending) "…" else "发送") }
+                }
+            }
         }
     }
 }
