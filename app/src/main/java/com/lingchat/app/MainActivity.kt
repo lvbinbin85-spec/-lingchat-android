@@ -25,6 +25,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
+import android.util.Base64
+import java.security.SecureRandom
+import java.security.MessageDigest
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 private val AppBg = Color(0xFFF5F6F7)
 private val Ink = Color(0xFF191B1F)
@@ -89,6 +94,13 @@ private data class Moment(
     val comments: List<String> = emptyList()
 )
 
+private data class LocalAccount(
+    val identifier: String,
+    val displayName: String,
+    val salt: String,
+    val passwordHash: String
+)
+
 private val initialConversations = listOf(
     Conversation("assistant", "夏小集小助手", "欢迎来到夏小集，先从一条消息开始吧", "刚刚", "夏"),
     Conversation("group1", "周末出行讨论组", "小周：周末天气不错，出去走走？", "10:26", "周", 2, true),
@@ -116,17 +128,38 @@ private val initialMessages = mapOf(
 private fun XiaXiaoJiApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
+    var localAccounts by remember { mutableStateOf(loadLocalAccounts(prefs)) }
+    var activeAccount by remember { mutableStateOf(loadActiveAccount(prefs, localAccounts)) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
     var activeChat by remember { mutableStateOf<Conversation?>(null) }
     var showWallet by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
-    var conversations by remember { mutableStateOf(loadConversations(prefs)) }
-    var messagesByChat by remember { mutableStateOf(loadMessages(prefs)) }
-    var moments by remember { mutableStateOf(loadMoments(prefs)) }
+    val signedIn = activeAccount
+    if (signedIn == null) {
+        AuthScreen(
+            accounts = localAccounts,
+            onAccountsChange = { updated ->
+                localAccounts = updated
+                prefs.edit().putString("local_accounts", encodeLocalAccounts(updated)).apply()
+            },
+            onLogin = { account ->
+                val prefix = accountStoragePrefix(account.identifier)
+                migrateLegacyDataOnce(prefs, prefix)
+                prefs.edit().putString("active_account", account.identifier).apply()
+                activeAccount = account
+            }
+        )
+        return
+    }
 
-    LaunchedEffect(conversations) { prefs.edit().putString("conversations", encodeConversations(conversations)).apply() }
-    LaunchedEffect(messagesByChat) { prefs.edit().putString("messages", encodeMessages(messagesByChat)).apply() }
-    LaunchedEffect(moments) { prefs.edit().putString("moments", encodeMoments(moments)).apply() }
+    val storagePrefix = remember(signedIn.identifier) { accountStoragePrefix(signedIn.identifier) }
+    var conversations by remember(storagePrefix) { mutableStateOf(loadConversations(prefs, storagePrefix + "_conversations")) }
+    var messagesByChat by remember(storagePrefix) { mutableStateOf(loadMessages(prefs, storagePrefix + "_messages")) }
+    var moments by remember(storagePrefix) { mutableStateOf(loadMoments(prefs, storagePrefix + "_moments")) }
+
+    LaunchedEffect(conversations, storagePrefix) { prefs.edit().putString(storagePrefix + "_conversations", encodeConversations(conversations)).apply() }
+    LaunchedEffect(messagesByChat, storagePrefix) { prefs.edit().putString(storagePrefix + "_messages", encodeMessages(messagesByChat)).apply() }
+    LaunchedEffect(moments, storagePrefix) { prefs.edit().putString(storagePrefix + "_moments", encodeMoments(moments)).apply() }
 
     when {
         activeChat != null -> {
@@ -169,6 +202,12 @@ private fun XiaXiaoJiApp() {
                     )
                     MainTab.Assistant -> AssistantScreen()
                     MainTab.Me -> MeScreen(
+                        displayName = signedIn.displayName,
+                        accountId = signedIn.identifier,
+                        onLogout = {
+                            prefs.edit().remove("active_account").apply()
+                            activeAccount = null
+                        },
                         onWallet = { showWallet = true },
                         onOpen = { detailTitle = it }
                     )
@@ -177,6 +216,197 @@ private fun XiaXiaoJiApp() {
             }
         }
     }
+}
+
+
+@Composable
+private fun AuthScreen(
+    accounts: List<LocalAccount>,
+    onAccountsChange: (List<LocalAccount>) -> Unit,
+    onLogin: (LocalAccount) -> Unit
+) {
+    var registerMode by remember { mutableStateOf(accounts.isEmpty()) }
+    var identifier by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+
+    Column(
+        Modifier.fillMaxSize().background(AppBg).padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(Modifier.height(70.dp))
+        Box(Modifier.size(68.dp).background(Green, RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
+            Text("夏", color = White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("夏小集", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        Text("不求满世界相识，只愿一颗真心相知。", color = Sub, fontSize = 12.sp)
+        Spacer(Modifier.height(34.dp))
+        Surface(Modifier.fillMaxWidth(), color = White, shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.padding(20.dp)) {
+                Text(if (registerMode) "创建本机体验账号" else "登录本机账号", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(7.dp))
+                Text("当前为离线账号功能，不会发送短信，也不会创建云端账号。", color = Sub, fontSize = 11.sp, lineHeight = 17.sp)
+                Spacer(Modifier.height(18.dp))
+                OutlinedTextField(
+                    value = identifier,
+                    onValueChange = { identifier = it; error = "" },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("账号（手机号或邮箱）") }
+                )
+                if (registerMode) {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = displayName,
+                        onValueChange = { displayName = it; error = "" },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("昵称") }
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it; error = "" },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    label = { Text("密码（至少 6 位）") }
+                )
+                if (error.isNotEmpty()) {
+                    Spacer(Modifier.height(9.dp))
+                    Text(error, color = Color(0xFFD84A43), fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(17.dp))
+                Button(
+                    onClick = {
+                        val id = identifier.trim().lowercase()
+                        if (id.isBlank() || password.isBlank()) {
+                            error = "请填写账号和密码"
+                        } else if (registerMode) {
+                            if (displayName.isBlank()) {
+                                error = "请填写昵称"
+                            } else if (password.length < 6) {
+                                error = "密码至少需要 6 位"
+                            } else if (accounts.any { it.identifier == id }) {
+                                error = "这个账号已在本机注册，请直接登录"
+                            } else {
+                                val salt = createPasswordSalt()
+                                val account = LocalAccount(id, displayName.trim(), salt, hashLocalPassword(password, salt))
+                                onAccountsChange(accounts + account)
+                                onLogin(account)
+                            }
+                        } else {
+                            val account = accounts.firstOrNull { it.identifier == id }
+                            if (account == null || !verifyLocalPassword(password, account)) {
+                                error = "账号或密码不正确，或该账号尚未在本机注册"
+                            } else {
+                                onLogin(account)
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(9.dp)
+                ) {
+                    Text(if (registerMode) "创建账号并进入" else "登录")
+                }
+                Spacer(Modifier.height(9.dp))
+                TextButton(onClick = { registerMode = !registerMode; error = "" }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                    Text(if (registerMode) "已有本机账号？去登录" else "还没有账号？创建本机体验账号", color = Green)
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        Text("账号和密码仅保存在这台手机上；换手机不会自动同步。", color = Sub, fontSize = 11.sp)
+    }
+}
+
+private fun createPasswordSalt(): String {
+    val bytes = ByteArray(16)
+    SecureRandom().nextBytes(bytes)
+    return Base64.encodeToString(bytes, Base64.NO_WRAP)
+}
+
+private fun hashLocalPassword(password: String, salt: String): String {
+    val spec = PBEKeySpec(password.toCharArray(), Base64.decode(salt, Base64.NO_WRAP), 120_000, 256)
+    return try {
+        val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        Base64.encodeToString(bytes, Base64.NO_WRAP)
+    } finally {
+        spec.clearPassword()
+    }
+}
+
+private fun verifyLocalPassword(password: String, account: LocalAccount): Boolean {
+    return runCatching {
+        val expected = Base64.decode(account.passwordHash, Base64.NO_WRAP)
+        val actual = Base64.decode(hashLocalPassword(password, account.salt), Base64.NO_WRAP)
+        MessageDigest.isEqual(expected, actual)
+    }.getOrDefault(false)
+}
+
+private fun loadLocalAccounts(prefs: android.content.SharedPreferences): List<LocalAccount> {
+    val raw = prefs.getString("local_accounts", null) ?: return emptyList()
+    return runCatching {
+        val array = JSONArray(raw)
+        buildList {
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                add(LocalAccount(
+                    item.optString("identifier"),
+                    item.optString("displayName"),
+                    item.optString("salt"),
+                    item.optString("passwordHash")
+                ))
+            }
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun encodeLocalAccounts(accounts: List<LocalAccount>): String {
+    val array = JSONArray()
+    accounts.forEach { account ->
+        array.put(
+            JSONObject()
+                .put("identifier", account.identifier)
+                .put("displayName", account.displayName)
+                .put("salt", account.salt)
+                .put("passwordHash", account.passwordHash)
+        )
+    }
+    return array.toString()
+}
+
+private fun loadActiveAccount(
+    prefs: android.content.SharedPreferences,
+    accounts: List<LocalAccount>
+): LocalAccount? {
+    val activeId = prefs.getString("active_account", null) ?: return null
+    return accounts.firstOrNull { it.identifier == activeId }
+}
+
+private fun accountStoragePrefix(identifier: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(identifier.toByteArray(Charsets.UTF_8))
+    return "account_" + digest.take(8).joinToString("") { "%02x".format(it) }
+}
+
+private fun migrateLegacyDataOnce(
+    prefs: android.content.SharedPreferences,
+    storagePrefix: String
+) {
+    if (prefs.getBoolean("legacy_data_migrated", false)) return
+    val editor = prefs.edit()
+    listOf("conversations", "messages", "moments").forEach { key ->
+        val legacy = prefs.getString(key, null)
+        if (legacy != null && prefs.getString(storagePrefix + "_" + key, null) == null) {
+            editor.putString(storagePrefix + "_" + key, legacy)
+        }
+    }
+    editor.putBoolean("legacy_data_migrated", true).apply()
 }
 
 @Composable
@@ -587,7 +817,13 @@ private fun MessageBubble(message: ChatMessage) {
 }
 
 @Composable
-private fun MeScreen(onWallet: () -> Unit, onOpen: (String) -> Unit) {
+private fun MeScreen(
+    displayName: String,
+    accountId: String,
+    onLogout: () -> Unit,
+    onWallet: () -> Unit,
+    onOpen: (String) -> Unit
+) {
     Column(Modifier.fillMaxSize()) {
         TopBar("我")
         LocalPreviewNote()
@@ -596,9 +832,9 @@ private fun MeScreen(onWallet: () -> Unit, onOpen: (String) -> Unit) {
                 Avatar("夏", 62, Color(0xFFB8C7D9))
                 Spacer(Modifier.width(15.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("夏小集体验用户", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                    Text(displayName, color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
-                    Text("夏小集号：本机体验账号", color = Sub, fontSize = 12.sp)
+                    Text("本机账号：" + accountId, color = Sub, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Text("›", color = Color.LightGray, fontSize = 24.sp)
             }
@@ -613,6 +849,8 @@ private fun MeScreen(onWallet: () -> Unit, onOpen: (String) -> Unit) {
         ProfileRow("表情", "管理表情与贴纸", "☺") { onOpen("表情") }
         Spacer(Modifier.height(10.dp))
         ProfileRow("设置", "账号、安全、通知与隐私", "⚙") { onOpen("设置") }
+        Spacer(Modifier.height(10.dp))
+        ProfileRow("退出登录", "退出当前本机体验账号", "↪") { onLogout() }
         Spacer(Modifier.weight(1f))
         Text("夏小集 · 本机体验版", color = Color(0xFFB7BBC0), fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 14.dp))
     }
@@ -736,8 +974,8 @@ private fun Int.absoluteValueCompat(): Int = if (this == Int.MIN_VALUE) 0 else k
  * Local persistence for the first usable Android build.
  * This is device-only storage, not a replacement for a synced server database.
  */
-private fun loadConversations(prefs: android.content.SharedPreferences): List<Conversation> {
-    val raw = prefs.getString("conversations", null) ?: return initialConversations
+private fun loadConversations(prefs: android.content.SharedPreferences, storageKey: String = "conversations"): List<Conversation> {
+    val raw = prefs.getString(storageKey, null) ?: return initialConversations
     return runCatching {
         val array = JSONArray(raw)
         buildList {
@@ -776,8 +1014,8 @@ private fun encodeConversations(items: List<Conversation>): String {
     return array.toString()
 }
 
-private fun loadMessages(prefs: android.content.SharedPreferences): Map<String, List<ChatMessage>> {
-    val raw = prefs.getString("messages", null) ?: return initialMessages
+private fun loadMessages(prefs: android.content.SharedPreferences, storageKey: String = "messages"): Map<String, List<ChatMessage>> {
+    val raw = prefs.getString(storageKey, null) ?: return initialMessages
     return runCatching {
         val root = JSONObject(raw)
         val result = mutableMapOf<String, List<ChatMessage>>()
@@ -820,8 +1058,8 @@ private fun encodeMessages(items: Map<String, List<ChatMessage>>): String {
     return root.toString()
 }
 
-private fun loadMoments(prefs: android.content.SharedPreferences): List<Moment> {
-    val raw = prefs.getString("moments", null) ?: return initialMoments
+private fun loadMoments(prefs: android.content.SharedPreferences, storageKey: String = "moments"): List<Moment> {
+    val raw = prefs.getString(storageKey, null) ?: return initialMoments
     return runCatching {
         val array = JSONArray(raw)
         buildList {
