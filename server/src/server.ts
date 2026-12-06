@@ -344,7 +344,18 @@ app.get("/v1/conversations", async (request, reply) => {
     orderBy: { updatedAt: "desc" },
     take: 100
   });
-  return { conversations };
+  const withUnreadCounts = await Promise.all(conversations.map(async (conversation) => {
+    const currentMember = conversation.members.find((member) => member.userId === userId);
+    const unreadCount = await prisma.message.count({
+      where: {
+        conversationId: conversation.id,
+        senderId: { not: userId },
+        ...(currentMember?.lastReadAt ? { createdAt: { gt: currentMember.lastReadAt } } : {})
+      }
+    });
+    return { ...conversation, unreadCount };
+  }));
+  return { conversations: withUnreadCounts };
 });
 
 app.get("/v1/conversations/:conversationId/messages", async (request, reply) => {
@@ -357,6 +368,10 @@ app.get("/v1/conversations/:conversationId/messages", async (request, reply) => 
   if (!member) return reply.code(403).send({ error: "NOT_A_MEMBER" });
   const query = request.query as { before?: string; limit?: string };
   const limit = Math.min(Math.max(Number(query.limit ?? 50) || 50, 1), 100);
+  const members = await prisma.conversationMember.findMany({
+    where: { conversationId },
+    select: { userId: true, lastReadAt: true }
+  });
   const messages = await prisma.message.findMany({
     where: {
       conversationId,
@@ -366,7 +381,39 @@ app.get("/v1/conversations/:conversationId/messages", async (request, reply) => 
     orderBy: { createdAt: "desc" },
     take: limit
   });
-  return { messages: messages.reverse() };
+  const recipients = members.filter((entry) => entry.userId !== userId);
+  return {
+    messages: messages.reverse().map((message) => ({
+      ...message,
+      readByCount: message.senderId === userId
+        ? recipients.filter((entry) => entry.lastReadAt && entry.lastReadAt >= message.createdAt).length
+        : 0,
+      readRecipientCount: message.senderId === userId ? recipients.length : 0
+    }))
+  };
+});
+
+app.post("/v1/conversations/:conversationId/read", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const conversationId = (request.params as { conversationId: string }).conversationId;
+  const member = await prisma.conversationMember.findUnique({
+    where: { conversationId_userId: { conversationId, userId } }
+  });
+  if (!member) return reply.code(403).send({ error: "NOT_A_MEMBER" });
+  const readAt = new Date();
+  await prisma.conversationMember.update({
+    where: { conversationId_userId: { conversationId, userId } },
+    data: { lastReadAt: readAt }
+  });
+  const event = JSON.stringify({ type: "conversation.read", conversationId, userId, readAt: readAt.toISOString() });
+  const members = await prisma.conversationMember.findMany({ where: { conversationId }, select: { userId: true } });
+  for (const entry of members) {
+    const sockets = connectedSockets.get(entry.userId);
+    if (!sockets) continue;
+    for (const socket of sockets) if (socket.readyState === 1) socket.send(event);
+  }
+  return { conversationId, userId, readAt: readAt.toISOString() };
 });
 
 app.post("/v1/conversations/:conversationId/messages", async (request, reply) => {
