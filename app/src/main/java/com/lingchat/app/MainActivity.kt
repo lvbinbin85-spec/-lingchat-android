@@ -814,6 +814,13 @@ private fun ContactsScreen(
     var notice by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
+    var friendMenuId by remember { mutableStateOf<String?>(null) }
+    var profileTarget by remember { mutableStateOf<CloudFriend?>(null) }
+    var deleteTarget by remember { mutableStateOf<CloudFriend?>(null) }
+    var remarkDraft by remember { mutableStateOf("") }
+    var groupDraft by remember { mutableStateOf("我的好友") }
+    var careDraft by remember { mutableStateOf(false) }
+    var blockedDraft by remember { mutableStateOf(false) }
     LaunchedEffect(session.accessToken) {
         try {
             val data = cloudRequest("/v1/friends", session.accessToken)
@@ -883,9 +890,45 @@ private fun ContactsScreen(
                     Row(Modifier.fillMaxWidth().clickable { onCreateChat(friend) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Avatar(friend.displayName, 42, avatarColor(friend.id))
                         Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(friend.displayName, color = Ink, fontSize = 15.sp)
-                            Text(friend.identifier, color = Sub, fontSize = 11.sp)
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(friend.remark?.takeIf { it.isNotBlank() } ?: friend.displayName, color = Ink, fontSize = 15.sp)
+                                if (friend.specialCare) Text("  特别关心", color = Green, fontSize = 10.sp)
+                                if (friend.blocked) Text("  已屏蔽", color = Color(0xFFD84A43), fontSize = 10.sp)
+                            }
+                            Text("${friend.displayName} · ${friend.groupName}", color = Sub, fontSize = 11.sp)
+                        }
+                        Box {
+                            Text("⋯", color = Sub, fontSize = 22.sp, modifier = Modifier.clickable { friendMenuId = friend.id }.padding(horizontal = 8.dp))
+                            DropdownMenu(expanded = friendMenuId == friend.id, onDismissRequest = { friendMenuId = null }) {
+                                DropdownMenuItem(text = { Text("备注与分组") }, onClick = {
+                                    friendMenuId = null
+                                    profileTarget = friend
+                                    remarkDraft = friend.remark.orEmpty()
+                                    groupDraft = friend.groupName
+                                    careDraft = friend.specialCare
+                                    blockedDraft = friend.blocked
+                                })
+                                DropdownMenuItem(text = { Text(if (friend.specialCare) "取消特别关心" else "设为特别关心") }, onClick = {
+                                    friendMenuId = null
+                                    scope.launch {
+                                        try {
+                                            cloudRequest("/v1/friends/${friend.id}/profile", session.accessToken, "PATCH", JSONObject().put("specialCare", !friend.specialCare))
+                                            friends = friends.map { if (it.id == friend.id) it.copy(specialCare = !friend.specialCare) else it }
+                                        } catch (e: Exception) { notice = e.message ?: "设置失败" }
+                                    }
+                                })
+                                DropdownMenuItem(text = { Text(if (friend.blocked) "取消屏蔽" else "加入黑名单") }, onClick = {
+                                    friendMenuId = null
+                                    scope.launch {
+                                        try {
+                                            cloudRequest("/v1/friends/${friend.id}/profile", session.accessToken, "PATCH", JSONObject().put("blocked", !friend.blocked))
+                                            friends = friends.map { if (it.id == friend.id) it.copy(blocked = !friend.blocked) else it }
+                                        } catch (e: Exception) { notice = e.message ?: "设置失败" }
+                                    }
+                                })
+                                DropdownMenuItem(text = { Text("删除好友", color = Color(0xFFD84A43)) }, onClick = { friendMenuId = null; deleteTarget = friend })
+                            }
                         }
                     }
                     DividerLine()
