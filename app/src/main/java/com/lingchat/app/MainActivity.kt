@@ -203,31 +203,96 @@ private fun XiaXiaoJiApp() {
     var hiddenConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_hidden_conversations", emptySet())?.toSet() ?: emptySet()) }
     var messagesByChat by remember(storagePrefix) { mutableStateOf(emptyMap<String, List<ChatMessage>>()) }
     var moments by remember(storagePrefix) { mutableStateOf(loadMoments(prefs, storagePrefix + "_moments")) }
-    var syncMessage by remember { mutableStateOf("正在同步云端会话…") }
+    var syncMessage by remember { mutableStateOf("正在连接实时消息…") }
+    val appRealtimeClient = remember { OkHttpClient() }
 
-    LaunchedEffect(signedIn.accessToken) {
-        while (true) {
-            try {
-                val result = cloudRequest("/v1/conversations", signedIn.accessToken)
-                val arr = result.optJSONArray("conversations") ?: JSONArray()
-                conversations = buildList {
-                    for (i in 0 until arr.length()) {
-                        val item = arr.getJSONObject(i)
-                        val members = item.optJSONArray("members") ?: JSONArray()
-                        var title = item.optString("title", "群聊")
-                        if (!item.optBoolean("isGroup")) {
-                            for (j in 0 until members.length()) {
-                                val u = members.getJSONObject(j).optJSONObject("user") ?: continue
-                                if (u.optString("id") != signedIn.userId) { title = u.optString("displayName", title); break }
-                            }
+    suspend fun refreshCloudConversations() {
+        try {
+            val result = cloudRequest("/v1/conversations", signedIn.accessToken)
+            val arr = result.optJSONArray("conversations") ?: JSONArray()
+            val refreshed = buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.getJSONObject(i)
+                    val members = item.optJSONArray("members") ?: JSONArray()
+                    var title = item.optString("title", "群聊")
+                    if (!item.optBoolean("isGroup")) {
+                        for (j in 0 until members.length()) {
+                            val u = members.getJSONObject(j).optJSONObject("user") ?: continue
+                            if (u.optString("id") != signedIn.userId) { title = u.optString("displayName", title); break }
                         }
-                        val last = item.optJSONArray("messages")?.optJSONObject(0)
-                        add(Conversation(item.getString("id"), title, last?.optString("content") ?: "开始聊天吧", "云端", title.take(1), unread = item.optInt("unreadCount"), group = item.optBoolean("isGroup")))
+                    }
+                    val last = item.optJSONArray("messages")?.optJSONObject(0)
+                    add(Conversation(item.getString("id"), title, last?.optString("content") ?: "开始聊天吧", "云端", title.take(1), unread = item.optInt("unreadCount"), group = item.optBoolean("isGroup")))
+                }
+            }
+            conversations = refreshed
+            syncMessage = if (refreshed.isEmpty()) "云端已连接 · 暂无会话，请到通讯录添加朋友" else "实时消息已连接"
+        } catch (e: Exception) {
+            syncMessage = e.message ?: "云端同步暂不可用"
+        }
+    }
+
+    // Initial catch-up plus a low-frequency safety refresh; live updates arrive over WebSocket.
+    LaunchedEffect(signedIn.accessToken) {
+        refreshCloudConversations()
+        while (true) {
+            kotlinx.coroutines.delay(120000)
+            refreshCloudConversations()
+        }
+    }
+
+    // Keep one app-level socket so the chat list and unread badges update even outside a chat.
+    DisposableEffect(signedIn.accessToken) {
+        val handler = Handler(Looper.getMainLooper())
+        var disposed = false
+        var reconnectDelay = 1000L
+        var reconnectScheduled = false
+        var currentSocket: WebSocket? = null
+        lateinit var connect: () -> Unit
+        fun scheduleReconnect() {
+            if (disposed || reconnectScheduled) return
+            reconnectScheduled = true
+            val wait = reconnectDelay
+            reconnectDelay = (reconnectDelay * 2).coerceAtMost(30000L)
+            handler.postDelayed({
+                reconnectScheduled = false
+                if (!disposed) connect()
+            }, wait)
+        }
+        connect = {
+            val request = Request.Builder()
+                .url(API_BASE_URL.replace("https://", "wss://") + "/v1/realtime")
+                .header("Authorization", "Bearer " + signedIn.accessToken)
+                .build()
+            currentSocket = appRealtimeClient.newWebSocket(request, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    reconnectDelay = 1000L
+                    reconnectScheduled = false
+                    handler.post { scope.launch { refreshCloudConversations() } }
+                }
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val shouldRefresh = runCatching {
+                        val event = JSONObject(text)
+                        event.optString("type") in setOf("message.created", "message.recalled", "conversation.read")
+                    }.getOrDefault(false)
+                    if (shouldRefresh) {
+                        handler.post { if (!disposed) scope.launch { refreshCloudConversations() } }
                     }
                 }
-                syncMessage = if (conversations.isEmpty()) "云端已连接 · 暂无会话，请到通讯录添加朋友" else "云端会话已同步"
-            } catch (e: Exception) { syncMessage = e.message ?: "云端同步失败" }
-            kotlinx.coroutines.delay(20000)
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    handler.post { if (!disposed) syncMessage = "实时连接中断，正在重连…" }
+                    scheduleReconnect()
+                }
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    scheduleReconnect()
+                }
+            })
+        }
+        connect()
+        onDispose {
+            disposed = true
+            handler.removeCallbacksAndMessages(null)
+            currentSocket?.close(1000, "App session ended")
         }
     }
     LaunchedEffect(moments, storagePrefix) { prefs.edit().putString(storagePrefix + "_moments", encodeMoments(moments)).apply() }
