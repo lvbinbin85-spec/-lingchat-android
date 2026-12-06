@@ -1632,53 +1632,70 @@ private fun ChatScreen(
         }
     }
     DisposableEffect(conversation.id, session.accessToken) {
-        val request = Request.Builder()
-            .url(API_BASE_URL.replace("https://", "wss://") + "/v1/realtime")
-            .header("Authorization", "Bearer " + session.accessToken)
-            .build()
-        val socket = realtimeClient.newWebSocket(request, object : WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                try {
-                    val event = JSONObject(text)
-                    val eventType = event.optString("type")
-                    val item = event.optJSONObject("message") ?: return
-                    if (item.optString("conversationId") != conversation.id) return
-                    if (eventType == "message.recalled") {
-                        val recalledId = item.optString("id")
-                        Handler(Looper.getMainLooper()).post {
-                            messages = messages.map { if (it.id == recalledId) it.copy(text = item.optString("content")) else it }
-                            onMessagesLoaded(messages)
-                        }
-                        return
-                    }
-                    if (eventType != "message.created") return
-                    val senderId = item.optString("senderId")
-                    val messageId = item.optString("id")
-                    val parsedMessage = parseMessageContent(item.optString("content"), item.optString("type"))
-                    val incoming = ChatMessage(
-                        text = parsedMessage.first,
-                        fromMe = senderId == session.userId,
-                        time = item.optString("createdAt").take(16).replace("T", " "),
-                        id = messageId,
-                        type = item.optString("type", "TEXT"),
-                        attachmentKey = parsedMessage.second
-                    )
-                    Handler(Looper.getMainLooper()).post {
-                        if (messages.none { it.id == messageId }) {
-                            messages = messages + incoming
-                            onMessagesLoaded(messages)
-                        }
-                    }
-                } catch (_: Exception) { }
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                Handler(Looper.getMainLooper()).post {
-                    chatError = "实时连接暂不可用，正在使用云端消息接口"
+        val handler = Handler(Looper.getMainLooper())
+        var disposed = false
+        var reconnectDelay = 1000L
+        var reconnectScheduled = false
+        var currentSocket: WebSocket? = null
+        lateinit var connect: () -> Unit
+        fun scheduleReconnect() {
+            if (disposed || reconnectScheduled) return
+            reconnectScheduled = true
+            val delay = reconnectDelay
+            reconnectDelay = (reconnectDelay * 2).coerceAtMost(15000L)
+            handler.postDelayed({ reconnectScheduled = false; if (!disposed) connect() }, delay)
+        }
+        connect = {
+            val request = Request.Builder()
+                .url(API_BASE_URL.replace("https://", "wss://") + "/v1/realtime")
+                .header("Authorization", "Bearer " + session.accessToken)
+                .build()
+            currentSocket = realtimeClient.newWebSocket(request, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    reconnectDelay = 1000L
+                    reconnectScheduled = false
+                    Handler(Looper.getMainLooper()).post { chatError = "" }
                 }
-            }
-        })
-        onDispose { socket.close(1000, "Chat closed") }
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    try {
+                        val event = JSONObject(text)
+                        val eventType = event.optString("type")
+                        val item = event.optJSONObject("message") ?: return
+                        if (item.optString("conversationId") != conversation.id) return
+                        if (eventType == "message.recalled") {
+                            val recalledId = item.optString("id")
+                            Handler(Looper.getMainLooper()).post {
+                                messages = messages.map { if (it.id == recalledId) it.copy(text = item.optString("content")) else it }
+                                onMessagesLoaded(messages)
+                            }
+                            return
+                        }
+                        if (eventType != "message.created") return
+                        val senderId = item.optString("senderId")
+                        val messageId = item.optString("id")
+                        val parsedMessage = parseMessageContent(item.optString("content"), item.optString("type"))
+                        val incoming = ChatMessage(parsedMessage.first, senderId == session.userId, item.optString("createdAt").take(16).replace("T", " "), messageId, item.optString("type", "TEXT"), parsedMessage.second)
+                        Handler(Looper.getMainLooper()).post {
+                            if (messages.none { it.id == messageId }) {
+                                messages = messages + incoming
+                                onMessagesLoaded(messages)
+                            }
+                        }
+                    } catch (_: Exception) { }
+                }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    Handler(Looper.getMainLooper()).post { chatError = "实时连接中断，正在尝试重连…" }
+                    scheduleReconnect()
+                }
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { scheduleReconnect() }
+            })
+        }
+        connect()
+        onDispose {
+            disposed = true
+            handler.removeCallbacksAndMessages(null)
+            currentSocket?.close(1000, "Chat closed")
+        }
     }
     LaunchedEffect(conversation.id, session.accessToken) {        try {
             val data = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken)
