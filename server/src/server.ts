@@ -5,7 +5,8 @@ import jwt from "@fastify/jwt";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
 import bcrypt from "bcryptjs";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "./generated/prisma/client.js";
+import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
 
 const port = Number(process.env.PORT ?? 8080);
@@ -19,7 +20,13 @@ if (!process.env.DATABASE_URL) {
   throw new Error("DATABASE_URL must be configured before the API can start.");
 }
 
-const prisma = new PrismaClient();
+const prismaAdapter = new PrismaPg({
+  connectionString: process.env.DATABASE_URL,
+  max: 5,
+  connectionTimeoutMillis: 5000,
+  idleTimeoutMillis: 30000
+});
+const prisma = new PrismaClient({ adapter: prismaAdapter });
 const app = Fastify({ logger: true, bodyLimit: 1024 * 1024 });
 const connectedSockets = new Map<string, Set<{ send: (data: string) => void; readyState: number }>>();
 
@@ -130,7 +137,7 @@ app.post("/v1/auth/register", {
 }, async (request, reply) => {
   const parsed = registerSchema.safeParse(request.body);
   if (!parsed.success) {
-    return reply.code(400).send({ error: "INVALID_INPUT", details: parsed.error.flatten() });
+    return reply.code(400).send({ error: "INVALID_INPUT", details: parsed.error.issues });
   }
   const identifier = normalizeIdentifier(parsed.data.identifier);
   const passwordHash = await bcrypt.hash(parsed.data.password, 12);
