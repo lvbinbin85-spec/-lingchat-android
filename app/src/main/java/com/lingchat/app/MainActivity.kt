@@ -324,7 +324,12 @@ private fun XiaXiaoJiApp() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     reconnectDelay = 1000L
                     reconnectScheduled = false
-                    handler.post { if (!disposed && foreground) scope.launch { refreshCloudConversations() } }
+                    handler.post {
+                        if (!disposed && foreground) {
+                            realtimeEvents.tryEmit(JSONObject().put("type", "connection.ready").toString())
+                            scope.launch { refreshCloudConversations() }
+                        }
+                    }
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val eventType = runCatching { JSONObject(text).optString("type") }.getOrDefault("")
