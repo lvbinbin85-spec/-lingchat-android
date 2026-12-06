@@ -3080,6 +3080,142 @@ private fun SimpleDetailScreen(title: String, onBack: () -> Unit) {
 }
 
 @Composable
+private fun MoreActionsPanel(
+    page: Int,
+    onPageChange: (Int) -> Unit,
+    onAction: (String) -> Unit
+) {
+    val pages = listOf(
+        listOf(
+            "▧" to "相册",
+            "📷" to "拍摄",
+            "▣" to "视频通话",
+            "●" to "位置",
+            "✉" to "红包",
+            "🎁" to "礼物",
+            "⇄" to "转账",
+            "◇" to "收藏"
+        ),
+        listOf(
+            "📁" to "文件",
+            "🪪" to "个人名片",
+            "⌕" to "聊天记录",
+            "😊" to "表情包",
+            "♫" to "语音转文字",
+            "♧" to "群聊设置",
+            "★" to "置顶会话",
+            "···" to "更多"
+        )
+    )
+    Column(
+        Modifier.fillMaxWidth().background(White).padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        HorizontalDivider(color = Line, thickness = 0.8.dp)
+        pages[page.coerceIn(0, 1)].chunked(4).forEach { rowItems ->
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                rowItems.forEach { item ->
+                    Column(
+                        Modifier.weight(1f).clickable { onAction(item.second) }.padding(vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            Modifier.size(54.dp).background(PanelRaised, RoundedCornerShape(15.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(item.first, color = Color(0xFFE6EAED), fontSize = 25.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Spacer(Modifier.height(7.dp))
+                        Text(item.second, color = Sub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 7.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            repeat(2) { index ->
+                Box(
+                    Modifier.padding(horizontal = 5.dp).size(if (page == index) 8.dp else 6.dp)
+                        .background(if (page == index) Color(0xFFB6BEC5) else Color(0xFF555F68), CircleShape)
+                        .clickable { onPageChange(index) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceRecordingOverlay(gestureMode: String, elapsedSeconds: Int) {
+    Box(Modifier.fillMaxSize().background(Color(0xD9080A0D))) {
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.weight(0.65f))
+            Surface(
+                color = Color(0xFF35B982),
+                shape = RoundedCornerShape(25.dp),
+                modifier = Modifier.size(width = 174.dp, height = 118.dp)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        listOf(8, 13, 21, 15, 28, 37, 24, 42, 31, 19, 34, 23, 12, 7).forEach { bar ->
+                            Box(
+                                Modifier.padding(horizontal = 1.5.dp).width(3.dp).height(bar.dp)
+                                    .background(Color(0xFF175A42), RoundedCornerShape(50))
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("正在收集你的声音", color = Color(0xFF15543E), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(Modifier.height(22.dp))
+            Text("松手 发送", color = Color(0xFFE7EAED), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Text("${elapsedSeconds}″", color = Color(0xFFAEB7BE), fontSize = 13.sp, modifier = Modifier.padding(top = 7.dp))
+            Spacer(Modifier.height(8.dp))
+            Text("向左滑动取消  ·  向右滑动转文字", color = Color(0xFF929DA6), fontSize = 11.sp)
+            Spacer(Modifier.weight(1f))
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 48.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    color = if (gestureMode == "CANCEL") Color(0xFF713D43) else Color(0xFF252A30),
+                    shape = RoundedCornerShape(60.dp),
+                    modifier = Modifier.weight(1f).height(82.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("取消", color = if (gestureMode == "CANCEL") Color.White else Color(0xFFD6DCE1), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Surface(
+                    color = if (gestureMode == "TEXT") Color(0xFF2B7658) else Color(0xFF252A30),
+                    shape = RoundedCornerShape(60.dp),
+                    modifier = Modifier.weight(1f).height(82.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("转文字", color = if (gestureMode == "TEXT") Color.White else Color(0xFFD6DCE1), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            Spacer(Modifier.height(28.dp))
+        }
+    }
+}
+
+@Composable
 private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
     Row(
         Modifier.fillMaxWidth().height(70.dp).background(Color(0xFF181D22)).padding(horizontal = 5.dp, vertical = 5.dp),
