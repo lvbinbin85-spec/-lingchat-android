@@ -1349,6 +1349,7 @@ private fun AssistantScreen(session: CloudSession) {
     var draft by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var aiError by remember { mutableStateOf("") }
+    var aiMode by remember { mutableStateOf("chat") }
     var messages by remember {
         mutableStateOf(
             listOf(
@@ -1364,6 +1365,11 @@ private fun AssistantScreen(session: CloudSession) {
         Column(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp)) {
                 items(messages) { message -> MessageBubble(message) }
+            }
+            Row(Modifier.fillMaxWidth().background(White).padding(horizontal = 10.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("chat" to "问答", "summary" to "总结", "translate" to "翻译", "smart_reply" to "智能回复").forEach { (mode, label) ->
+                    FilterChip(selected = aiMode == mode, onClick = { aiMode = mode }, label = { Text(label, fontSize = 11.sp) })
+                }
             }
             Row(Modifier.fillMaxWidth().background(White).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
@@ -1385,7 +1391,12 @@ private fun AssistantScreen(session: CloudSession) {
                             aiError = ""
                             scope.launch {
                                 try {
-                                    val result = cloudRequest("/v1/ai/chat", session.accessToken, "POST", JSONObject().put("prompt", q))
+                                    val history = JSONArray()
+                                    messages.takeLast(20).forEach { message ->
+                                        history.put(JSONObject().put("role", if (message.fromMe) "user" else "assistant").put("content", message.text))
+                                    }
+                                    val payload = JSONObject().put("prompt", q).put("mode", aiMode).put("history", history)
+                                    val result = cloudRequest("/v1/ai/chat", session.accessToken, "POST", payload)
                                     messages = messages + ChatMessage(result.optString("answer"), false, "现在")
                                 } catch (e: Exception) {
                                     aiError = e.message ?: "AI 暂时不可用"
