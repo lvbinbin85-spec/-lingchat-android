@@ -666,6 +666,44 @@ app.delete("/v1/favorites/:favoriteId", async (request, reply) => {
   return { success: true };
 });
 
+const aiChatSchema = z.object({ prompt: z.string().trim().min(1).max(8000) });
+
+app.post("/v1/ai/chat", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = aiChatSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
+  const token = process.env.NEON_AI_GATEWAY_TOKEN;
+  if (!baseUrl || !token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED", message: "AI 服务尚未配置，请稍后再试。" });
+  try {
+    const response = await fetch(baseUrl.replace(/\\/$/, "") + "/v1/chat/completions", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini",
+        messages: [
+          { role: "system", content: "你是夏小集的AI助手。请使用简体中文，回答准确、友善、清晰；不确定时明确说明，不编造事实。" },
+          { role: "user", content: parsed.data.prompt }
+        ],
+        temperature: 0.7,
+        max_tokens: 1800
+      }),
+      signal: AbortSignal.timeout(45000)
+    });
+    const result = await response.json() as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
+    if (!response.ok) {
+      request.log.warn({ status: response.status, error: result.error?.message }, "AI gateway request failed");
+      return reply.code(502).send({ error: "AI_UPSTREAM_ERROR", message: "AI 服务暂时不可用，请稍后重试。" });
+    }
+    const answer = result.choices?.[0]?.message?.content;
+    if (!answer) return reply.code(502).send({ error: "AI_EMPTY_RESPONSE", message: "AI 暂时没有返回内容，请重试。" });
+    return { answer, model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini" };
+  } catch (error) {
+    request.log.warn({ error }, "AI gateway request timed out or failed");
+    return reply.code(502).send({ error: "AI_REQUEST_FAILED", message: "AI 请求失败，请检查网络后重试。" });
+  }
+});
 app.setErrorHandler((error, request, reply) => {
   request.log.error(error);
   if (!reply.sent) reply.code(500).send({ error: "INTERNAL_ERROR", message: "服务器暂时无法处理请求。" });
