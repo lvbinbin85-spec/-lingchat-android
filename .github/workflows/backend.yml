@@ -77,8 +77,6 @@ jobs:
             -H "Content-Type: application/json" \
             -d '{"identifier":"first@example.test","displayName":"测试用户甲","password":"test-password-123"}')
           first_token=$(printf '%s' "$first" | jq -r '.accessToken')
-          first_id=$(printf '%s' "$first" | jq -r '.user.id')
-
           second=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
             -H "Content-Type: application/json" \
             -d '{"identifier":"second@example.test","displayName":"测试用户乙","password":"test-password-456"}')
@@ -89,7 +87,6 @@ jobs:
             -H "Authorization: Bearer $first_token" \
             -H "Content-Type: application/json" \
             -d "{\"receiverId\":\"$second_id\"}" > /dev/null
-
           request_id=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/friends/requests \
             -H "Authorization: Bearer $second_token" | jq -r '.requests[0].id')
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/friends/requests/$request_id/accept" \
@@ -105,9 +102,86 @@ jobs:
             -H "Authorization: Bearer $first_token" \
             -H "Content-Type: application/json" \
             -d '{"content":"两台账号之间的测试消息"}' | jq -e '.message.content == "两台账号之间的测试消息"'
-
           curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
             -H "Authorization: Bearer $second_token" | jq -e '.messages | length == 1'
+
+          echo "FIRST_TOKEN=$first_token" >> "$GITHUB_ENV"
+          echo "SECOND_TOKEN=$second_token" >> "$GITHUB_ENV"
+          echo "CONVERSATION_ID=$conversation_id" >> "$GITHUB_ENV"
+      - name: Smoke test realtime WebSocket delivery
+        run: |
+          node --input-type=module <<'NODE'
+          import WebSocket from "ws";
+
+          const url = "ws://127.0.0.1:8080/v1/realtime";
+          const first = new WebSocket(url, {
+            headers: { authorization: "Bearer " + process.env.FIRST_TOKEN }
+          });
+          const second = new WebSocket(url, {
+            headers: { authorization: "Bearer " + process.env.SECOND_TOKEN }
+          });
+
+          function waitFor(socket, predicate) {
+            return new Promise((resolve, reject) => {
+              const timer = setTimeout(() => {
+                cleanup();
+                reject(new Error("Timed out waiting for WebSocket event"));
+              }, 10000);
+              const onMessage = (data) => {
+                try {
+                  const event = JSON.parse(data.toString());
+                  if (predicate(event)) {
+                    cleanup();
+                    resolve(event);
+                  }
+                } catch {}
+              };
+              const onError = (error) => {
+                cleanup();
+                reject(error);
+              };
+              const cleanup = () => {
+                clearTimeout(timer);
+                socket.off("message", onMessage);
+                socket.off("error", onError);
+              };
+              socket.on("message", onMessage);
+              socket.on("error", onError);
+            });
+          }
+
+          function waitForOpen(socket) {
+            return new Promise((resolve, reject) => {
+              socket.once("open", resolve);
+              socket.once("error", reject);
+            });
+          }
+
+          try {
+            const firstReady = waitFor(first, (event) => event.type === "connection.ready");
+            const secondReady = waitFor(second, (event) => event.type === "connection.ready");
+            await Promise.all([waitForOpen(first), waitForOpen(second), firstReady, secondReady]);
+
+            const expectedText = "WebSocket 实时到达测试";
+            const delivered = waitFor(
+              second,
+              (event) => event.type === "message.created" && event.message?.content === expectedText
+            );
+            first.send(JSON.stringify({
+              type: "message.send",
+              conversationId: process.env.CONVERSATION_ID,
+              content: expectedText
+            }));
+            const event = await delivered;
+            if (event.message.content !== expectedText) throw new Error("Unexpected message payload");
+            console.log("WebSocket message delivered to the second account.");
+          } finally {
+            first.close();
+            second.close();
+          }
+          NODE
+      - name: Build deployment Docker image
+        run: docker build -t xiaxiaoji-api:ci .
       - name: Report API log on failure
         if: failure()
         run: cat /tmp/xiaxiaoji-api.log || true
