@@ -2451,6 +2451,7 @@ private fun ChatScreen(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null, onRecall: (() -> Unit)? = null, onOpenAttachment: (() -> Unit)? = null, onRetry: (() -> Unit)? = null, onTranscribeVoice: (() -> Unit)? = null) {
     var voiceMenuExpanded by remember(message.id) { mutableStateOf(false) }
