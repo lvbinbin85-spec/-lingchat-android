@@ -6,8 +6,8 @@ services:
     region: singapore
     branch: main
     rootDir: server
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
+    dockerfilePath: server/Dockerfile
+    dockerContext: server
     healthCheckPath: /healthz
     maxShutdownDelaySeconds: 120
     envVars:
