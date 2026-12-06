@@ -980,6 +980,7 @@ app.post("/v1/ai/video", { config: { rateLimit: { max: 1, timeWindow: "1 minute"
   if (!userId) return;
   const parsed = aiVideoSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", message: "视频参数不正确。" });
+  if (process.env.XIA_XIAOJI_ALLOW_PAID_VIDEO !== "true") return reply.code(503).send({ error: "VIDEO_PAID_SERVICE_DISABLED", message: "视频生成属于独立计费服务，尚未获准启用。" });
   if (!process.env.TENCENTCLOUD_SECRET_ID || !process.env.TENCENTCLOUD_SECRET_KEY) return reply.code(503).send({ error: "VIDEO_PROVIDER_NOT_CONFIGURED", message: "腾讯云视频生成服务尚未配置。" });
   const storage = getStorageClient();
   const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
