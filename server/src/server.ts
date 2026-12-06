@@ -875,40 +875,14 @@ async function callTencentTcb(action: string, params: Record<string, unknown>) {
   return result;
 }
 
-async function getCloudBaseAi() {
-  const env = process.env.CLOUDBASE_ENV_ID;
-  const secretId = process.env.TENCENTCLOUD_SECRET_ID;
-  const secretKey = process.env.TENCENTCLOUD_SECRET_KEY;
-  if (!env || !secretId || !secretKey) return null;
-  const sdk = await import("@cloudbase/node-sdk");
-  const app = sdk.init({ env, secretId, secretKey, timeout: 120000 });
-  return app.ai();
-}
-
-async function ensureCloudBaseModelEnabled(modelName: string) {
-  const env = process.env.CLOUDBASE_ENV_ID;
-  if (!env) return false;
-  const result = await callTencentTcb("DescribeAIModels", { EnvId: env });
-  const groups = Array.isArray(result.AIModels) ? result.AIModels as Array<{ GroupName?: string; Status?: number; Models?: Array<{ Model?: string }> }> : [];
-  const group = groups.find((item) => item.GroupName === "cloudbase" && item.Status === 1);
-  return Boolean(group?.Models?.some((item) => item.Model === modelName));
-}
 app.get("/v1/ai/capabilities", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const hasStorage = Boolean(getStorageClient() && process.env.XIA_XIAOJI_STORAGE_BUCKET);
-  const hasCloudBase = Boolean(process.env.CLOUDBASE_ENV_ID && process.env.TENCENTCLOUD_SECRET_ID && process.env.TENCENTCLOUD_SECRET_KEY);
-  let textModelEnabled = false;
-  let imageModelEnabled = false;
-  if (hasCloudBase) {
-    try {
-      textModelEnabled = await ensureCloudBaseModelEnabled(process.env.CLOUDBASE_TEXT_MODEL ?? "hy4");
-      imageModelEnabled = await ensureCloudBaseModelEnabled("hy-image-v3.5-preview");
-    } catch (error) { request.log.warn({ error }, "CloudBase model capability check failed"); }
-  }
+  const hasAiGateway = Boolean(process.env.NEON_AI_GATEWAY_BASE_URL && process.env.NEON_AI_GATEWAY_TOKEN);
   return { capabilities: {
-    aiChat: textModelEnabled,
-    aiImage: imageModelEnabled && hasStorage,
+    aiChat: hasAiGateway,
+    aiImage: hasAiGateway && hasStorage,
     aiVideo: process.env.XIA_XIAOJI_ALLOW_PAID_VIDEO === "true" && Boolean(process.env.TENCENTCLOUD_SECRET_ID && process.env.TENCENTCLOUD_SECRET_KEY && process.env.TENCENTCLOUD_REGION) && hasStorage,
     walletLedger: true,
     payments: false,
@@ -930,63 +904,34 @@ app.post("/v1/ai/image", { config: { rateLimit: { max: 3, timeWindow: "1 minute"
   const storage = getStorageClient();
   const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
   if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "图片存储尚未配置。" });
-  const provider = process.env.XIA_XIAOJI_AI_PROVIDER ?? "cloudbase";
+  const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
+  const token = process.env.NEON_AI_GATEWAY_TOKEN;
+  if (!baseUrl || !token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
   try {
-    let imageUrl = "";
-    if (provider === "cloudbase") {
-      if (!process.env.CLOUDBASE_ENV_ID || !process.env.TENCENTCLOUD_SECRET_ID || !process.env.TENCENTCLOUD_SECRET_KEY) {
-        return reply.code(503).send({ error: "AI_NOT_CONFIGURED", message: "CloudBase AI 尚未配置环境 ID 和腾讯云 API 密钥。" });
-      }
-      const modelName = "hy-image-v3.5-preview";
-      if (!await ensureCloudBaseModelEnabled(modelName)) return reply.code(503).send({ error: "AI_IMAGE_MODEL_NOT_ENABLED", message: "请先在 CloudBase AI 模型管理中启用混元生图模型。" });
-      const ai = await getCloudBaseAi();
-      if (!ai) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
-      const result = await ai.createImageModel("cloudbase").generateImage({
-        model: modelName,
-        prompt: parsed.data.prompt,
-        size: parsed.data.size,
-        revise: { value: true }
-      });
-      imageUrl = result.data?.[0]?.url ?? "";
-    } else if (provider === "neon") {
-      const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
-      const token = process.env.NEON_AI_GATEWAY_TOKEN;
-      if (!baseUrl || !token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
-      const response = await fetch((baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl) + "/openai/v1/responses", {
-        method: "POST",
-        headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
-        body: JSON.stringify({ model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini", input: parsed.data.prompt, stream: true, tools: [{ type: "image_generation", model: "gpt-image-2", action: "generate", size: parsed.data.size, quality: "medium" }] }),
-        signal: AbortSignal.timeout(120000)
-      });
-      if (!response.ok) return reply.code(502).send({ error: "AI_IMAGE_FAILED" });
-      const streamBody = await response.text();
-      let imageBase64 = "";
-      for (const line of streamBody.split("\\n")) {
-        if (!line.startsWith("data: ")) continue;
-        const payload = line.slice(6).trim();
-        if (!payload || payload === "[DONE]") continue;
-        try {
-          const event = JSON.parse(payload) as { type?: string; response?: { output?: Array<{ type?: string; result?: string }> } };
-          if (event.type === "response.completed") imageBase64 = event.response?.output?.find((item) => item.type === "image_generation_call")?.result ?? "";
-        } catch {}
-      }
-      if (!imageBase64) return reply.code(502).send({ error: "AI_IMAGE_EMPTY" });
-      const bytes = Buffer.from(imageBase64, "base64");
-      if (!bytes.length || bytes.length > 15 * 1024 * 1024) return reply.code(502).send({ error: "AI_IMAGE_SIZE" });
-      const key = "users/" + userId + "/generated/" + crypto.randomUUID() + ".png";
-      await storage.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: "image/png" }));
-      return reply.code(201).send({ key, size: bytes.length, contentType: "image/png" });
-    } else {
-      return reply.code(503).send({ error: "AI_PROVIDER_INVALID" });
+    const response = await fetch((baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl) + "/openai/v1/responses", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini", input: parsed.data.prompt, stream: true, tools: [{ type: "image_generation", model: "gpt-image-2", action: "generate", size: parsed.data.size, quality: "medium" }] }),
+      signal: AbortSignal.timeout(120000)
+    });
+    if (!response.ok) return reply.code(502).send({ error: "AI_IMAGE_FAILED" });
+    const streamBody = await response.text();
+    let imageBase64 = "";
+    for (const line of streamBody.split("\\n")) {
+      if (!line.startsWith("data: ")) continue;
+      const payload = line.slice(6).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        const event = JSON.parse(payload) as { type?: string; response?: { output?: Array<{ type?: string; result?: string }> } };
+        if (event.type === "response.completed") imageBase64 = event.response?.output?.find((item) => item.type === "image_generation_call")?.result ?? "";
+      } catch {}
     }
-    if (!imageUrl.startsWith("https://")) return reply.code(502).send({ error: "AI_IMAGE_EMPTY", message: "图片生成服务没有返回有效图片。" });
-    const imageResponse = await fetch(imageUrl, { signal: AbortSignal.timeout(90000) });
-    if (!imageResponse.ok) throw new Error("AI_IMAGE_DOWNLOAD_FAILED");
-    const imageBytes = Buffer.from(await imageResponse.arrayBuffer());
-    if (imageBytes.length === 0 || imageBytes.length > 15 * 1024 * 1024) return reply.code(502).send({ error: "AI_IMAGE_SIZE" });
+    if (!imageBase64) return reply.code(502).send({ error: "AI_IMAGE_EMPTY" });
+    const bytes = Buffer.from(imageBase64, "base64");
+    if (!bytes.length || bytes.length > 15 * 1024 * 1024) return reply.code(502).send({ error: "AI_IMAGE_SIZE" });
     const key = "users/" + userId + "/generated/" + crypto.randomUUID() + ".png";
-    await storage.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: imageBytes, ContentType: "image/png" }));
-    return reply.code(201).send({ key, size: imageBytes.length, contentType: "image/png" });
+    await storage.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: "image/png" }));
+    return reply.code(201).send({ key, size: bytes.length, contentType: "image/png" });
   } catch (error) {
     request.log.warn({ error }, "AI image generation failed");
     return reply.code(502).send({ error: "AI_IMAGE_REQUEST_FAILED", message: "图片生成失败，请检查模型是否启用及剩余资源点。" });
@@ -1106,37 +1051,21 @@ app.post("/v1/ai/chat", { config: { rateLimit: { max: 20, timeWindow: "1 minute"
     ...(parsed.data.history ?? []).slice(-20),
     { role: "user" as const, content: parsed.data.prompt }
   ];
-  const provider = process.env.XIA_XIAOJI_AI_PROVIDER ?? "cloudbase";
+  const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
+  const token = process.env.NEON_AI_GATEWAY_TOKEN;
+  if (!baseUrl || !token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
   try {
-    if (provider === "cloudbase") {
-      if (!process.env.CLOUDBASE_ENV_ID || !process.env.TENCENTCLOUD_SECRET_ID || !process.env.TENCENTCLOUD_SECRET_KEY) {
-        return reply.code(503).send({ error: "AI_NOT_CONFIGURED", message: "CloudBase AI 尚未配置环境 ID 和腾讯云 API 密钥。" });
-      }
-      const modelName = process.env.CLOUDBASE_TEXT_MODEL ?? "hy4";
-      if (!await ensureCloudBaseModelEnabled(modelName)) return reply.code(503).send({ error: "AI_MODEL_NOT_ENABLED", message: "CloudBase 环境尚未启用所选模型，请先在 AI 模型管理中启用。" });
-      const ai = await getCloudBaseAi();
-      if (!ai) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
-      const result = await ai.createModel("cloudbase").generateText({ model: modelName, messages });
-      if (!result.text) return reply.code(502).send({ error: "AI_EMPTY_RESPONSE", message: "AI 暂时没有返回内容，请重试。" });
-      return { answer: result.text, model: modelName, usage: result.usage };
-    }
-    if (provider === "neon") {
-      const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
-      const token = process.env.NEON_AI_GATEWAY_TOKEN;
-      if (!baseUrl || !token) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
-      const response = await fetch((baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl) + "/v1/chat/completions", {
-        method: "POST",
-        headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
-        body: JSON.stringify({ model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini", messages, temperature: 0.7, max_tokens: 1800 }),
-        signal: AbortSignal.timeout(45000)
-      });
-      const result = await response.json() as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
-      if (!response.ok) return reply.code(502).send({ error: "AI_UPSTREAM_ERROR", message: "AI 服务暂时不可用，请稍后重试。" });
-      const answer = result.choices?.[0]?.message?.content;
-      if (!answer) return reply.code(502).send({ error: "AI_EMPTY_RESPONSE" });
-      return { answer, model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini" };
-    }
-    return reply.code(503).send({ error: "AI_PROVIDER_INVALID" });
+    const response = await fetch((baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl) + "/v1/chat/completions", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini", messages, temperature: 0.7, max_tokens: 1800 }),
+      signal: AbortSignal.timeout(45000)
+    });
+    const result = await response.json() as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
+    if (!response.ok) return reply.code(502).send({ error: "AI_UPSTREAM_ERROR", message: "AI 服务暂时不可用，请稍后重试。" });
+    const answer = result.choices?.[0]?.message?.content;
+    if (!answer) return reply.code(502).send({ error: "AI_EMPTY_RESPONSE" });
+    return { answer, model: process.env.XIA_XIAOJI_AI_MODEL ?? "gpt-5-mini" };
   } catch (error) {
     request.log.warn({ error }, "AI generation failed");
     return reply.code(502).send({ error: "AI_REQUEST_FAILED", message: "AI 请求失败，请检查模型开通状态和可用额度。" });
