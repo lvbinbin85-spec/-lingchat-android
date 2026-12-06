@@ -9,18 +9,32 @@
 - Neon AI Gateway：AI 问答、总结、翻译、智能回复；AI 图片生成使用 Responses API 图像工具。
 - Render：托管后端 API。
 
-## AI 视频生成（腾讯云媒体处理 MPS）
+## AI 问答与生图（CloudBase 内置模型）
 
-后端已实现 TC3-HMAC-SHA256 签名、混元 1.5 任务提交、状态轮询，以及把短期视频结果转存到 Neon 私有对象存储。
+后端优先使用 CloudBase 内置模型，避免默认消耗独立 Neon AI Gateway 额度。需要在 Render 配置：
 
-需要在 Render 后端服务配置：
+- `CLOUDBASE_ENV_ID`：用户的 CloudBase 环境 ID
+- `TENCENTCLOUD_SECRET_ID`
+- `TENCENTCLOUD_SECRET_KEY`
+- `XIA_XIAOJI_AI_PROVIDER=cloudbase`
+- 可选 `CLOUDBASE_TEXT_MODEL=hy4`（默认 `hy4`）
+
+还需在 CloudBase 控制台启用 `cloudbase` 模型分组中的目标文本模型，以及 `hy-image-v3.5-preview` 生图模型。后端每次调用前会核对模型是否已启用，不会擅自替用户开启模型。图片生成返回的临时 URL 会立即转存到 Neon 私有对象存储。
+
+CloudBase 免费体验环境的资源点额度有限；资源点耗尽或环境到期时服务会受限。不要开启超限按量计费，先使用体验额度并观察实际消耗。
+
+## AI 视频生成（腾讯云媒体处理 MPS，可选付费服务）
+
+后端已实现腾讯云 MPS 混元 1.5 任务提交、状态轮询和结果转存，但 MPS 是独立视频服务，不应假定 CloudBase 的 3000 资源点可以抵扣它。
+
+默认保持关闭。只有在明确确认账户已开通 MPS、了解计费并同意启用后，才可在 Render 设置：
 
 - `TENCENTCLOUD_SECRET_ID`
 - `TENCENTCLOUD_SECRET_KEY`
 - `TENCENTCLOUD_REGION`（可选，默认 `ap-guangzhou`）
+- `XIA_XIAOJI_ALLOW_PAID_VIDEO=true`（必须明确启用）
 
-还需要在腾讯云账户开通媒体处理 MPS AIGC 生视频服务，并确认体验额度或计费额度。未配置密钥时，接口会返回明确的未配置状态，不会伪造生成结果。
-
+未设置最后一个开关时，服务端会拒绝创建视频任务，不会产生视频调用费用。
 ## 支付与钱包
 
 钱包余额和账单读取、数据库账本已经建立。真实充值、提现、转账、红包、银行卡绑定还需要：
