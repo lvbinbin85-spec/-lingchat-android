@@ -1346,6 +1346,7 @@ private fun MomentCard(moment: Moment, onLike: () -> Unit, onComment: () -> Unit
 @Composable
 private fun AssistantScreen(session: CloudSession) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var aiError by remember { mutableStateOf("") }
