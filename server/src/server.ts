@@ -378,7 +378,7 @@ app.post("/v1/conversations", async (request, reply) => {
       members: { create: participantIds.map((memberId) => ({ userId: memberId, role: memberId === userId ? "ADMIN" : "MEMBER" })) }
     },
     include: {
-      members: { include: { user: { select: { id: true, displayName: true } } } }
+      members: { include: { user: { select: { id: true, displayName: true, avatarUrl: true } } } }
     }
   });
   return reply.code(201).send({ conversation });
@@ -390,7 +390,7 @@ app.get("/v1/conversations", async (request, reply) => {
   const conversations = await prisma.conversation.findMany({
     where: { members: { some: { userId } } },
     include: {
-      members: { include: { user: { select: { id: true, displayName: true } } } },
+      members: { include: { user: { select: { id: true, displayName: true, avatarUrl: true } } } },
       messages: { orderBy: { createdAt: "desc" }, take: 1 }
     },
     orderBy: { updatedAt: "desc" },
@@ -461,7 +461,7 @@ app.get("/v1/messages/search", async (request, reply) => {
       sender: { select: { id: true, displayName: true } },
       conversation: {
         include: {
-          members: { include: { user: { select: { id: true, displayName: true } } } }
+          members: { include: { user: { select: { id: true, displayName: true, avatarUrl: true } } } }
         }
       }
     },
@@ -728,7 +728,7 @@ app.post("/v1/conversations/:conversationId/members", async (request, reply) => 
   });
   const members = await prisma.conversationMember.findMany({
     where: { conversationId },
-    include: { user: { select: { id: true, displayName: true, identifier: true } } },
+    include: { user: { select: { id: true, displayName: true, identifier: true, avatarUrl: true } } },
     orderBy: { joinedAt: "asc" }
   });
   return { members };
@@ -787,7 +787,7 @@ app.get("/v1/moments", async (request, reply) => {
       comments: {
         take: 30,
         orderBy: { createdAt: "asc" },
-        include: { user: { select: { id: true, displayName: true } } }
+        include: { user: { select: { id: true, displayName: true, avatarUrl: true } } }
       },
       _count: { select: { likes: true, comments: true } }
     },
@@ -847,7 +847,7 @@ app.post("/v1/moments/:momentId/comments", async (request, reply) => {
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
   const comment = await prisma.momentComment.create({
     data: { momentId, userId, content: parsed.data.content },
-    include: { user: { select: { id: true, displayName: true } } }
+    include: { user: { select: { id: true, displayName: true, avatarUrl: true } } }
   }).catch(() => null);
   if (!comment) return reply.code(404).send({ error: "MOMENT_NOT_FOUND" });
   return reply.code(201).send({ comment });
