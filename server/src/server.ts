@@ -411,6 +411,49 @@ app.get("/v1/conversations", async (request, reply) => {
   return { conversations: withUnreadCounts };
 });
 
+app.delete("/v1/conversations/:conversationId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const conversationId = (request.params as { conversationId: string }).conversationId;
+
+  const result = await prisma.$transaction(async (tx) => {
+    const currentMember = await tx.conversationMember.findUnique({
+      where: { conversationId_userId: { conversationId, userId } },
+      include: { conversation: true }
+    });
+    if (!currentMember) return { error: "CONVERSATION_NOT_FOUND" as const };
+
+    const remainingMembers = await tx.conversationMember.findMany({
+      where: { conversationId, userId: { not: userId } },
+      orderBy: { joinedAt: "asc" }
+    });
+
+    // When the last group administrator leaves, promote the oldest remaining member.
+    if (currentMember.conversation.isGroup && currentMember.role === "ADMIN" && remainingMembers.length > 0) {
+      const hasOtherAdmin = remainingMembers.some((member) => member.role === "ADMIN");
+      if (!hasOtherAdmin) {
+        await tx.conversationMember.update({
+          where: { id: remainingMembers[0].id },
+          data: { role: "ADMIN" }
+        });
+      }
+    }
+
+    await tx.conversationMember.delete({ where: { id: currentMember.id } });
+    if (remainingMembers.length === 0) {
+      await tx.conversation.delete({ where: { id: conversationId } });
+    }
+    return {
+      success: true as const,
+      deletedForMe: true as const,
+      conversationDeleted: remainingMembers.length === 0
+    };
+  });
+
+  if ("error" in result) return reply.code(404).send({ error: result.error });
+  return result;
+});
+
 app.get("/v1/conversations/:conversationId/messages", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
