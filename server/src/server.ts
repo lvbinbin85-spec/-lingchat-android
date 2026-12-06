@@ -722,7 +722,15 @@ app.get("/v1/media/download-url", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const query = z.string().min(1).max(500).safeParse((request.query as { key?: string }).key ?? "");
-  if (!query.success || !query.data.startsWith("users/" + userId + "/")) return reply.code(404).send({ error: "MEDIA_NOT_FOUND" });
+  if (!query.success) return reply.code(404).send({ error: "MEDIA_NOT_FOUND" });
+  const keyOwnerId = query.data.split("/")[1];
+  const message = await prisma.message.findFirst({
+    where: {
+      content: { contains: query.data },
+      conversation: { members: { some: { userId } } }
+    }
+  });
+  if (!message || message.senderId !== keyOwnerId) return reply.code(404).send({ error: "MEDIA_NOT_FOUND" });
   const client = getStorageClient();
   const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
   if (!client || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED" });
