@@ -894,6 +894,93 @@ app.post("/v1/ai/image", { config: { rateLimit: { max: 3, timeWindow: "1 minute"
     return reply.code(502).send({ error: "AI_IMAGE_REQUEST_FAILED", message: "图片生成请求失败，请稍后重试。" });
   }
 });
+const aiVideoSchema = z.object({
+  prompt: z.string().trim().min(3).max(2000),
+  duration: z.union([z.literal(5), z.literal(10)]).default(5),
+  aspectRatio: z.enum(["16:9", "9:16", "1:1"]).default("16:9"),
+  imageUrl: z.string().url().refine((value) => value.startsWith("https://")).optional(),
+  negativePrompt: z.string().trim().max(500).optional()
+});
+
+app.post("/v1/ai/video", { config: { rateLimit: { max: 1, timeWindow: "1 minute" } } }, async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = aiVideoSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", message: "视频参数不正确。" });
+  if (!process.env.TENCENTCLOUD_SECRET_ID || !process.env.TENCENTCLOUD_SECRET_KEY) return reply.code(503).send({ error: "VIDEO_PROVIDER_NOT_CONFIGURED", message: "腾讯云视频生成服务尚未配置。" });
+  const storage = getStorageClient();
+  const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+  if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "视频存储尚未配置。" });
+  const activeJobs = await prisma.videoGenerationJob.count({ where: { userId, status: { in: ["WAIT", "RUN"] } } });
+  if (activeJobs >= 1) return reply.code(429).send({ error: "VIDEO_JOB_ACTIVE", message: "已有视频正在生成，请完成后再提交。" });
+  try {
+    const params: Record<string, unknown> = {
+      ModelName: "Hunyuan",
+      ModelVersion: "1.5",
+      Prompt: parsed.data.prompt,
+      NegativePrompt: parsed.data.negativePrompt,
+      EnhancePrompt: true,
+      Duration: parsed.data.duration,
+      ExtraParameters: { Resolution: "720P", AspectRatio: parsed.data.aspectRatio }
+    };
+    if (parsed.data.imageUrl) params.ImageUrl = parsed.data.imageUrl;
+    const result = await callTencentMps("CreateAigcVideoTask", params);
+    const providerTaskId = String(result.TaskId ?? "");
+    if (!providerTaskId) return reply.code(502).send({ error: "VIDEO_TASK_CREATE_FAILED", message: "视频任务未成功创建。" });
+    const job = await prisma.videoGenerationJob.create({
+      data: {
+        userId, providerTaskId, prompt: parsed.data.prompt, modelName: "Hunyuan", modelVersion: "1.5",
+        duration: parsed.data.duration, aspectRatio: parsed.data.aspectRatio, resolution: "720P", status: "WAIT"
+      }
+    });
+    return reply.code(202).send({ job: { id: job.id, status: job.status, duration: job.duration, aspectRatio: job.aspectRatio } });
+  } catch (error) {
+    request.log.warn({ error }, "Tencent MPS video task creation failed");
+    return reply.code(502).send({ error: "VIDEO_TASK_CREATE_FAILED", message: "腾讯云暂时无法创建视频任务，请检查服务开通与额度。" });
+  }
+});
+
+app.get("/v1/ai/video/:jobId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const jobId = (request.params as { jobId: string }).jobId;
+  let job = await prisma.videoGenerationJob.findFirst({ where: { id: jobId, userId } });
+  if (!job) return reply.code(404).send({ error: "VIDEO_JOB_NOT_FOUND" });
+  if (job.status === "WAIT" || job.status === "RUN") {
+    try {
+      const result = await callTencentMps("DescribeAigcVideoTask", { TaskId: job.providerTaskId });
+      const status = String(result.Status ?? "RUN");
+      if (status === "DONE") {
+        const videoUrl = Array.isArray(result.VideoUrls) ? String(result.VideoUrls[0] ?? "") : "";
+        if (!videoUrl) throw new Error("VIDEO_URL_MISSING");
+        const videoResponse = await fetch(videoUrl, { signal: AbortSignal.timeout(120000) });
+        if (!videoResponse.ok) throw new Error("VIDEO_DOWNLOAD_FAILED");
+        const bytes = Buffer.from(await videoResponse.arrayBuffer());
+        if (bytes.length === 0 || bytes.length > 180 * 1024 * 1024) throw new Error("VIDEO_FILE_SIZE_INVALID");
+        const storage = getStorageClient();
+        const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+        if (!storage || !bucket) throw new Error("STORAGE_NOT_CONFIGURED");
+        const key = "users/" + userId + "/generated/" + crypto.randomUUID() + ".mp4";
+        await storage.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: "video/mp4" }));
+        job = await prisma.videoGenerationJob.update({ where: { id: job.id }, data: { status: "DONE", videoObjectKey: key } });
+      } else if (status === "FAIL") {
+        job = await prisma.videoGenerationJob.update({ where: { id: job.id }, data: { status: "FAIL", failureMessage: String(result.Message ?? "视频生成失败").slice(0, 500) } });
+      } else {
+        job = await prisma.videoGenerationJob.update({ where: { id: job.id }, data: { status: status === "WAIT" ? "WAIT" : "RUN" } });
+      }
+    } catch (error) {
+      request.log.warn({ error, jobId }, "Tencent MPS video status query failed");
+      return reply.code(502).send({ error: "VIDEO_STATUS_FAILED", message: "查询视频进度失败，请稍后重试。" });
+    }
+  }
+  let downloadUrl: string | null = null;
+  if (job.status === "DONE" && job.videoObjectKey) {
+    const storage = getStorageClient();
+    const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+    if (storage && bucket) downloadUrl = await getSignedUrl(storage, new GetObjectCommand({ Bucket: bucket, Key: job.videoObjectKey }), { expiresIn: 3600 });
+  }
+  return { job: { id: job.id, status: job.status, duration: job.duration, aspectRatio: job.aspectRatio, resolution: job.resolution, downloadUrl, failureMessage: job.failureMessage } };
+});
 const aiChatSchema = z.object({
   prompt: z.string().trim().min(1).max(8000),
   mode: z.enum(["chat", "summary", "translate", "smart_reply"]).default("chat"),
