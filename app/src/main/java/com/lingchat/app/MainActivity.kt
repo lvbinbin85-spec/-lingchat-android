@@ -3133,7 +3133,199 @@ private fun ProfileRow(title: String, subtitle: String, symbol: String, onClick:
 }
 
 @Composable
-private fun ProfileEditorScreen(session: CloudSession, onBack: () -> Unit, onSaved: (String) -> Unit) {
+private data class PreparedAvatar(val bitmap: Bitmap, val jpegBytes: ByteArray)
+
+private fun prepareAvatarUpload(context: Context, uri: Uri): PreparedAvatar {
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+        ?: throw IllegalStateException("无法读取所选图片")
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalStateException("图片格式无法识别")
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1280) sample *= 2
+    val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+    val bitmap = context.contentResolver.openInputStream(uri)?.use {
+        android.graphics.BitmapFactory.decodeStream(it, null, options)
+    } ?: throw IllegalStateException("图片解码失败")
+    val output = java.io.ByteArrayOutputStream()
+    var quality = 88
+    bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+    while (output.size() > 4 * 1024 * 1024 && quality > 58) {
+        output.reset()
+        quality -= 8
+        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+    }
+    if (output.size() > 4 * 1024 * 1024) throw IllegalStateException("头像图片过大，请选择较小的图片")
+    return PreparedAvatar(bitmap, output.toByteArray())
+}
+
+@Composable
+private fun ProfileEditorScreen(
+    session: CloudSession,
+    onBack: () -> Unit,
+    onSaved: (String, String, String?) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var displayName by remember(session.userId) { mutableStateOf(session.displayName) }
+    var bio by remember(session.userId) { mutableStateOf(session.bio) }
+    var avatarUrl by remember(session.userId) { mutableStateOf(session.avatarUrl) }
+    var selectedAvatar by remember { mutableStateOf<Bitmap?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var saving by remember { mutableStateOf(false) }
+    var uploadingAvatar by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && !uploadingAvatar && !saving) {
+            scope.launch {
+                uploadingAvatar = true
+                notice = "正在处理头像图片…"
+                try {
+                    val prepared = withContext(Dispatchers.IO) { prepareAvatarUpload(context, uri) }
+                    val signed = cloudRequest(
+                        "/v1/media/upload-url",
+                        session.accessToken,
+                        "POST",
+                        JSONObject()
+                            .put("fileName", "profile-avatar.jpg")
+                            .put("contentType", "image/jpeg")
+                            .put("size", prepared.jpegBytes.size)
+                    )
+                    val uploadUrl = signed.getString("uploadUrl")
+                    val key = signed.getString("key")
+                    withContext(Dispatchers.IO) {
+                        val connection = java.net.URL(uploadUrl).openConnection() as java.net.HttpURLConnection
+                        try {
+                            connection.requestMethod = "PUT"
+                            connection.connectTimeout = 20000
+                            connection.readTimeout = 60000
+                            connection.doOutput = true
+                            connection.setRequestProperty("Content-Type", "image/jpeg")
+                            connection.setFixedLengthStreamingMode(prepared.jpegBytes.size)
+                            connection.outputStream.use { it.write(prepared.jpegBytes) }
+                            if (connection.responseCode !in 200..299) throw IllegalStateException("头像上传失败")
+                        } finally {
+                            connection.disconnect()
+                        }
+                    }
+                    avatarUrl = API_BASE_URL + "/v1/users/" + session.userId + "/avatar?key=" +
+                        java.net.URLEncoder.encode(key, "UTF-8")
+                    selectedAvatar = prepared.bitmap
+                    notice = "头像已上传，保存资料后生效"
+                } catch (e: Exception) {
+                    notice = e.message ?: "头像上传失败"
+                } finally {
+                    uploadingAvatar = false
+                }
+            }
+        }
+    }
+    LaunchedEffect(session.accessToken) {
+        try {
+            val data = cloudRequest("/v1/me", session.accessToken).optJSONObject("user")
+            if (data != null) {
+                displayName = data.optString("displayName", session.displayName)
+                bio = data.optString("bio", session.bio)
+                avatarUrl = data.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
+            }
+        } catch (e: Exception) {
+            notice = e.message ?: "资料加载失败"
+        } finally {
+            loading = false
+        }
+    }
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar("个人资料", "返回", onRight = onBack, showBack = true, onBack = onBack)
+        Column(
+            Modifier.fillMaxWidth().weight(1f).background(White).padding(horizontal = 18.dp, vertical = 16.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(
+                    displayName,
+                    76,
+                    avatarColor(session.userId),
+                    imageUrl = avatarUrl,
+                    accessToken = session.accessToken,
+                    bitmapOverride = selectedAvatar
+                )
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(displayName.ifBlank { "夏小集用户" }, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text("更换头像，让好友更容易认出你", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(enabled = !uploadingAvatar && !saving, onClick = { avatarPicker.launch("image/*") }) {
+                            Text(if (uploadingAvatar) "上传中…" else "更换头像")
+                        }
+                        if (avatarUrl != null || selectedAvatar != null) {
+                            TextButton(enabled = !uploadingAvatar && !saving, onClick = {
+                                avatarUrl = null
+                                selectedAvatar = null
+                                notice = "已选择移除头像，保存资料后生效"
+                            }) { Text("移除", color = Color(0xFFD17A70)) }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            Text("昵称", color = Sub, fontSize = 12.sp)
+            OutlinedTextField(
+                value = displayName,
+                onValueChange = { displayName = it.take(32) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("输入昵称") },
+                supportingText = { Text("${displayName.length}/32") }
+            )
+            Spacer(Modifier.height(14.dp))
+            Text("个性签名", color = Sub, fontSize = 12.sp)
+            OutlinedTextField(
+                value = bio,
+                onValueChange = { bio = it.take(300) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 104.dp),
+                maxLines = 5,
+                placeholder = { Text("写一句介绍自己…") },
+                supportingText = { Text("${bio.length}/300") }
+            )
+            Spacer(Modifier.height(14.dp))
+            Text("夏小集号：${session.identifier}", color = Sub, fontSize = 12.sp)
+            Text("头像、昵称和个性签名会同步到云端好友资料。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+            if (notice.isNotBlank()) {
+                Text(notice, color = if (notice.contains("失败")) Color(0xFFD84A43) else Green, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+            }
+            Spacer(Modifier.height(14.dp))
+            Button(
+                enabled = !loading && !saving && !uploadingAvatar && displayName.isNotBlank(),
+                onClick = {
+                    saving = true
+                    scope.launch {
+                        try {
+                            cloudRequest(
+                                "/v1/me",
+                                session.accessToken,
+                                "PATCH",
+                                JSONObject()
+                                    .put("displayName", displayName.trim())
+                                    .put("bio", bio.trim())
+                                    .put("avatarUrl", avatarUrl ?: JSONObject.NULL)
+                            )
+                            onSaved(displayName.trim(), bio.trim(), avatarUrl)
+                        } catch (e: Exception) {
+                            notice = e.message ?: "保存失败"
+                        } finally {
+                            saving = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text(if (saving) "保存中…" else "保存个人资料")
+            }
+            Spacer(Modifier.height(8.dp))
+            Text("资料更新后，聊天列表、好友列表和个人空间会使用新资料。", color = Sub, fontSize = 10.sp)
+        }
+    }
+}
+
+
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var displayName by remember { mutableStateOf(session.displayName) }
     var bio by remember { mutableStateOf("") }
