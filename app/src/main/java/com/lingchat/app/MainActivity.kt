@@ -1454,7 +1454,7 @@ private fun AssistantScreen(session: CloudSession) {
     if (showVideoConfirm) AlertDialog(
         onDismissRequest = { showVideoConfirm = false },
         title = { Text("确认生成 AI 视频") },
-        text = { Text("将调用腾讯云媒体处理的混元 1.5 模型，生成 ${videoDuration} 秒、${videoAspectRatio}、720P 视频。任务可能消耗体验额度或产生费用；请先确认腾讯云账户已开通服务并了解当前价格。") },
+        text = { Text("将调用腾讯云混元 1.5 生成 ${videoDuration} 秒、${videoAspectRatio}、720P 视频。当前公开参考价约 ¥0.30/秒，预计 ¥${String.format("%.2f", videoDuration * 0.30)}；体验额度可抵扣，最终以账户实际计费为准。") },
         confirmButton = {
             TextButton(enabled = !sending, onClick = {
                 showVideoConfirm = false
