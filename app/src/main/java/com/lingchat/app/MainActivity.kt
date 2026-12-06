@@ -1686,6 +1686,16 @@ private fun ChatScreen(
                             } catch (e: Exception) { chatError = e.message ?: "收藏失败" }
                         }
                     },
+                    onOpenAttachment = if (!message.attachmentKey.isNullOrBlank()) ({
+                        scope.launch {
+                            try {
+                                val result = cloudRequest("/v1/media/download-url?key=" + java.net.URLEncoder.encode(message.attachmentKey, "UTF-8"), session.accessToken)
+                                val url = result.getString("url")
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                context.startActivity(intent)
+                            } catch (e: Exception) { chatError = e.message ?: "附件打开失败" }
+                        }
+                    }) else null,
                     onRecall = if (message.fromMe && !message.id.isNullOrBlank() && message.text != "你撤回了一条消息") ({
                         scope.launch {
                             try {
@@ -1741,7 +1751,7 @@ private fun ChatScreen(
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null, onRecall: (() -> Unit)? = null) {
+private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null, onRecall: (() -> Unit)? = null, onOpenAttachment: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
         if (!message.fromMe) {
             Avatar("夏", 34, Color(0xFFB7C5D8))
@@ -1755,7 +1765,7 @@ private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null
                 color = if (message.fromMe) Color(0xFF95EC69) else White,
                 shape = RoundedCornerShape(7.dp)
             ) {
-                Text(message.text, color = Ink, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp))
+                Text(message.text, color = Ink, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.clickable(enabled = onOpenAttachment != null) { onOpenAttachment?.invoke() }.padding(horizontal = 11.dp, vertical = 9.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(message.time, color = Color(0xFFB7BBC0), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
@@ -2120,6 +2130,17 @@ private fun encodeMessages(items: Map<String, List<ChatMessage>>): String {
     return root.toString()
 }
 
+
+private fun parseMessageContent(content: String, type: String): Pair<String, String?> {
+    if (type !in setOf("IMAGE", "VOICE", "FILE") || !content.startsWith("[[media:") || !content.endsWith("]]")) return content to null
+    val body = content.removePrefix("[[media:").removeSuffix("]]")
+    val separator = body.indexOf("|")
+    if (separator <= 0) return content to null
+    val key = body.substring(0, separator)
+    val name = body.substring(separator + 1)
+    val label = when (type) { "IMAGE" -> "图片"; "VOICE" -> "语音"; else -> "文件" }
+    return "$label：$name" to key
+}
 
 private fun parseCloudMoment(item: JSONObject): Moment {
     val author = item.optJSONObject("author")
