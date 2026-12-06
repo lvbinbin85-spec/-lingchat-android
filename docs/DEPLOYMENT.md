@@ -12,9 +12,11 @@
 
 ## 数据库迁移保护
 
-当前仓库包含迁移 `20261207000000_remove_wallet`，其 SQL 会删除 `WalletTransaction` 和 `WalletAccount` 两张表。生产库曾存在钱包账户记录，因此该迁移属于数据破坏性变更。
+当前仓库包含迁移 `20261207000000_remove_wallet`，SQL 为 `DROP TABLE IF EXISTS`，用于删除 `WalletTransaction` 和 `WalletAccount` 两张旧表。
 
-在获得可验证的生产备份、确认钱包数据保留/归档方案，并在隔离分支验证迁移之前，不得对生产库执行该迁移或触发会自动执行迁移的部署。生产发布前应复核迁移 SQL、Prisma schema 和应用兼容性。
+**本次生产变更已执行：** 已先创建手动快照 `xiaxiaoji-pre-0.8.0-upgrade-backup`，并在独立 Neon 分支验证迁移，再按用户授权删除生产库两张旧表。复核时两张表均不存在。生产 `_prisma_migrations` 尚未登记 `20261207000000_remove_wallet`；下一次服务部署会运行 Docker 启动命令中的 `npx prisma migrate deploy`，以幂等 SQL 补记迁移。部署后必须确认 Render 日志无迁移错误，并检查 `_prisma_migrations` 中该迁移已完成。
+
+今后任何新的破坏性迁移，仍须先创建可恢复备份、隔离分支验证和检查应用兼容性。
 
 ## Render 运行配置
 
