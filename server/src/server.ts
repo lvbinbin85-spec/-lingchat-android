@@ -1010,6 +1010,7 @@ app.get("/v1/ai/video/:jobId", async (request, reply) => {
   if (!job) return reply.code(404).send({ error: "VIDEO_JOB_NOT_FOUND" });
   const storage = getStorageClient();
   const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+  if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "视频存储尚未配置。" });
   if (job.status === "WAIT" || job.status === "RUN") {
     try {
       const model = job.modelName || process.env.AGNES_VIDEO_MODEL || "agnes-video-2.5-flash";
