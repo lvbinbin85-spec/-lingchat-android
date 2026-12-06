@@ -1605,10 +1605,28 @@ private fun AssistantScreen(session: CloudSession) {
                     try {
                         val payload = JSONObject().put("prompt", prompt).put("duration", videoDuration).put("aspectRatio", videoAspectRatio)
                         if (videoImageUrl.startsWith("https://")) payload.put("imageUrl", videoImageUrl.trim())
-                        val created = cloudRequest("/v1/ai/video", session.accessToken, "POST", payload).getJSONObject("job")
-                        val jobId = created.getString("id")
-                        messages = messages + ChatMessage("视频任务已提交，正在排队生成…", false, "现在")
+                        messages = messages + ChatMessage("正在连接视频生成服务…", false, "现在")
                         val progressIndex = messages.lastIndex
+                        val retryDelays = listOf(30_000L, 60_000L, 120_000L)
+                        var created: JSONObject? = null
+                        for (attempt in 0..retryDelays.size) {
+                            try {
+                                created = cloudRequest("/v1/ai/video", session.accessToken, "POST", payload).getJSONObject("job")
+                                break
+                            } catch (e: Exception) {
+                                val errorText = e.message ?: "视频生成暂时不可用"
+                                val upstreamBusy = errorText.contains("上游 HTTP 503") || errorText.contains("上游 HTTP 502")
+                                if (!upstreamBusy || attempt >= retryDelays.size) throw e
+                                val waitMs = retryDelays[attempt]
+                                val waitSeconds = waitMs / 1000
+                                val waiting = ChatMessage("视频服务当前繁忙，\${waitSeconds}秒后自动重试（\${attempt + 1}/3）…", false, "现在")
+                                messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = waiting }
+                                delay(waitMs)
+                            }
+                        }
+                        val createdJob = created ?: throw IllegalStateException("视频服务暂时繁忙，请稍后再试。")
+                        val jobId = createdJob.getString("id")
+                        messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = ChatMessage("视频任务已提交，正在排队生成…", false, "现在") }
                         var finished = false
                         for (attempt in 0 until 180) {
                             delay(5000)
