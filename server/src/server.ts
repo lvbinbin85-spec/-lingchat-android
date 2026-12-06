@@ -331,18 +331,20 @@ app.get("/v1/realtime", { websocket: true }, (socket, request) => {
     return;
   }
 
-  void app.jwt.verify<{ sub: string }>(authorization.slice(7)).then((payload) => {
+  try {
+    const payload = app.jwt.verify<{ sub: string }>(authorization.slice(7));
     const userId = payload.sub;
     if (!userId) {
       socket.close(1008, "Invalid token");
       return;
     }
+
     const sockets = connectedSockets.get(userId) ?? new Set();
     sockets.add(socket);
     connectedSockets.set(userId, sockets);
     socket.send(JSON.stringify({ type: "connection.ready" }));
 
-    socket.on("message", async (raw) => {
+    socket.on("message", async (raw: Buffer | string) => {
       try {
         const decoded = JSON.parse(raw.toString()) as unknown;
         const parsed = wsMessageSchema.safeParse(decoded);
@@ -369,7 +371,9 @@ app.get("/v1/realtime", { websocket: true }, (socket, request) => {
       current?.delete(socket);
       if (current?.size === 0) connectedSockets.delete(userId);
     });
-  }).catch(() => socket.close(1008, "Invalid token"));
+  } catch {
+    socket.close(1008, "Invalid token");
+  }
 });
 
 app.setErrorHandler((error, request, reply) => {
