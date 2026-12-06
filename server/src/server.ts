@@ -909,7 +909,7 @@ app.get("/v1/ai/capabilities", async (request, reply) => {
   return { capabilities: {
     aiChat: textModelEnabled,
     aiImage: imageModelEnabled && hasStorage,
-    aiVideo: process.env.XIA_XIAOJI_ALLOW_PAID_VIDEO === "true" && Boolean(process.env.TENCENTCLOUD_SECRET_ID && process.env.TENCENTCLOUD_SECRET_KEY) && hasStorage,
+    aiVideo: process.env.XIA_XIAOJI_ALLOW_PAID_VIDEO === "true" && Boolean(process.env.TENCENTCLOUD_SECRET_ID && process.env.TENCENTCLOUD_SECRET_KEY && process.env.TENCENTCLOUD_REGION) && hasStorage,
     walletLedger: true,
     payments: false,
     pushNotifications: false,
