@@ -155,12 +155,14 @@ private fun XiaXiaoJiApp() {
     var activeAccount by remember { mutableStateOf(loadCloudSession(prefs)) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
     var activeChat by remember { mutableStateOf<Conversation?>(null) }
+    var showGroupSettings by remember { mutableStateOf(false) }
     var showWallet by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
     val signedIn = activeAccount
     if (signedIn != null) {
-        BackHandler(enabled = activeChat != null || detailTitle != null || showWallet || selectedTab != MainTab.Messages) {
+        BackHandler(enabled = showGroupSettings || activeChat != null || detailTitle != null || showWallet || selectedTab != MainTab.Messages) {
             when {
+                showGroupSettings -> showGroupSettings = false
                 activeChat != null -> activeChat = null
                 detailTitle != null -> detailTitle = null
                 showWallet -> showWallet = false
@@ -225,12 +227,22 @@ private fun XiaXiaoJiApp() {
     LaunchedEffect(hiddenConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_hidden_conversations", hiddenConversationIds.toSet()).apply() }
 
     when {
+        activeChat != null && showGroupSettings -> GroupSettingsScreen(
+            conversation = activeChat!!,
+            session = signedIn,
+            onBack = { showGroupSettings = false },
+            onGroupUpdated = { updated ->
+                activeChat = updated
+                conversations = conversations.map { if (it.id == updated.id) updated else it }
+            }
+        )
         activeChat != null -> {
             ChatScreen(
                 conversation = activeChat!!,
                 initial = messagesByChat[activeChat!!.id] ?: emptyList(),
                 session = signedIn,
                 onBack = { activeChat = null },
+                onGroupSettings = { if (activeChat?.group == true) showGroupSettings = true },
                 onMessagesLoaded = { loaded -> messagesByChat = messagesByChat + (activeChat!!.id to loaded) },
                 onSend = { text, updated ->
                     messagesByChat = messagesByChat + (activeChat!!.id to updated)
@@ -1366,6 +1378,7 @@ private fun ChatScreen(
     initial: List<ChatMessage>,
     session: CloudSession,
     onBack: () -> Unit,
+    onGroupSettings: () -> Unit,
     onMessagesLoaded: (List<ChatMessage>) -> Unit,
     onSend: (String, List<ChatMessage>) -> Unit
 ) {
@@ -1426,7 +1439,12 @@ private fun ChatScreen(
         } catch (e: Exception) { chatError = e.message ?: "消息加载失败" }
     }
     Column(Modifier.fillMaxSize().background(AppBg)) {
-        TopBar(conversation.name, "···", onRight = { }, showBack = true, onBack = onBack)
+        var chatMenuExpanded by remember { mutableStateOf(false) }
+        TopBar(conversation.name, "···", onRight = { chatMenuExpanded = true }, showBack = true, onBack = onBack)
+        DropdownMenu(expanded = chatMenuExpanded, onDismissRequest = { chatMenuExpanded = false }) {
+            if (conversation.group) DropdownMenuItem(text = { Text("群聊设置") }, onClick = { chatMenuExpanded = false; onGroupSettings() })
+            else DropdownMenuItem(text = { Text("聊天信息") }, onClick = { chatMenuExpanded = false })
+        }
         DividerLine()
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
