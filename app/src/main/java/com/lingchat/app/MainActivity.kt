@@ -88,7 +88,7 @@ private data class ChatMessage(
 )
 
 private data class Moment(
-    val id: Int,
+    val id: String,
     val name: String,
     val avatar: String,
     val text: String,
@@ -191,6 +191,15 @@ private fun XiaXiaoJiApp() {
         } catch (e: Exception) { syncMessage = e.message ?: "云端同步失败" }
     }
     LaunchedEffect(moments, storagePrefix) { prefs.edit().putString(storagePrefix + "_moments", encodeMoments(moments)).apply() }
+    LaunchedEffect(signedIn.accessToken) {
+        try {
+            val data = cloudRequest("/v1/moments", signedIn.accessToken)
+            val array = data.optJSONArray("moments") ?: JSONArray()
+            moments = buildList {
+                for (i in 0 until array.length()) add(parseCloudMoment(array.getJSONObject(i)))
+            }
+        } catch (_: Exception) { syncMessage = "动态同步暂不可用，保留本机内容" }
+    }
     LaunchedEffect(pinnedConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_pinned_conversations", pinnedConversationIds.toSet()).apply() }
     LaunchedEffect(mutedConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_muted_conversations", mutedConversationIds.toSet()).apply() }
     LaunchedEffect(hiddenConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_hidden_conversations", hiddenConversationIds.toSet()).apply() }
@@ -253,6 +262,7 @@ private fun XiaXiaoJiApp() {
                         )
                         MainTab.Discover -> DiscoverScreen(
                             moments = moments,
+                            session = signedIn,
                             onMomentsChange = { moments = it },
                             onOpen = { detailTitle = it }
                         )
@@ -931,13 +941,17 @@ private fun ContactShortcut(title: String, symbol: String, onOpen: (String) -> U
 @Composable
 private fun DiscoverScreen(
     moments: List<Moment>,
+    session: CloudSession,
     onMomentsChange: (List<Moment>) -> Unit,
     onOpen: (String) -> Unit
 ) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var showPublish by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
-    var commentTarget by remember { mutableStateOf<Int?>(null) }
+    var commentTarget by remember { mutableStateOf<String?>(null) }
     var commentDraft by remember { mutableStateOf("") }
+    var actionError by remember { mutableStateOf("") }
+    var actionBusy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         TopBar("发现", "发表", onRight = { showPublish = true })
         LocalPreviewNote()
@@ -955,11 +969,24 @@ private fun DiscoverScreen(
                 Spacer(Modifier.height(12.dp))
                 Text("朋友圈动态", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
             }
+            item {
+                if (actionError.isNotBlank()) Text(actionError, color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            }
             items(moments, key = { it.id }) { moment ->
                 MomentCard(
                     moment = moment,
                     onLike = {
-                        onMomentsChange(moments.map { if (it.id == moment.id) it.copy(liked = !it.liked, likes = (it.likes + if (it.liked) -1 else 1).coerceAtLeast(0)) else it })
+                        if (!actionBusy && !moment.id.startsWith("local-")) {
+                            actionBusy = true
+                            scope.launch {
+                                try {
+                                    val result = cloudRequest("/v1/moments/${moment.id}/like", session.accessToken, "POST", JSONObject())
+                                    onMomentsChange(moments.map { if (it.id == moment.id) it.copy(liked = result.optBoolean("liked"), likes = result.optInt("likeCount")) else it })
+                                    actionError = ""
+                                } catch (e: Exception) { actionError = e.message ?: "点赞失败" }
+                                finally { actionBusy = false }
+                            }
+                        }
                     },
                     onComment = { commentTarget = moment.id }
                 )
@@ -981,8 +1008,20 @@ private fun DiscoverScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (draft.isNotBlank()) {
-                        onMomentsChange(listOf(Moment((moments.maxOfOrNull { it.id } ?: 0) + 1, "夏小集体验账号", "夏", draft.trim(), "刚刚")) + moments)
+                    if (draft.isNotBlank() && !actionBusy) {
+                        val content = draft.trim()
+                        actionBusy = true
+                        scope.launch {
+                            try {
+                                val result = cloudRequest("/v1/moments", session.accessToken, "POST", JSONObject().put("content", content))
+                                val item = result.getJSONObject("moment")
+                                val author = item.optJSONObject("author")
+                                val created = Moment(item.optString("id"), author?.optString("displayName") ?: session.displayName, author?.optString("displayName")?.take(1) ?: "我", item.optString("content"), "刚刚")
+                                onMomentsChange(listOf(created) + moments)
+                                actionError = ""
+                            } catch (e: Exception) { actionError = e.message ?: "发表失败" }
+                            finally { actionBusy = false }
+                        }
                     }
                     draft = ""
                     showPublish = false
@@ -1004,7 +1043,18 @@ private fun DiscoverScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (commentDraft.isNotBlank()) onMomentsChange(moments.map { if (it.id == target.id) it.copy(comments = it.comments + "我：${commentDraft.trim()}") else it })
+                    if (commentDraft.isNotBlank() && !actionBusy) {
+                        val content = commentDraft.trim()
+                        actionBusy = true
+                        scope.launch {
+                            try {
+                                cloudRequest("/v1/moments/${target.id}/comments", session.accessToken, "POST", JSONObject().put("content", content))
+                                onMomentsChange(moments.map { if (it.id == target.id) it.copy(comments = it.comments + "${session.displayName}：$content") else it })
+                                actionError = ""
+                            } catch (e: Exception) { actionError = e.message ?: "评论失败" }
+                            finally { actionBusy = false }
+                        }
+                    }
                     commentDraft = ""
                     commentTarget = null
                 }) { Text("发送", color = Green) }
@@ -1450,6 +1500,29 @@ private fun encodeMessages(items: Map<String, List<ChatMessage>>): String {
     return root.toString()
 }
 
+
+private fun parseCloudMoment(item: JSONObject): Moment {
+    val author = item.optJSONObject("author")
+    val commentArray = item.optJSONArray("comments") ?: JSONArray()
+    val comments = buildList {
+        for (i in 0 until commentArray.length()) {
+            val comment = commentArray.optJSONObject(i) ?: continue
+            val user = comment.optJSONObject("user")
+            add((user?.optString("displayName") ?: "用户") + "：" + comment.optString("content"))
+        }
+    }
+    return Moment(
+        id = item.optString("id"),
+        name = author?.optString("displayName") ?: "夏小集用户",
+        avatar = author?.optString("displayName")?.take(1) ?: "夏",
+        text = item.optString("content"),
+        time = item.optString("createdAt").take(16).replace("T", " "),
+        likes = item.optInt("likeCount"),
+        liked = item.optBoolean("likedByMe"),
+        comments = comments
+    )
+}
+
 private fun loadMoments(prefs: android.content.SharedPreferences, storageKey: String = "moments"): List<Moment> {
     val raw = prefs.getString(storageKey, null) ?: return initialMoments
     return runCatching {
@@ -1463,7 +1536,7 @@ private fun loadMoments(prefs: android.content.SharedPreferences, storageKey: St
                 }
                 add(
                     Moment(
-                        id = item.optInt("id"),
+                        id = item.optString("id", "local-$i"),
                         name = item.optString("name"),
                         avatar = item.optString("avatar"),
                         text = item.optString("text"),
@@ -1499,7 +1572,7 @@ private fun encodeMoments(items: List<Moment>): String {
 }
 
 private val initialMoments = listOf(
-    Moment(1, "林间晚风", "林", "把忙碌放慢一点，给生活留一点空白。", "今天 09:42", 3),
-    Moment(2, "小周", "周", "周末想去海边走走，看看日落。", "昨天 18:20", 6),
-    Moment(3, "夏小集体验账号", "夏", "不求满世界相识，只愿一颗真心相知。", "昨天 12:06", 2)
+    Moment("demo-1", "林间晚风", "林", "把忙碌放慢一点，给生活留一点空白。", "今天 09:42", 3),
+    Moment("demo-2", "小周", "周", "周末想去海边走走，看看日落。", "昨天 18:20", 6),
+    Moment("demo-3", "夏小集体验账号", "夏", "不求满世界相识，只愿一颗真心相知。", "昨天 12:06", 2)
 )
