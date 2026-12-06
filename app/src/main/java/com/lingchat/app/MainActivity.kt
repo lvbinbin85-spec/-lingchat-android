@@ -32,6 +32,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -2530,18 +2531,23 @@ private fun ChatScreen(
         if (chatError.isNotBlank()) Text(chatError, color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
         Row(
             Modifier.fillMaxWidth()
-                .background(White)
-                .padding(horizontal = 8.dp, vertical = 7.dp),
+                .background(Color(0xFF171C22))
+                .padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Familiar WeChat/QQ pattern: one left toggle switches between keyboard and hold-to-talk.
             Surface(
-                color = Color.Transparent,
+                color = if (voiceMode) Color(0xFF244838) else PanelRaised,
                 shape = CircleShape,
-                modifier = Modifier.size(42.dp).clickable(enabled = !uploading && !isRecording) { voiceMode = !voiceMode }
+                border = BorderStroke(1.2.dp, if (voiceMode) Green else Color(0xFF5A6670)),
+                modifier = Modifier.size(46.dp).clickable(enabled = !uploading && !isRecording) {
+                    voiceMode = !voiceMode
+                    showEmojiPanel = false
+                    showMorePanel = false
+                }
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(if (voiceMode) "⌨" else "◖", color = Ink, fontSize = 25.sp)
+                    Text(if (voiceMode) "⌨" else "◖))", color = if (voiceMode) Color(0xFF8BE4B7) else Color(0xFFE6ECEF), fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
             Spacer(Modifier.width(5.dp))
@@ -2595,8 +2601,8 @@ private fun ChatScreen(
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("发送消息", fontSize = 14.sp) },
+                    modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                    placeholder = { Text("发送消息", fontSize = 14.sp, color = Sub) },
                     maxLines = 4,
                     shape = RoundedCornerShape(14.dp),
                     trailingIcon = {
@@ -2621,8 +2627,9 @@ private fun ChatScreen(
                     colors = OutlinedTextFieldDefaults.colors(
                         unfocusedBorderColor = Color.Transparent,
                         focusedBorderColor = Color.Transparent,
-                        unfocusedContainerColor = White,
-                        focusedContainerColor = White
+                        unfocusedContainerColor = PanelRaised,
+                        focusedContainerColor = PanelRaised,
+                        cursorColor = Green
                     )
                 )
                 Spacer(Modifier.width(5.dp))
