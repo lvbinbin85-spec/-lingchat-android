@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,26 +61,26 @@ import java.security.MessageDigest
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
-private val AppBg = Color(0xFFF5F6F7)
-private val Ink = Color(0xFF191B1F)
-private val Sub = Color(0xFF92979F)
-private val Line = Color(0xFFE9EAEC)
-private val Green = Color(0xFF202124)
-private val White = Color.White
+private val AppBg = Color(0xFF111418)
+private val Ink = Color(0xFFF2F4F5)
+private val Sub = Color(0xFF9AA3AB)
+private val Line = Color(0xFF30363D)
+private val Green = Color(0xFF35C98A)
+private val White = Color(0xFF20262D)
+private val PanelRaised = Color(0xFF282F37)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(245, 246, 247)
-        window.navigationBarColor = android.graphics.Color.rgb(255, 255, 255)
-        window.decorView.systemUiVisibility =
-            android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
-            android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        window.statusBarColor = android.graphics.Color.rgb(17, 20, 24)
+        window.navigationBarColor = android.graphics.Color.rgb(17, 20, 24)
+        window.decorView.systemUiVisibility = 0
         setContent {
             MaterialTheme(
-                colorScheme = lightColorScheme(
+                colorScheme = darkColorScheme(
                     primary = Green,
-                    onPrimary = White,
+                    onPrimary = Color(0xFF082116),
+                    secondary = Color(0xFF7BD9B0),
                     background = AppBg,
                     surface = White,
                     onSurface = Ink,
@@ -615,7 +616,7 @@ private fun AuthScreen(onLogin: (CloudSession) -> Unit) {
     ) {
         Spacer(Modifier.height(70.dp))
         Box(Modifier.size(68.dp).background(Green, RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
-            Text("夏", color = White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+            Text("夏", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(16.dp))
         Text("夏小集", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.SemiBold)
@@ -699,7 +700,7 @@ private fun AuthScreen(onLogin: (CloudSession) -> Unit) {
                     enabled = !loading
                 ) {
                     if (loading) {
-                        CircularProgressIndicator(Modifier.size(18.dp), color = White, strokeWidth = 2.dp)
+                        CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
                     } else {
                         Text(if (registerMode) "注册并进入" else "登录")
                     }
@@ -830,12 +831,12 @@ private fun TopBar(
 @Composable
 private fun LocalPreviewNote() {
     Row(
-        Modifier.fillMaxWidth().background(Color(0xFFF1F2F3)).padding(horizontal = 16.dp, vertical = 7.dp),
+        Modifier.fillMaxWidth().background(PanelRaised).padding(horizontal = 16.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(6.dp).background(Green, CircleShape))
         Spacer(Modifier.width(7.dp))
-        Text("本机体验数据 · 尚未连接真实账号和云端服务", color = Color(0xFF62666D), fontSize = 11.sp)
+        Text("夏小集 · 为每一次真诚相遇留一处空间", color = Sub, fontSize = 11.sp)
     }
 }
 
@@ -863,12 +864,12 @@ private fun MessagesScreen(
     val searchScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         TopBar("聊天", "＋", onRight = onNewChat)
-        Row(Modifier.fillMaxWidth().background(Color(0xFFEFF8F1)).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().background(Color(0xFF1C2B26)).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(6.dp).background(Green, CircleShape))
             Spacer(Modifier.width(7.dp))
             Text(notice, color = Color(0xFF568267), fontSize = 11.sp, maxLines = 1)
         }
-        Surface(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), color = Color(0xFFECEDEF), shape = RoundedCornerShape(9.dp)) {
+        Surface(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), color = PanelRaised, shape = RoundedCornerShape(14.dp)) {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("⌕", color = Sub, fontSize = 20.sp)
                 Spacer(Modifier.width(8.dp))
@@ -1051,7 +1052,7 @@ private fun ConversationRow(
 ) {
     var menuExpanded by remember(conversation.id) { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().background(if (isPinned) Color(0xFFF8FAF8) else White).clickable(onClick = onClick).padding(horizontal = 15.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().background(if (isPinned) Color(0xFF26352F) else White).clickable(onClick = onClick).padding(horizontal = 15.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Avatar(conversation.avatar, 50, avatarColor(conversation.id))
@@ -1077,7 +1078,7 @@ private fun ConversationRow(
             if (conversation.unread > 0 && !isMuted) {
                 Spacer(Modifier.height(7.dp))
                 Box(Modifier.defaultMinSize(minWidth = 18.dp, minHeight = 18.dp).background(Color(0xFFFA5A52), CircleShape).padding(horizontal = 5.dp), contentAlignment = Alignment.Center) {
-                    Text(conversation.unread.toString(), color = White, fontSize = 10.sp)
+                    Text(conversation.unread.toString(), color = Color.White, fontSize = 10.sp)
                 }
             }
         }
@@ -2502,7 +2503,7 @@ private fun ChatScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                         Text(if (isRecording) "▂ ▅ ▃ ▆" else "♫", color = if (isRecording) Color(0xFF9B7842) else Color(0xFFE7D5B5), fontSize = 18.sp)
                         Spacer(Modifier.width(9.dp))
-                        Text(if (isRecording) "正在集声 · 松开发送" else "按住集声", color = if (isRecording) Ink else White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (isRecording) "正在集声 · 松开发送" else "按住集声", color = if (isRecording) Ink else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 Spacer(Modifier.width(7.dp))
@@ -2727,8 +2728,8 @@ private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null
             modifier = Modifier.widthIn(max = 285.dp)
         ) {
             Surface(
-                color = if (message.fromMe) Color(0xFF95EC69) else White,
-                shape = RoundedCornerShape(7.dp)
+                color = if (message.fromMe) Green else PanelRaised,
+                shape = RoundedCornerShape(15.dp)
             ) {
                 if (message.type == "VOICE") {
                     val seconds = Regex("(\\d+)s").find(message.text)?.groupValues?.getOrNull(1) ?: "?"
@@ -2817,9 +2818,9 @@ private fun MeScreen(
 
 @Composable
 private fun ProfileRow(title: String, subtitle: String, symbol: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(White).clickable(onClick = onClick).padding(horizontal = 17.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(32.dp).background(Color(0xFFF2F3F4), RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
-            Text(symbol, color = Color(0xFF555D65), fontSize = 17.sp)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).background(White, RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(horizontal = 15.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(34.dp).background(PanelRaised, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+            Text(symbol, color = Green, fontSize = 17.sp)
         }
         Spacer(Modifier.width(13.dp))
         Column(Modifier.weight(1f)) {
@@ -2982,10 +2983,10 @@ private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) 
 @Composable
 private fun Avatar(text: String, size: Int, color: Color) {
     Box(
-        Modifier.size(size.dp).background(color, RoundedCornerShape(if (size > 44) 11.dp else 8.dp)),
+        Modifier.size(size.dp).background(color, CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        Text(text.take(1), color = White, fontSize = (size / 2.5).sp, fontWeight = FontWeight.Medium)
+        Text(text.take(1), color = Color.White, fontSize = (size / 2.5).sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -3002,7 +3003,7 @@ private fun EmptyMessage(text: String) {
 }
 
 private fun avatarColor(key: String): Color {
-    val colors = listOf(Color(0xFF8CA6B8), Color(0xFFB49B89), Color(0xFF8EA99B), Color(0xFF9C9BB8), Color(0xFFB6A17E))
+    val colors = listOf(Color(0xFF347A68), Color(0xFF6F668D), Color(0xFF9A735A), Color(0xFF426E8A), Color(0xFF8B8060))
     return colors[(key.hashCode().absoluteValueCompat()) % colors.size]
 }
 
