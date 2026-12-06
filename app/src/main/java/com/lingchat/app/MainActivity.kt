@@ -115,7 +115,9 @@ private data class ChatMessage(
     val id: String? = null,
     val type: String = "TEXT",
     val attachmentKey: String? = null,
-    val deliveryStatus: String = "SENT"
+    val deliveryStatus: String = "SENT",
+    val readByCount: Int = 0,
+    val readRecipientCount: Int = 0
 )
 
 private data class Moment(
@@ -204,26 +206,29 @@ private fun XiaXiaoJiApp() {
     var syncMessage by remember { mutableStateOf("正在同步云端会话…") }
 
     LaunchedEffect(signedIn.accessToken) {
-        try {
-            val result = cloudRequest("/v1/conversations", signedIn.accessToken)
-            val arr = result.optJSONArray("conversations") ?: JSONArray()
-            conversations = buildList {
-                for (i in 0 until arr.length()) {
-                    val item = arr.getJSONObject(i)
-                    val members = item.optJSONArray("members") ?: JSONArray()
-                    var title = item.optString("title", "群聊")
-                    if (!item.optBoolean("isGroup")) {
-                        for (j in 0 until members.length()) {
-                            val u = members.getJSONObject(j).optJSONObject("user") ?: continue
-                            if (u.optString("id") != signedIn.userId) { title = u.optString("displayName", title); break }
+        while (true) {
+            try {
+                val result = cloudRequest("/v1/conversations", signedIn.accessToken)
+                val arr = result.optJSONArray("conversations") ?: JSONArray()
+                conversations = buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.getJSONObject(i)
+                        val members = item.optJSONArray("members") ?: JSONArray()
+                        var title = item.optString("title", "群聊")
+                        if (!item.optBoolean("isGroup")) {
+                            for (j in 0 until members.length()) {
+                                val u = members.getJSONObject(j).optJSONObject("user") ?: continue
+                                if (u.optString("id") != signedIn.userId) { title = u.optString("displayName", title); break }
+                            }
                         }
+                        val last = item.optJSONArray("messages")?.optJSONObject(0)
+                        add(Conversation(item.getString("id"), title, last?.optString("content") ?: "开始聊天吧", "云端", title.take(1), unread = item.optInt("unreadCount"), group = item.optBoolean("isGroup")))
                     }
-                    val last = item.optJSONArray("messages")?.optJSONObject(0)
-                    add(Conversation(item.getString("id"), title, last?.optString("content") ?: "开始聊天吧", "云端", title.take(1), group = item.optBoolean("isGroup")))
                 }
-            }
-            syncMessage = if (conversations.isEmpty()) "云端已连接 · 暂无会话，请到通讯录添加朋友" else "云端会话已同步"
-        } catch (e: Exception) { syncMessage = e.message ?: "云端同步失败" }
+                syncMessage = if (conversations.isEmpty()) "云端已连接 · 暂无会话，请到通讯录添加朋友" else "云端会话已同步"
+            } catch (e: Exception) { syncMessage = e.message ?: "云端同步失败" }
+            kotlinx.coroutines.delay(20000)
+        }
     }
     LaunchedEffect(moments, storagePrefix) { prefs.edit().putString(storagePrefix + "_moments", encodeMoments(moments)).apply() }
     LaunchedEffect(signedIn.accessToken) {
@@ -256,7 +261,10 @@ private fun XiaXiaoJiApp() {
                 session = signedIn,
                 onBack = { activeChat = null },
                 onGroupSettings = { if (activeChat?.group == true) showGroupSettings = true },
-                onMessagesLoaded = { loaded -> messagesByChat = messagesByChat + (activeChat!!.id to loaded) },
+                onMessagesLoaded = { loaded ->
+                    messagesByChat = messagesByChat + (activeChat!!.id to loaded)
+                    conversations = conversations.map { if (it.id == activeChat!!.id) it.copy(unread = 0) else it }
+                },
                 onSend = { text, updated ->
                     messagesByChat = messagesByChat + (activeChat!!.id to updated)
                     conversations = conversations.map {
@@ -1744,6 +1752,27 @@ private fun ChatScreen(
                     try {
                         val event = JSONObject(text)
                         val eventType = event.optString("type")
+                        if (eventType == "conversation.read") {
+                            if (event.optString("conversationId") != conversation.id || event.optString("userId") == session.userId) return
+                            Handler(Looper.getMainLooper()).post {
+                                scope.launch {
+                                    try {
+                                        val refreshed = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken)
+                                        val arr = refreshed.optJSONArray("messages") ?: JSONArray()
+                                        val loaded = buildList {
+                                            for (i in 0 until arr.length()) {
+                                                val m = arr.getJSONObject(i)
+                                                val parsed = parseMessageContent(m.optString("content"), m.optString("type"))
+                                                add(ChatMessage(parsed.first, m.optJSONObject("sender")?.optString("id") == session.userId, m.optString("createdAt").take(16).replace("T", " "), m.optString("id"), m.optString("type", "TEXT"), parsed.second, readByCount = m.optInt("readByCount"), readRecipientCount = m.optInt("readRecipientCount")))
+                                            }
+                                        }
+                                        messages = loaded
+                                        onMessagesLoaded(loaded)
+                                    } catch (_: Exception) { }
+                                }
+                            }
+                            return
+                        }
                         val item = event.optJSONObject("message") ?: return
                         if (item.optString("conversationId") != conversation.id) return
                         if (eventType == "message.recalled") {
@@ -1763,6 +1792,7 @@ private fun ChatScreen(
                             if (messages.none { it.id == messageId }) {
                                 messages = messages + incoming
                                 onMessagesLoaded(messages)
+                                scope.launch { runCatching { cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject()) } }
                             }
                         }
                     } catch (_: Exception) { }
@@ -1788,11 +1818,12 @@ private fun ChatScreen(
                 for (i in 0 until arr.length()) {
                     val m = arr.getJSONObject(i)
                     val parsedMessage = parseMessageContent(m.optString("content"), m.optString("type"))
-                    add(ChatMessage(parsedMessage.first, m.optJSONObject("sender")?.optString("id") == session.userId, m.optString("createdAt").take(16).replace("T", " "), m.optString("id"), m.optString("type", "TEXT"), parsedMessage.second))
+                    add(ChatMessage(parsedMessage.first, m.optJSONObject("sender")?.optString("id") == session.userId, m.optString("createdAt").take(16).replace("T", " "), m.optString("id"), m.optString("type", "TEXT"), parsedMessage.second, readByCount = m.optInt("readByCount"), readRecipientCount = m.optInt("readRecipientCount")))
                 }
             }
             messages = loaded
             onMessagesLoaded(loaded)
+            cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject())
         } catch (e: Exception) { chatError = e.message ?: "消息加载失败" }
     }
     LaunchedEffect(messages.size) {
@@ -1940,6 +1971,12 @@ private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(message.time, color = Color(0xFFB7BBC0), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+                if (message.fromMe && message.deliveryStatus == "SENT" && message.readRecipientCount > 0) {
+                    val readLabel = if (message.readRecipientCount == 1) {
+                        if (message.readByCount > 0) "已读" else "未读"
+                    } else "已读 ${message.readByCount}/${message.readRecipientCount}"
+                    Text("  $readLabel", color = if (message.readByCount >= message.readRecipientCount) Green else Sub, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+                }
                 if (message.fromMe && message.deliveryStatus == "SENDING") Text("  发送中", color = Sub, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
                 if (message.fromMe && message.deliveryStatus == "FAILED" && onRetry != null) Text("  发送失败 · 重试", color = Color(0xFFD84A43), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onRetry).padding(start = 4.dp, top = 4.dp))
                 if (onFavorite != null) Text("  ☆ 收藏", color = Sub, fontSize = 10.sp, modifier = Modifier.clickable(onClick = onFavorite).padding(start = 4.dp, top = 4.dp))
