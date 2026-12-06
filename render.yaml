@@ -9,7 +9,6 @@ services:
     dockerfilePath: server/Dockerfile
     dockerContext: server
     healthCheckPath: /healthz
-    maxShutdownDelaySeconds: 120
     envVars:
       - key: NODE_ENV
         value: production
