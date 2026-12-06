@@ -313,6 +313,11 @@ private fun XiaXiaoJiApp() {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val storagePrefix = remember(signedIn.userId) { accountStoragePrefix(signedIn.userId) }
     val cloudConversationsKey = storagePrefix + "_cloud_conversations"
+    val deletedConversationKey = storagePrefix + "_deleted_conversations"
+    var deletedConversationIds by remember(storagePrefix) {
+        mutableStateOf(prefs.getStringSet(deletedConversationKey, emptySet())?.toSet() ?: emptySet())
+    }
+    SideEffect { prefs.edit().putStringSet(deletedConversationKey, deletedConversationIds).apply() }
     var conversations by remember(storagePrefix) {
         val cached = runCatching {
             val array = JSONArray(prefs.getString(cloudConversationsKey, "[]"))
@@ -379,8 +384,8 @@ private fun XiaXiaoJiApp() {
                     add(Conversation(item.getString("id"), title, last?.optString("content") ?: "开始聊天吧", "云端", title.take(1), unread = item.optInt("unreadCount"), group = item.optBoolean("isGroup"), avatarUrl = avatarUrl))
                 }
             }
-            conversations = refreshed
-            syncMessage = if (refreshed.isEmpty()) "云端已连接 · 暂无会话，请到通讯录添加朋友" else "实时消息已连接"
+            conversations = refreshed.filterNot { it.id in deletedConversationIds }
+            syncMessage = if (conversations.isEmpty()) "云端已连接 · 暂无会话，请到通讯录添加朋友" else "实时消息已连接"
         } catch (e: Exception) {
             syncMessage = e.message ?: "云端同步暂不可用"
         }
@@ -575,8 +580,10 @@ private fun XiaXiaoJiApp() {
                                 scope.launch {
                                     try {
                                         cloudRequest("/v1/conversations/${conversation.id}", signedIn.accessToken, "DELETE")
+                                        deletedConversationIds = deletedConversationIds + conversation.id
                                         conversations = conversations.filterNot { it.id == conversation.id }
                                         messagesByChat = messagesByChat - conversation.id
+                                        if (activeChat?.id == conversation.id) activeChat = null
                                         pinnedConversationIds = pinnedConversationIds - conversation.id
                                         mutedConversationIds = mutedConversationIds - conversation.id
                                         prefs.edit().remove(chatCacheKey).apply()
@@ -988,16 +995,18 @@ private fun MessagesHeader(displayName: String, avatarUrl: String?, accessToken:
         Modifier.fillMaxWidth().background(AppBg).padding(horizontal = 17.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Avatar(displayName, 42, Color(0xFF347A68), imageUrl = avatarUrl, accessToken = accessToken)
+        Spacer(Modifier.width(11.dp))
         Column(Modifier.weight(1f)) {
             Text("夏小集", color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
             Text("消息 · 和朋友保持联系", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
         }
         Box(
-            Modifier.size(46.dp).background(PanelRaised, CircleShape)
+            Modifier.size(42.dp).background(PanelRaised, RoundedCornerShape(14.dp))
                 .clickable(onClick = onOpenProfile),
             contentAlignment = Alignment.Center
         ) {
-            Avatar(displayName, 42, Color(0xFF347A68), imageUrl = avatarUrl, accessToken = accessToken)
+            Text("☰", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
