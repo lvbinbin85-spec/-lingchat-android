@@ -1408,7 +1408,7 @@ private fun AssistantScreen(session: CloudSession) {
                     value = draft,
                     onValueChange = { draft = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("问问夏小集 AI…") },
+                    placeholder = { Text(if (aiMode == "video") "描述你想生成的视频…" else "问问夏小集 AI…") },
                     maxLines = 4
                 )
                 Spacer(Modifier.width(8.dp))
@@ -1447,7 +1447,7 @@ private fun AssistantScreen(session: CloudSession) {
                         }
                     },
                     contentPadding = PaddingValues(horizontal = 15.dp, vertical = 13.dp)
-                ) { Text(if (sending) "思考中…" else "发送") }
+                ) { Text(if (sending) "处理中…" else if (aiMode == "video") "生成视频" else "发送") }
             }
         }
     }
