@@ -2706,47 +2706,43 @@ private fun ChatScreen(
             }
         }
         if (showMorePanel) {
-            ModalBottomSheet(onDismissRequest = { showMorePanel = false }) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)) {
-                    Text("更多功能", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(18.dp))
-                    listOf(
-                        listOf("🖼️" to "相册", "📷" to "拍摄", "📍" to "位置", "📁" to "文件"),
-                        listOf("📞" to "语音通话", "🎥" to "视频通话", "🪪" to "个人名片", "😊" to "表情包")
-                    ).forEach { rowItems ->
-                        Row(Modifier.fillMaxWidth().padding(bottom = 18.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            rowItems.forEach { item ->
-                                Column(
-                                    Modifier.weight(1f).clickable {
-                                        showMorePanel = false
-                                        when (item.second) {
-                                            "相册" -> attachmentPicker.launch("image/*")
-                                            "文件" -> attachmentPicker.launch("*/*")
-                                            "表情包" -> showEmojiPanel = true
-                                            "语音通话", "视频通话" -> chatError = item.second + "功能正在接入真实通话服务，当前版本尚未开放"
-                                            else -> chatError = item.second + "功能将在对应服务接入后开放"
-                                        }
-                                    }.padding(vertical = 8.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Box(Modifier.size(54.dp).background(PanelRaised, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
-                                        Text(item.first, fontSize = 25.sp)
-                                    }
-                                    Spacer(Modifier.height(7.dp))
-                                    Text(item.second, color = Ink, fontSize = 11.sp)
-                                }
-                            }
+            MoreActionsPanel(
+                page = morePanelPage,
+                onPageChange = { morePanelPage = it },
+                onAction = { action ->
+                    showMorePanel = false
+                    when (action) {
+                        "相册" -> attachmentPicker.launch("image/*")
+                        "文件" -> attachmentPicker.launch("*/*")
+                        "表情包" -> showEmojiPanel = true
+                        "语音转文字" -> {
+                            if (OfflineAsr.isModelReady(context)) startInputAsrRecording()
+                            else { pendingInputAsrStart = true; showAsrModelDialog = true }
                         }
+                        "视频通话", "语音通话" -> chatError = "真实通话服务尚未接入，暂时不能发起通话"
+                        "拍摄" -> chatError = "拍摄入口已预留，当前版本尚未接入系统相机"
+                        "位置" -> chatError = "位置分享服务尚未接入"
+                        "红包", "转账" -> chatError = "钱包功能已按当前版本规划关闭，红包与转账暂不可用"
+                        "礼物" -> chatError = "礼物功能暂未开放"
+                        "收藏" -> onOpenFavorites()
+                        "个人名片" -> chatError = "个人名片分享功能正在准备中"
+                        "聊天记录" -> chatError = "可在聊天列表使用「搜消息」查找记录"
+                        "群聊设置" -> if (conversation.group) onGroupSettings() else chatError = "该功能仅适用于群聊"
+                        "置顶会话" -> chatError = "可在聊天列表右侧菜单中设置置顶"
+                        else -> Unit
                     }
-                    Spacer(Modifier.height(16.dp))
                 }
-            }
+            )
         }
 
     }
+    if (isRecording) {
+        VoiceRecordingOverlay(gestureMode = voiceGestureMode, elapsedSeconds = recordingElapsedSeconds)
+    }
+    }
     if (showAsrModelDialog) {
         AlertDialog(
-            onDismissRequest = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false },
+            onDismissRequest = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false; pendingInputAsrFile?.delete(); pendingInputAsrFile = null },
             title = { Text("首次使用离线语音识别") },
             text = { Text("需要一次性下载约 223MB 的中文语音模型。建议连接 Wi-Fi。下载完成后，语音识别完全在手机本地运行，不会把语音上传到第三方。") },
             confirmButton = {
@@ -2766,8 +2762,12 @@ private fun ChatScreen(
                             transcribing = false
                             val message = pendingVoiceMessage
                             pendingVoiceMessage = null
+                            val pendingFile = pendingInputAsrFile
+                            pendingInputAsrFile = null
                             if (message != null) {
                                 transcribeVoiceMessage(message)
+                            } else if (pendingFile != null) {
+                                scope.launch { transcribeLocalFile(pendingFile, appendToDraft = true) }
                             } else if (pendingInputAsrStart) {
                                 pendingInputAsrStart = false
                                 startInputAsrRecording()
@@ -2780,7 +2780,7 @@ private fun ChatScreen(
                 }) { Text("下载并启用") }
             },
             dismissButton = {
-                TextButton(onClick = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false }) { Text("暂不下载") }
+                TextButton(onClick = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false; pendingInputAsrFile?.delete(); pendingInputAsrFile = null }) { Text("暂不下载") }
             }
         )
     }
