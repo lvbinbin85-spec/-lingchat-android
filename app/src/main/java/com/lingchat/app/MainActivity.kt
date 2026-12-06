@@ -2596,7 +2596,8 @@ private fun ChatScreen(
                     }
                 }
                 val pendingLocal = messages.filter { it.id?.startsWith("local-") == true || it.deliveryStatus == "FAILED" }
-                messages = mergeChatMessages(serverMessages, pendingLocal)
+                val reconciled = mergeChatMessages(messages, serverMessages)
+                messages = mergeChatMessages(reconciled, pendingLocal)
                 onMessagesLoaded(messages)
                 cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject())
                 return@collect
@@ -2646,7 +2647,8 @@ private fun ChatScreen(
                 }
             }
             val pendingLocal = messages.filter { it.id?.startsWith("local-") == true || it.deliveryStatus == "FAILED" }
-            val restored = mergeChatMessages(loaded, pendingLocal)
+            val reconciled = mergeChatMessages(messages, loaded)
+            val restored = mergeChatMessages(reconciled, pendingLocal)
             messages = restored
             onMessagesLoaded(restored)
             cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject())
