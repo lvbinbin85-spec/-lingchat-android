@@ -165,6 +165,7 @@ private fun XiaXiaoJiApp() {
     var conversations by remember(storagePrefix) { mutableStateOf(emptyList<Conversation>()) }
     var pinnedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_pinned_conversations", emptySet())?.toSet() ?: emptySet()) }
     var mutedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_muted_conversations", emptySet())?.toSet() ?: emptySet()) }
+    var hiddenConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_hidden_conversations", emptySet())?.toSet() ?: emptySet()) }
     var messagesByChat by remember(storagePrefix) { mutableStateOf(emptyMap<String, List<ChatMessage>>()) }
     var moments by remember(storagePrefix) { mutableStateOf(loadMoments(prefs, storagePrefix + "_moments")) }
     var syncMessage by remember { mutableStateOf("正在同步云端会话…") }
@@ -192,6 +193,7 @@ private fun XiaXiaoJiApp() {
     LaunchedEffect(moments, storagePrefix) { prefs.edit().putString(storagePrefix + "_moments", encodeMoments(moments)).apply() }
     LaunchedEffect(pinnedConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_pinned_conversations", pinnedConversationIds.toSet()).apply() }
     LaunchedEffect(mutedConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_muted_conversations", mutedConversationIds.toSet()).apply() }
+    LaunchedEffect(hiddenConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_hidden_conversations", hiddenConversationIds.toSet()).apply() }
 
     when {
         activeChat != null -> {
@@ -225,8 +227,10 @@ private fun XiaXiaoJiApp() {
                             conversations = conversations.sortedByDescending { it.id in pinnedConversationIds },
                             pinnedConversationIds = pinnedConversationIds,
                             mutedConversationIds = mutedConversationIds,
+                            hiddenConversationIds = hiddenConversationIds,
                             onTogglePin = { id -> pinnedConversationIds = if (id in pinnedConversationIds) pinnedConversationIds - id else pinnedConversationIds + id },
                             onToggleMute = { id -> mutedConversationIds = if (id in mutedConversationIds) mutedConversationIds - id else mutedConversationIds + id },
+                            onToggleHidden = { id -> hiddenConversationIds = if (id in hiddenConversationIds) hiddenConversationIds - id else hiddenConversationIds + id },
                             onOpenChat = { activeChat = it },
                             onSearchResult = { activeChat = it },
                             onNewChat = { selectedTab = MainTab.Contacts },
@@ -613,8 +617,10 @@ private fun MessagesScreen(
     conversations: List<Conversation>,
     pinnedConversationIds: Set<String>,
     mutedConversationIds: Set<String>,
+    hiddenConversationIds: Set<String>,
     onTogglePin: (String) -> Unit,
     onToggleMute: (String) -> Unit,
+    onToggleHidden: (String) -> Unit,
     onOpenChat: (Conversation) -> Unit,
     onSearchResult: (Conversation) -> Unit,
     onNewChat: () -> Unit,
@@ -645,20 +651,46 @@ private fun MessagesScreen(
                 )
             }
         }
-        val filtered = conversations.filter { it.name.contains(query, true) || it.preview.contains(query, true) }
+        val visibleConversations = conversations.filterNot { it.id in hiddenConversationIds }
+        val filtered = visibleConversations.filter { it.name.contains(query, true) || it.preview.contains(query, true) }
+        val hiddenConversations = conversations.filter { it.id in hiddenConversationIds }.filter { it.name.contains(query, true) || it.preview.contains(query, true) }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 10.dp)) {
             items(filtered, key = { it.id }) { conversation ->
                 ConversationRow(
                     conversation = conversation,
                     isPinned = conversation.id in pinnedConversationIds,
                     isMuted = conversation.id in mutedConversationIds,
+                    isHidden = false,
                     onTogglePin = { onTogglePin(conversation.id) },
                     onToggleMute = { onToggleMute(conversation.id) },
+                    onToggleHidden = { onToggleHidden(conversation.id) },
                     onClick = { onSearchResult(conversation) }
                 )
                 DividerLine()
             }
-            if (filtered.isEmpty()) {
+            if (hiddenConversations.isNotEmpty()) {
+                item(key = "hidden_section_header") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("已隐藏会话", color = Sub, fontSize = 12.sp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(hiddenConversations.size.toString(), color = Sub, fontSize = 11.sp)
+                    }
+                }
+                items(hiddenConversations, key = { "hidden_" + it.id }) { conversation ->
+                    ConversationRow(
+                        conversation = conversation,
+                        isPinned = conversation.id in pinnedConversationIds,
+                        isMuted = conversation.id in mutedConversationIds,
+                        isHidden = true,
+                        onTogglePin = { onTogglePin(conversation.id) },
+                        onToggleMute = { onToggleMute(conversation.id) },
+                        onToggleHidden = { onToggleHidden(conversation.id) },
+                        onClick = { onToggleHidden(conversation.id); onSearchResult(conversation) }
+                    )
+                    DividerLine()
+                }
+            }
+            if (filtered.isEmpty() && hiddenConversations.isEmpty()) {
                 item {
                     Column(Modifier.fillMaxWidth().padding(top = 54.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(if (query.isBlank()) "还没有聊天" else "没有找到相关聊天", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -680,8 +712,10 @@ private fun ConversationRow(
     conversation: Conversation,
     isPinned: Boolean,
     isMuted: Boolean,
+    isHidden: Boolean,
     onTogglePin: () -> Unit,
     onToggleMute: () -> Unit,
+    onToggleHidden: () -> Unit,
     onClick: () -> Unit
 ) {
     var menuExpanded by remember(conversation.id) { mutableStateOf(false) }
@@ -726,6 +760,10 @@ private fun ConversationRow(
                 DropdownMenuItem(
                     text = { Text(if (isMuted) "恢复提醒" else "消息免打扰") },
                     onClick = { menuExpanded = false; onToggleMute() }
+                )
+                DropdownMenuItem(
+                    text = { Text(if (isHidden) "恢复会话" else "删除会话") },
+                    onClick = { menuExpanded = false; onToggleHidden() }
                 )
             }
         }
