@@ -2731,7 +2731,7 @@ private fun ChatScreen(
                 )
             }
         }
-        if (showMorePanel) {
+        else if (showMorePanel && !voiceMode) {
             MoreActionsPanel(
                 page = morePanelPage,
                 onPageChange = { morePanelPage = it },
@@ -2740,7 +2740,11 @@ private fun ChatScreen(
                     when (action) {
                         "相册" -> attachmentPicker.launch("image/*")
                         "文件" -> attachmentPicker.launch("*/*")
-                        "表情包" -> showEmojiPanel = true
+                        "表情包" -> {
+                            voiceMode = false
+                            showMorePanel = false
+                            showEmojiPanel = true
+                        }
                         "语音转文字" -> {
                             if (OfflineAsr.isModelReady(context)) startInputAsrRecording()
                             else { pendingInputAsrStart = true; showAsrModelDialog = true }
