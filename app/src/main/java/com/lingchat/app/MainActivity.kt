@@ -2193,14 +2193,31 @@ private fun ChatScreen(
     var showTranscriptDialog by remember { mutableStateOf(false) }
     var transcriptText by remember { mutableStateOf("") }
     var transcribing by remember { mutableStateOf(false) }
-    var pendingVoiceMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    val context = LocalContext.current
+    val appPrefs = remember(session.userId) { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
+    val pendingAsrKey = "pending_voice_text_${session.userId}_${conversation.id}"
+    val pendingVoiceKey = "pending_voice_transcript_${session.userId}_${conversation.id}"
+    var pendingVoiceMessage by remember(conversation.id, session.userId) {
+        val raw = appPrefs.getString(pendingVoiceKey, null)
+        val restored = runCatching {
+            raw?.let { value ->
+                val item = JSONObject(value)
+                ChatMessage(
+                    text = item.optString("text"),
+                    fromMe = item.optBoolean("fromMe", true),
+                    time = item.optString("time", "之前"),
+                    id = item.optString("id").takeIf { it.isNotBlank() && it != "null" },
+                    type = "VOICE",
+                    attachmentKey = item.optString("attachmentKey").takeIf { it.isNotBlank() }
+                )
+            }
+        }.getOrNull()
+        mutableStateOf(restored)
+    }
     var pendingInputAsrStart by remember { mutableStateOf(false) }
     var inputAsrRecording by remember { mutableStateOf(false) }
     var inputAsrRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var inputAsrFile by remember { mutableStateOf<java.io.File?>(null) }
-    val context = LocalContext.current
-    val appPrefs = remember(session.userId) { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
-    val pendingAsrKey = "pending_voice_text_${session.userId}_${conversation.id}"
     var pendingInputAsrFile by remember(conversation.id, session.userId) {
         val savedPath = appPrefs.getString(pendingAsrKey, null)
         mutableStateOf(savedPath?.let { java.io.File(it) }?.takeIf { it.isFile })
@@ -2445,7 +2462,10 @@ private fun ChatScreen(
                 scope.launch { transcribeLocalFile(file, appendToDraft = true) }
             } else {
                 pendingInputAsrFile = file
-                appPrefs.edit().putString(pendingAsrKey, file.absolutePath).apply()
+                appPrefs.edit()
+                    .putString(pendingAsrKey, file.absolutePath)
+                    .remove(pendingVoiceKey)
+                    .apply()
                 pendingVoiceMessage = null
                 pendingInputAsrStart = false
                 showAsrModelDialog = true
@@ -2600,16 +2620,25 @@ private fun ChatScreen(
     LaunchedEffect(context) {
         OfflineAsrDownloadManager.refresh(context)
     }
-    LaunchedEffect(asrDownloadStatus.isReady, pendingInputAsrFile?.absolutePath, pendingInputAsrStart) {
+    LaunchedEffect(asrDownloadStatus.isReady, pendingInputAsrFile?.absolutePath, pendingInputAsrStart, pendingVoiceMessage?.attachmentKey) {
         if (asrDownloadStatus.isReady) {
+            val pendingMessage = pendingVoiceMessage
             val pendingFile = pendingInputAsrFile
-            if (pendingFile != null && pendingFile.isFile) {
-                pendingInputAsrFile = null
-                appPrefs.edit().remove(pendingAsrKey).apply()
-                transcribeLocalFile(pendingFile, appendToDraft = true)
-            } else if (pendingInputAsrStart) {
-                pendingInputAsrStart = false
-                startInputAsrRecording()
+            when {
+                pendingMessage != null -> {
+                    pendingVoiceMessage = null
+                    appPrefs.edit().remove(pendingVoiceKey).apply()
+                    transcribeVoiceMessage(pendingMessage)
+                }
+                pendingFile != null && pendingFile.isFile -> {
+                    pendingInputAsrFile = null
+                    appPrefs.edit().remove(pendingAsrKey).apply()
+                    transcribeLocalFile(pendingFile, appendToDraft = true)
+                }
+                pendingInputAsrStart -> {
+                    pendingInputAsrStart = false
+                    startInputAsrRecording()
+                }
             }
         }
     }
@@ -2759,6 +2788,16 @@ private fun ChatScreen(
                             transcribeVoiceMessage(message)
                         } else {
                             pendingVoiceMessage = message
+                            appPrefs.edit().putString(
+                                pendingVoiceKey,
+                                JSONObject()
+                                    .put("text", message.text)
+                                    .put("fromMe", message.fromMe)
+                                    .put("time", message.time)
+                                    .put("id", message.id)
+                                    .put("attachmentKey", message.attachmentKey)
+                                    .toString()
+                            ).apply()
                             pendingInputAsrStart = false
                             showAsrModelDialog = true
                         }
@@ -3052,7 +3091,7 @@ private fun ChatScreen(
     }
     if (showAsrModelDialog) {
         AlertDialog(
-            onDismissRequest = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false },
+            onDismissRequest = { showAsrModelDialog = false; pendingInputAsrStart = false },
             title = { Text("首次使用离线语音识别") },
             text = {
                 Text(
@@ -3064,13 +3103,12 @@ private fun ChatScreen(
             confirmButton = {
                 TextButton(enabled = !asrDownloadStatus.isDownloading, onClick = {
                     showAsrModelDialog = false
-                    pendingVoiceMessage = null
                     OfflineAsrDownloadManager.start(context)
                     chatError = "离线语音模型已开始下载，离开页面后会继续"
                 }) { Text(if (asrDownloadStatus.error != null) "继续下载" else "下载并启用") }
             },
             dismissButton = {
-                TextButton(onClick = { showAsrModelDialog = false; pendingVoiceMessage = null; pendingInputAsrStart = false }) { Text("暂不下载") }
+                TextButton(onClick = { showAsrModelDialog = false; pendingInputAsrStart = false }) { Text("暂不下载") }
             }
         )
     }
