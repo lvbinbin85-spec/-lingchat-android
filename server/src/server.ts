@@ -860,6 +860,37 @@ app.post("/v1/media/upload-url", { config: { rateLimit: { max: 10, timeWindow: "
   return { uploadUrl, key, contentType: parsed.data.contentType, expiresIn: 300 };
 });
 
+app.get("/v1/media/download", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const query = z.string().min(1).max(500).safeParse((request.query as { key?: string }).key ?? "");
+  if (!query.success) return reply.code(404).send({ error: "MEDIA_NOT_FOUND" });
+  const keyOwnerId = query.data.split("/")[1];
+  const message = await prisma.message.findFirst({
+    where: {
+      content: { contains: query.data },
+      conversation: { members: { some: { userId } } }
+    }
+  });
+  const isOwner = keyOwnerId === userId && query.data.startsWith("users/" + userId + "/generated/");
+  if (!isOwner && (!message || message.senderId !== keyOwnerId)) return reply.code(404).send({ error: "MEDIA_NOT_FOUND" });
+  const client = getStorageClient();
+  const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+  if (!client || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED" });
+  try {
+    const object = await client.send(new GetObjectCommand({ Bucket: bucket, Key: query.data }));
+    if (!object.Body) return reply.code(404).send({ error: "MEDIA_NOT_FOUND" });
+    reply.header("Content-Type", object.ContentType ?? "application/octet-stream");
+    if (object.ContentLength != null) reply.header("Content-Length", String(object.ContentLength));
+    reply.header("Cache-Control", "private, no-store");
+    reply.header("X-Content-Type-Options", "nosniff");
+    return reply.send(object.Body as import("node:stream").Readable);
+  } catch (error) {
+    request.log.warn({ errorName: error instanceof Error ? error.name : "UnknownError" }, "Media proxy download failed");
+    return reply.code(502).send({ error: "MEDIA_DOWNLOAD_FAILED", message: "文件读取失败，请稍后重试。" });
+  }
+});
+
 app.get("/v1/media/download-url", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
