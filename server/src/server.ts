@@ -1028,6 +1028,7 @@ app.post("/v1/ai/video", { config: { rateLimit: { max: 1, timeWindow: "1 minute"
         seconds: String(parsed.data.duration),
         size: "720P",
         aspect_ratio: parsed.data.aspectRatio,
+        ...(parsed.data.negativePrompt ? { negative_prompt: parsed.data.negativePrompt } : {}),
         ...(parsed.data.imageUrl ? { first_frame: parsed.data.imageUrl } : {})
       }),
       signal: AbortSignal.timeout(60000)
@@ -1070,12 +1071,20 @@ app.get("/v1/ai/video/:jobId", async (request, reply) => {
         headers: { "Authorization": "Bearer " + (process.env.AGNES_API_KEY ?? "") },
         signal: AbortSignal.timeout(45000)
       });
-      const result = await response.json() as { status?: string; url?: string; message?: string; error?: { message?: string } };
+      const result = await response.json() as {
+        status?: string;
+        url?: string;
+        video_url?: string;
+        metadata?: { url?: string };
+        message?: string;
+        error?: { message?: string };
+      };
       if (!response.ok) throw new Error("AGNES_VIDEO_POLL_HTTP_" + response.status);
       const status = String(result.status ?? "running").toLowerCase();
       if (status === "completed") {
-        if (!result.url?.startsWith("https://")) throw new Error("AGNES_VIDEO_URL_MISSING");
-        const videoResponse = await fetch(result.url, { signal: AbortSignal.timeout(120000) });
+        const resultUrl = result.url ?? result.video_url ?? result.metadata?.url;
+        if (!resultUrl?.startsWith("https://")) throw new Error("AGNES_VIDEO_URL_MISSING");
+        const videoResponse = await fetch(resultUrl, { signal: AbortSignal.timeout(120000) });
         if (!videoResponse.ok) throw new Error("VIDEO_DOWNLOAD_FAILED");
         const bytes = Buffer.from(await videoResponse.arrayBuffer());
         if (bytes.length === 0 || bytes.length > 180 * 1024 * 1024) throw new Error("VIDEO_FILE_SIZE_INVALID");
