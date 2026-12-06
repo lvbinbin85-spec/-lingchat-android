@@ -290,7 +290,7 @@ app.post("/v1/conversations", async (request, reply) => {
     data: {
       title: parsed.data.title,
       isGroup: participantIds.length > 2,
-      members: { create: participantIds.map((memberId) => ({ userId: memberId })) }
+      members: { create: participantIds.map((memberId) => ({ userId: memberId, role: memberId === userId ? "ADMIN" : "MEMBER" })) }
     },
     include: {
       members: { include: { user: { select: { id: true, displayName: true } } } }
