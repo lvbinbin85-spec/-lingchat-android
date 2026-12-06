@@ -50,7 +50,7 @@ private val AppBg = Color(0xFFF5F6F7)
 private val Ink = Color(0xFF191B1F)
 private val Sub = Color(0xFF92979F)
 private val Line = Color(0xFFE9EAEC)
-private val Green = Color(0xFF20B45B)
+private val Green = Color(0xFF202124)
 private val White = Color.White
 
 class MainActivity : ComponentActivity() {
@@ -670,12 +670,12 @@ private fun TopBar(
 @Composable
 private fun LocalPreviewNote() {
     Row(
-        Modifier.fillMaxWidth().background(Color(0xFFEFF8F1)).padding(horizontal = 16.dp, vertical = 7.dp),
+        Modifier.fillMaxWidth().background(Color(0xFFF1F2F3)).padding(horizontal = 16.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(6.dp).background(Green, CircleShape))
         Spacer(Modifier.width(7.dp))
-        Text("本机体验数据 · 尚未连接真实账号和云端服务", color = Color(0xFF568267), fontSize = 11.sp)
+        Text("本机体验数据 · 尚未连接真实账号和云端服务", color = Color(0xFF62666D), fontSize = 11.sp)
     }
 }
 
@@ -1890,13 +1890,13 @@ private fun WalletScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     Column(Modifier.fillMaxSize().background(AppBg)) {
         TopBar("钱包", showBack = true, onBack = onBack)
         LocalPreviewNote()
-        Surface(Modifier.fillMaxWidth().padding(14.dp), color = Color(0xFF263B35), shape = RoundedCornerShape(12.dp)) {
+        Surface(Modifier.fillMaxWidth().padding(14.dp), color = Color(0xFF202124), shape = RoundedCornerShape(12.dp)) {
             Column(Modifier.padding(20.dp)) {
-                Text("夏小集钱包", color = Color(0xFFDDE9E2), fontSize = 14.sp)
+                Text("夏小集钱包", color = Color(0xFFF0F1F2), fontSize = 14.sp)
                 Spacer(Modifier.height(10.dp))
                 Text("尚未开通", color = White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
-                Text("当前没有真实资金账户或支付能力", color = Color(0xFFB7C9C0), fontSize = 12.sp)
+                Text("当前没有真实资金账户或支付能力", color = Color(0xFFB8BBC0), fontSize = 12.sp)
             }
         }
         Text("支付与服务", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 5.dp, bottom = 8.dp))
