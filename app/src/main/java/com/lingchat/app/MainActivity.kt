@@ -3239,7 +3239,6 @@ private fun QrScanScreen(session: CloudSession, onBack: () -> Unit) {
                     }
                 }
                 val target = matches.firstOrNull { it.identifier.equals(identifier, ignoreCase = true) }
-                    ?: matches.firstOrNull()
                 when {
                     target == null -> notice = "没有找到对应账号，请检查二维码是否属于夏小集"
                     target.id == session.userId -> notice = "这是你自己的二维码，无需添加自己"
