@@ -344,9 +344,25 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const conversationId = (request.params as { conversationId: string }).conversationId;
-  const parsed = z.object({ content: z.string().trim().min(1).max(10000) }).safeParse(request.body);
+  const parsed = z.object({
+    content: z.string().trim().min(1).max(10000),
+    type: z.enum(["TEXT", "IMAGE", "VOICE", "FILE"]).default("TEXT")
+  }).safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
-  const message = await createMessage(userId, conversationId, parsed.data.content);
+  const member = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId } } });
+  if (!member) return reply.code(403).send({ error: "NOT_A_MEMBER" });
+  const message = await prisma.message.create({
+    data: { conversationId, senderId: userId, content: parsed.data.content, type: parsed.data.type },
+    include: { sender: { select: { id: true, displayName: true } } }
+  });
+  await prisma.conversation.update({ where: { id: conversationId }, data: { updatedAt: new Date() } });
+  const members = await prisma.conversationMember.findMany({ where: { conversationId }, select: { userId: true } });
+  const event = JSON.stringify({ type: "message.created", message });
+  for (const entry of members) {
+    const sockets = connectedSockets.get(entry.userId);
+    if (!sockets) continue;
+    for (const socket of sockets) if (socket.readyState === 1) socket.send(event);
+  }
   if (!message) return reply.code(403).send({ error: "NOT_A_MEMBER" });
   return reply.code(201).send({ message });
 });
