@@ -1946,6 +1946,7 @@ private fun ChatScreen(
     var chatError by remember { mutableStateOf("") }
     var isRecording by remember { mutableStateOf(false) }
     var recordingStartedAt by remember { mutableLongStateOf(0L) }
+    var voiceTouchStartY by remember { mutableFloatStateOf(0f) }
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordingFile by remember { mutableStateOf<java.io.File?>(null) }
     var activeVoicePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
@@ -2313,10 +2314,15 @@ private fun ChatScreen(
                 modifier = Modifier.pointerInteropFilter { event ->
                     when (event.action) {
                         MotionEvent.ACTION_DOWN -> {
+                            voiceTouchStartY = event.rawY
                             if (!uploading && !isRecording) {
                                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startVoiceRecording()
                                 else voicePermission.launch(Manifest.permission.RECORD_AUDIO)
                             }
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            if (isRecording && event.rawY < voiceTouchStartY - 100f * context.resources.displayMetrics.density) finishVoiceRecording(true)
                             true
                         }
                         MotionEvent.ACTION_UP -> { finishVoiceRecording(false); true }
