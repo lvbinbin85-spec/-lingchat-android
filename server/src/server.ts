@@ -206,7 +206,7 @@ app.get("/v1/users/:userId/avatar", async (request, reply) => {
   if (viewerId !== targetId) {
     const friendship = await prisma.friendRequest.findFirst({
       where: {
-        status: "ACCEPTED",
+        status: { in: ["ACCEPTED", "PENDING"] },
         OR: [
           { senderId: viewerId, receiverId: targetId },
           { senderId: targetId, receiverId: viewerId }
