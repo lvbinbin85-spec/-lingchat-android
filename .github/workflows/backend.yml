@@ -108,6 +108,14 @@ jobs:
             -d '{"content":"两台账号之间的测试消息"}' | jq -e '.message.content == "两台账号之间的测试消息"'
           curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
             -H "Authorization: Bearer $second_token" | jq -e '.messages | length == 1'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations" \
+            -H "Authorization: Bearer $second_token" | jq --arg id "$conversation_id" -e 'any(.conversations[]; .id == $id and .unreadCount == 1)'
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/read" \
+            -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d '{}' | jq -e '.readAt != null'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $first_token" | jq -e '.messages[0].readByCount == 1 and .messages[0].readRecipientCount == 1'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations" \
+            -H "Authorization: Bearer $second_token" | jq --arg id "$conversation_id" -e 'any(.conversations[]; .id == $id and .unreadCount == 0)'
 
           echo "FIRST_TOKEN=$first_token" >> "$GITHUB_ENV"
           echo "SECOND_TOKEN=$second_token" >> "$GITHUB_ENV"
