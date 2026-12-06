@@ -246,7 +246,7 @@ private fun XiaXiaoJiApp() {
     var messagesByChat by remember(storagePrefix) { mutableStateOf(emptyMap<String, List<ChatMessage>>()) }
     var moments by remember(storagePrefix) { mutableStateOf(loadMoments(prefs, storagePrefix + "_moments")) }
     var syncMessage by remember { mutableStateOf("正在连接实时消息…") }
-    var realtimeEvent by remember { mutableStateOf("") }
+    val realtimeEvents = remember { kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 128) }
     val appRealtimeClient = remember { OkHttpClient() }
     val hostActivity = LocalContext.current as? ComponentActivity
     val appLifecycle = hostActivity?.lifecycle
@@ -329,7 +329,7 @@ private fun XiaXiaoJiApp() {
                     val eventType = runCatching { JSONObject(text).optString("type") }.getOrDefault("")
                     handler.post {
                         if (!disposed && foreground) {
-                            realtimeEvent = text
+                            realtimeEvents.tryEmit(text)
                             if (eventType in setOf("message.created", "message.recalled", "conversation.read")) {
                                 scope.launch { refreshCloudConversations() }
                             }
@@ -401,7 +401,7 @@ private fun XiaXiaoJiApp() {
                 conversation = activeChat!!,
                 initial = messagesByChat[activeChat!!.id] ?: emptyList(),
                 session = signedIn,
-                realtimeEvent = realtimeEvent,
+                realtimeEvents = realtimeEvents,
                 onBack = { activeChat = null },
                 onGroupSettings = { if (activeChat?.group == true) showGroupSettings = true },
                 onMessagesLoaded = { loaded ->
@@ -1958,7 +1958,7 @@ private fun ChatScreen(
     conversation: Conversation,
     initial: List<ChatMessage>,
     session: CloudSession,
-    realtimeEvent: String,
+    realtimeEvents: kotlinx.coroutines.flow.SharedFlow<String>,
     onBack: () -> Unit,
     onGroupSettings: () -> Unit,
     onMessagesLoaded: (List<ChatMessage>) -> Unit,
@@ -2110,9 +2110,20 @@ private fun ChatScreen(
             }
         }
     }
+    // Release media resources when leaving this conversation.
+    DisposableEffect(conversation.id) {
+        onDispose {
+            try { recorder?.stop() } catch (_: Exception) { }
+            try { recorder?.release() } catch (_: Exception) { }
+            recordingFile?.delete()
+            try { activeVoicePlayer?.release() } catch (_: Exception) { }
+            activeVoicePlayer = null
+        }
+    }
     // One app-level WebSocket feeds this screen; reconnect events trigger a durable history catch-up.
-    LaunchedEffect(realtimeEvent, conversation.id, session.accessToken) {
-        if (realtimeEvent.isBlank()) return@LaunchedEffect
+    LaunchedEffect(realtimeEvents, conversation.id, session.accessToken) {
+        realtimeEvents.collect { realtimeEvent ->
+        if (realtimeEvent.isBlank()) return@collect
         try {
             val event = JSONObject(realtimeEvent)
             val eventType = event.optString("type")
@@ -2163,6 +2174,7 @@ private fun ChatScreen(
             if (!incoming.fromMe) cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject())
         } catch (_: Exception) {
             chatError = "实时消息同步暂不可用，正在等待自动补齐"
+        }
         }
     }
     LaunchedEffect(conversation.id, session.accessToken) {        try {
