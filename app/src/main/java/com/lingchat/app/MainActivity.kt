@@ -3400,8 +3400,11 @@ private fun ProfileEditorScreen(
     var saving by remember { mutableStateOf(false) }
     var uploadingAvatar by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
-    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !uploadingAvatar && !saving) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             scope.launch {
                 uploadingAvatar = true
                 notice = "正在处理头像图片…"
@@ -3436,7 +3439,21 @@ private fun ProfileEditorScreen(
                     avatarUrl = API_BASE_URL + "/v1/users/" + session.userId + "/avatar?key=" +
                         java.net.URLEncoder.encode(key, "UTF-8")
                     selectedAvatar = prepared.bitmap
-                    notice = "头像已上传，保存资料后生效"
+                    notice = "图片已上传，正在保存头像…"
+                    val updatedProfile = cloudRequest(
+                        "/v1/me",
+                        session.accessToken,
+                        "PATCH",
+                        JSONObject()
+                            .put("displayName", displayName.trim())
+                            .put("bio", bio.trim())
+                            .put("avatarUrl", avatarUrl)
+                    )
+                    val savedUser = updatedProfile.optJSONObject("user")
+                    val savedAvatar = savedUser?.optString("avatarUrl")?.takeIf { it.isNotBlank() && it != "null" } ?: avatarUrl
+                    avatarUrl = savedAvatar
+                    onSaved(displayName.trim(), bio.trim(), savedAvatar)
+                    notice = "头像更换成功"
                 } catch (e: Exception) {
                     notice = e.message ?: "头像上传失败"
                 } finally {
@@ -3478,7 +3495,7 @@ private fun ProfileEditorScreen(
                     Text(displayName.ifBlank { "夏小集用户" }, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Text("更换头像，让好友更容易认出你", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(enabled = !uploadingAvatar && !saving, onClick = { avatarPicker.launch("image/*") }) {
+                        TextButton(enabled = !uploadingAvatar && !saving, onClick = { avatarPicker.launch(arrayOf("image/*")) }) {
                             Text(if (uploadingAvatar) "上传中…" else "更换头像")
                         }
                         if (avatarUrl != null || selectedAvatar != null) {
