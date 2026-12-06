@@ -1,5 +1,12 @@
 package com.lingchat.app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.media.MediaRecorder
+import android.media.MediaPlayer
+import android.view.MotionEvent
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.input.pointer.pointerInteropFilter
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -330,6 +337,11 @@ private fun XiaXiaoJiApp() {
             connect()
         }
         onDispose {
+            try { recorder?.stop() } catch (_: Exception) { }
+            try { recorder?.release() } catch (_: Exception) { }
+            recordingFile?.delete()
+            try { activeVoicePlayer?.release() } catch (_: Exception) { }
+            activeVoicePlayer = null
             disposed = true
             foreground = false
             closeSocket()
@@ -1932,7 +1944,46 @@ private fun ChatScreen(
     var sending by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
     var chatError by remember { mutableStateOf("") }
+    var isRecording by remember { mutableStateOf(false) }
+    var recordingStartedAt by remember { mutableLongStateOf(0L) }
+    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var recordingFile by remember { mutableStateOf<java.io.File?>(null) }
+    var activeVoicePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     val context = LocalContext.current
+    fun startVoiceRecording() {
+        try {
+            val file = java.io.File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
+            val activeRecorder = MediaRecorder()
+            activeRecorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            activeRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            activeRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            activeRecorder.setAudioSamplingRate(16000)
+            activeRecorder.setAudioEncodingBitRate(64000)
+            activeRecorder.setMaxDuration(60000)
+            activeRecorder.setOutputFile(file.absolutePath)
+            activeRecorder.prepare()
+            activeRecorder.start()
+            recorder = activeRecorder
+            recordingFile = file
+            recordingStartedAt = System.currentTimeMillis()
+            isRecording = true
+            chatError = "正在录音，松开发送，上滑取消"
+        } catch (e: Exception) {
+            try { recorder?.release() } catch (_: Exception) { }
+            recorder = null
+            isRecording = false
+            chatError = e.message ?: "无法开始录音"
+        }
+    }
+    val voicePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        chatError = if (granted) "麦克风权限已开启，请再次按住说话" else "需要麦克风权限才能发送语音"
+    }
+    val speechInput = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+            if (spoken.isNotBlank()) draft = if (draft.isBlank()) spoken else draft + spoken
+        }
+    }
     val realtimeClient = remember { OkHttpClient() }
     val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null && !uploading) {
@@ -1972,6 +2023,63 @@ private fun ChatScreen(
                     chatError = "附件已上传并发送"
                 } catch (e: Exception) { chatError = e.message ?: "附件发送失败" }
                 finally { uploading = false }
+            }
+        }
+    }
+    fun finishVoiceRecording(cancel: Boolean = false) {
+        if (!isRecording) return
+        val duration = ((System.currentTimeMillis() - recordingStartedAt) / 1000L).toInt().coerceAtLeast(1)
+        val file = recordingFile
+        try { recorder?.stop() } catch (_: Exception) { }
+        try { recorder?.release() } catch (_: Exception) { }
+        recorder = null
+        isRecording = false
+        recordingFile = null
+        chatError = ""
+        if (cancel) {
+            file?.delete()
+            chatError = "已取消语音"
+            return
+        }
+        if (file == null || !file.exists() || file.length() < 500) {
+            file?.delete()
+            chatError = "录音太短，请重新录制"
+            return
+        }
+        scope.launch {
+            uploading = true
+            try {
+                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                val fileName = "voice_${duration}s.m4a"
+                val signed = cloudRequest("/v1/media/upload-url", session.accessToken, "POST", JSONObject().put("fileName", fileName).put("contentType", "audio/mp4").put("size", bytes.size))
+                val uploadUrl = signed.getString("uploadUrl")
+                val key = signed.getString("key")
+                withContext(Dispatchers.IO) {
+                    val connection = java.net.URL(uploadUrl).openConnection() as java.net.HttpURLConnection
+                    try {
+                        connection.requestMethod = "PUT"
+                        connection.connectTimeout = 20000
+                        connection.readTimeout = 30000
+                        connection.doOutput = true
+                        connection.setRequestProperty("Content-Type", "audio/mp4")
+                        connection.setFixedLengthStreamingMode(bytes.size)
+                        connection.outputStream.use { it.write(bytes) }
+                        if (connection.responseCode !in 200..299) throw IllegalStateException("语音上传失败")
+                    } finally { connection.disconnect() }
+                }
+                val stored = "[[media:$key|$fileName]]"
+                val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", stored).put("type", "VOICE"))
+                val sent = response.optJSONObject("message")
+                val label = "语音消息 · ${duration}″"
+                val updated = messages + ChatMessage(label, true, "刚刚", sent?.optString("id"), "VOICE", key, readRecipientCount = sent?.optInt("readRecipientCount") ?: 0)
+                messages = updated
+                onSend(label, updated)
+                chatError = ""
+            } catch (e: Exception) {
+                chatError = e.message ?: "语音发送失败"
+            } finally {
+                uploading = false
+                file.delete()
             }
         }
     }
@@ -2155,8 +2263,27 @@ private fun ChatScreen(
                             try {
                                 val result = cloudRequest("/v1/media/download-url?key=" + java.net.URLEncoder.encode(message.attachmentKey, "UTF-8"), session.accessToken)
                                 val url = result.getString("url")
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                context.startActivity(intent)
+                                if (message.type == "VOICE") {
+                                    try { activeVoicePlayer?.release() } catch (_: Exception) { }
+                                    val player = MediaPlayer()
+                                    activeVoicePlayer = player
+                                    player.setDataSource(url)
+                                    player.setOnPreparedListener { it.start() }
+                                    player.setOnCompletionListener {
+                                        it.release()
+                                        if (activeVoicePlayer === it) activeVoicePlayer = null
+                                    }
+                                    player.setOnErrorListener { mp, _, _ ->
+                                        mp.release()
+                                        activeVoicePlayer = null
+                                        chatError = "语音播放失败"
+                                        true
+                                    }
+                                    player.prepareAsync()
+                                } else {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    context.startActivity(intent)
+                                }
                             } catch (e: Exception) { chatError = e.message ?: "附件打开失败" }
                         }
                     }) else null,
@@ -2178,7 +2305,26 @@ private fun ChatScreen(
             Modifier.fillMaxWidth().background(Color(0xFFF7F7F7)).padding(horizontal = 9.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(if (uploading) "…" else "＋", color = Ink, fontSize = 25.sp, modifier = Modifier.clickable(enabled = !uploading) { attachmentPicker.launch("*/*") }.padding(horizontal = 5.dp))
+            Text(if (uploading) "…" else "＋", color = Ink, fontSize = 25.sp, modifier = Modifier.clickable(enabled = !uploading && !isRecording) { attachmentPicker.launch("*/*") }.padding(horizontal = 5.dp))
+            Text(
+                if (isRecording) "松开发送" else "按住说话",
+                color = if (isRecording) Color(0xFFD84A43) else Ink,
+                fontSize = 12.sp,
+                modifier = Modifier.pointerInteropFilter { event ->
+                    when (event.action) {
+                        MotionEvent.ACTION_DOWN -> {
+                            if (!uploading && !isRecording) {
+                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startVoiceRecording()
+                                else voicePermission.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP -> { finishVoiceRecording(false); true }
+                        MotionEvent.ACTION_CANCEL -> { finishVoiceRecording(true); true }
+                        else -> true
+                    }
+                }.padding(horizontal = 7.dp, vertical = 13.dp)
+            )
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
@@ -2187,7 +2333,21 @@ private fun ChatScreen(
                 maxLines = 4,
                 shape = RoundedCornerShape(8.dp)
             )
-            Spacer(Modifier.width(7.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "语音转字",
+                color = Ink,
+                fontSize = 11.sp,
+                modifier = Modifier.clickable(enabled = !uploading && !isRecording) {
+                    val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                        putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "请说出要发送的内容")
+                    }
+                    try { speechInput.launch(intent) } catch (_: Exception) { chatError = "当前设备没有可用的语音识别服务" }
+                }.padding(horizontal = 4.dp)
+            )
+            Spacer(Modifier.width(4.dp))
             Button(
                 onClick = {
                     if (draft.isNotBlank() && !sending) {
@@ -2242,7 +2402,21 @@ private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null
                 color = if (message.fromMe) Color(0xFF95EC69) else White,
                 shape = RoundedCornerShape(7.dp)
             ) {
-                Text(message.text, color = Ink, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.clickable(enabled = onOpenAttachment != null) { onOpenAttachment?.invoke() }.padding(horizontal = 11.dp, vertical = 9.dp))
+                if (message.type == "VOICE") {
+                    val seconds = Regex("(\\d+)s").find(message.text)?.groupValues?.getOrNull(1) ?: "?"
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable(enabled = onOpenAttachment != null) { onOpenAttachment?.invoke() }.padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text("▶", color = Ink, fontSize = 15.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("语音消息", color = Ink, fontSize = 14.sp)
+                        Spacer(Modifier.width(12.dp))
+                        Text("${seconds}″", color = Ink, fontSize = 12.sp)
+                    }
+                } else {
+                    Text(message.text, color = Ink, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.clickable(enabled = onOpenAttachment != null) { onOpenAttachment?.invoke() }.padding(horizontal = 11.dp, vertical = 9.dp))
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(message.time, color = Color(0xFFB7BBC0), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
