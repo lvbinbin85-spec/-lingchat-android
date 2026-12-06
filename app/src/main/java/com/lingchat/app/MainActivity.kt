@@ -186,10 +186,10 @@ private data class Moment(
     val avatar: String,
     val text: String,
     val time: String,
-    val avatarUrl: String? = null,
     val likes: Int = 0,
     val liked: Boolean = false,
-    val comments: List<String> = emptyList()
+    val comments: List<String> = emptyList(),
+    val avatarUrl: String? = null
 )
 
 private data class LocalAccount(
