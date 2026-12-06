@@ -39,7 +39,7 @@ object OfflineAsr {
         val model = File(dir, "model.int8.onnx")
         val tokens = File(dir, "tokens.txt")
         return model.isFile && model.length() >= MODEL_MIN_BYTES &&
-            tokens.isFile && tokens.length() > 200_000L
+            tokens.isFile && tokens.length() > 50_000L
     }
 
     fun downloadModel(context: Context, onProgress: (Int) -> Unit = {}) {
