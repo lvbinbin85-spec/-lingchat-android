@@ -1351,7 +1351,29 @@ private fun AssistantScreen() {
         LocalPreviewNote()
         Column(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp)) {
-                items(messages) { message -> MessageBubble(message) }
+                items(messages) { message ->
+                MessageBubble(
+                    message = message,
+                    onFavorite = {
+                        scope.launch {
+                            try {
+                                cloudRequest("/v1/favorites", session.accessToken, "POST", JSONObject().put("kind", "MESSAGE").put("content", message.text).put("sourceId", message.id ?: ""))
+                                chatError = "已收藏"
+                            } catch (e: Exception) { chatError = e.message ?: "收藏失败" }
+                        }
+                    },
+                    onRecall = if (message.fromMe && !message.id.isNullOrBlank() && message.text != "你撤回了一条消息") ({
+                        scope.launch {
+                            try {
+                                cloudRequest("/v1/messages/${message.id}/recall", session.accessToken, "POST", JSONObject())
+                                messages = messages.map { if (it.id == message.id) it.copy(text = "你撤回了一条消息") else it }
+                                onMessagesLoaded(messages)
+                                chatError = ""
+                            } catch (e: Exception) { chatError = e.message ?: "撤回失败（仅支持发送后两分钟内）" }
+                        }
+                    }) else null
+                )
+            }
             }
             Row(Modifier.fillMaxWidth().background(White).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
@@ -1547,9 +1569,18 @@ private fun ChatScreen(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 try {
                     val event = JSONObject(text)
-                    if (event.optString("type") != "message.created") return
+                    val eventType = event.optString("type")
                     val item = event.optJSONObject("message") ?: return
                     if (item.optString("conversationId") != conversation.id) return
+                    if (eventType == "message.recalled") {
+                        val recalledId = item.optString("id")
+                        Handler(Looper.getMainLooper()).post {
+                            messages = messages.map { if (it.id == recalledId) it.copy(text = item.optString("content")) else it }
+                            onMessagesLoaded(messages)
+                        }
+                        return
+                    }
+                    if (eventType != "message.created") return
                     val senderId = item.optString("senderId")
                     val messageId = item.optString("id")
                     val incoming = ChatMessage(
@@ -1645,7 +1676,7 @@ private fun ChatScreen(
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage) {
+private fun MessageBubble(message: ChatMessage, onFavorite: (() -> Unit)? = null, onRecall: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
         if (!message.fromMe) {
             Avatar("夏", 34, Color(0xFFB7C5D8))
@@ -1661,7 +1692,11 @@ private fun MessageBubble(message: ChatMessage) {
             ) {
                 Text(message.text, color = Ink, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp))
             }
-            Text(message.time, color = Color(0xFFB7BBC0), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(message.time, color = Color(0xFFB7BBC0), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+                if (onFavorite != null) Text("  ☆ 收藏", color = Sub, fontSize = 10.sp, modifier = Modifier.clickable(onClick = onFavorite).padding(start = 4.dp, top = 4.dp))
+                if (onRecall != null) Text("  撤回", color = Color(0xFFD07868), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onRecall).padding(start = 4.dp, top = 4.dp))
+            }
         }
         if (message.fromMe) {
             Spacer(Modifier.width(8.dp))
