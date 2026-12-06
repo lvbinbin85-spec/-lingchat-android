@@ -252,7 +252,7 @@ jobs:
           image_status=$(curl --silent --output /tmp/image-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/ai/image \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"prompt":"一只坐在窗边的猫"}')
           test "$image_status" = "503"
-          jq -e '.error == "AI_NOT_CONFIGURED"' /tmp/image-response.json
+          jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/image-response.json
           media_status=$(curl --silent --output /tmp/media-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/media/upload-url \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"fileName":"test.png","contentType":"image/png","size":100}')
           test "$media_status" = "503"
