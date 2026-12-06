@@ -15,6 +15,20 @@ on:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: xiaxiaoji_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d xiaxiaoji_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     defaults:
       run:
         working-directory: server
@@ -30,8 +44,70 @@ jobs:
       - name: Validate Prisma schema
         run: npx prisma validate
         env:
-          DATABASE_URL: postgresql://test:test@localhost:5432/test
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
       - name: Generate Prisma client
         run: npx prisma generate
       - name: TypeScript build
         run: npm run build
+      - name: Apply database migrations
+        run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+      - name: Start API and verify health
+        run: |
+          npm start > /tmp/xiaxiaoji-api.log 2>&1 &
+          echo $! > /tmp/xiaxiaoji-api.pid
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8080/healthz; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/xiaxiaoji-api.log
+          exit 1
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+          JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
+          PORT: "8080"
+          HOST: 0.0.0.0
+      - name: Smoke test registration, login, friendship and messaging
+        run: |
+          set -euo pipefail
+          first=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"first@example.test","displayName":"测试用户甲","password":"test-password-123"}')
+          first_token=$(printf '%s' "$first" | jq -r '.accessToken')
+          first_id=$(printf '%s' "$first" | jq -r '.user.id')
+
+          second=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"second@example.test","displayName":"测试用户乙","password":"test-password-456"}')
+          second_token=$(printf '%s' "$second" | jq -r '.accessToken')
+          second_id=$(printf '%s' "$second" | jq -r '.user.id')
+
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/friends/requests \
+            -H "Authorization: Bearer $first_token" \
+            -H "Content-Type: application/json" \
+            -d "{\"receiverId\":\"$second_id\"}" > /dev/null
+
+          request_id=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/friends/requests \
+            -H "Authorization: Bearer $second_token" | jq -r '.requests[0].id')
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/friends/requests/$request_id/accept" \
+            -H "Authorization: Bearer $second_token" > /dev/null
+
+          conversation=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/conversations \
+            -H "Authorization: Bearer $first_token" \
+            -H "Content-Type: application/json" \
+            -d "{\"participantIds\":[\"$second_id\"]}")
+          conversation_id=$(printf '%s' "$conversation" | jq -r '.conversation.id')
+
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $first_token" \
+            -H "Content-Type: application/json" \
+            -d '{"content":"两台账号之间的测试消息"}' | jq -e '.message.content == "两台账号之间的测试消息"'
+
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $second_token" | jq -e '.messages | length == 1'
+      - name: Report API log on failure
+        if: failure()
+        run: cat /tmp/xiaxiaoji-api.log || true
