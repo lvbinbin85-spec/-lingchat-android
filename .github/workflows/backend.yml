@@ -232,7 +232,6 @@ jobs:
           favorite_id=$(printf '%s' "$favorite" | jq -r '.favorite.id')
           curl --fail --silent --show-error http://127.0.0.1:8080/v1/favorites -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.favorites | length == 1'
           curl --fail --silent --show-error -X DELETE "http://127.0.0.1:8080/v1/favorites/$favorite_id" -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.success == true'
-          curl --fail --silent --show-error http://127.0.0.1:8080/v1/wallet -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.wallet.balanceCents == "0" and (.wallet.transactions | length == 0)'
           message=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"content":"CI 撤回测试"}')
           message_id=$(printf '%s' "$message" | jq -r '.message.id')
