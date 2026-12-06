@@ -2142,10 +2142,10 @@ private fun ChatScreen(
                 messages = mergeChatMessages(serverMessages, pendingLocal)
                 onMessagesLoaded(messages)
                 cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject())
-                return@LaunchedEffect
+                return@collect
             }
             if (eventType == "conversation.read") {
-                if (event.optString("conversationId") != conversation.id || event.optString("userId") == session.userId) return@LaunchedEffect
+                if (event.optString("conversationId") != conversation.id || event.optString("userId") == session.userId) return@collect
                 val refreshed = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken)
                 val arr = refreshed.optJSONArray("messages") ?: JSONArray()
                 val loaded = buildList {
@@ -2157,17 +2157,17 @@ private fun ChatScreen(
                 }
                 messages = mergeChatMessages(emptyList(), loaded)
                 onMessagesLoaded(messages)
-                return@LaunchedEffect
+                return@collect
             }
-            val item = event.optJSONObject("message") ?: return@LaunchedEffect
-            if (item.optString("conversationId") != conversation.id) return@LaunchedEffect
+            val item = event.optJSONObject("message") ?: return@collect
+            if (item.optString("conversationId") != conversation.id) return@collect
             if (eventType == "message.recalled") {
                 val recalledId = item.optString("id")
                 messages = messages.map { if (it.id == recalledId) it.copy(text = item.optString("content")) else it }
                 onMessagesLoaded(messages)
-                return@LaunchedEffect
+                return@collect
             }
-            if (eventType != "message.created") return@LaunchedEffect
+            if (eventType != "message.created") return@collect
             val parsed = parseMessageContent(item.optString("content"), item.optString("type"))
             val incoming = ChatMessage(parsed.first, item.optString("senderId") == session.userId, item.optString("createdAt").take(16).replace("T", " "), item.optString("id"), item.optString("type", "TEXT"), parsed.second)
             messages = mergeChatMessages(messages, listOf(incoming))
