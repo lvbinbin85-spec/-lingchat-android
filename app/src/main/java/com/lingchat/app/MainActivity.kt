@@ -209,9 +209,11 @@ private fun XiaXiaoJiApp() {
                     val item = arr.getJSONObject(i)
                     val members = item.optJSONArray("members") ?: JSONArray()
                     var title = item.optString("title", "群聊")
-                    for (j in 0 until members.length()) {
-                        val u = members.getJSONObject(j).optJSONObject("user") ?: continue
-                        if (u.optString("id") != signedIn.userId) { title = u.optString("displayName", title); break }
+                    if (!item.optBoolean("isGroup")) {
+                        for (j in 0 until members.length()) {
+                            val u = members.getJSONObject(j).optJSONObject("user") ?: continue
+                            if (u.optString("id") != signedIn.userId) { title = u.optString("displayName", title); break }
+                        }
                     }
                     val last = item.optJSONArray("messages")?.optJSONObject(0)
                     add(Conversation(item.getString("id"), title, last?.optString("content") ?: "开始聊天吧", "云端", title.take(1), group = item.optBoolean("isGroup")))
