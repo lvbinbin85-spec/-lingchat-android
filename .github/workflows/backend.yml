@@ -382,6 +382,8 @@ jobs:
           CLOUDFLARE_REALTIME_APP_ID: ci-cloudflare-app-id
           CLOUDFLARE_REALTIME_APP_SECRET: ci-only-cloudflare-secret-not-a-real-credential
           CLOUDFLARE_REALTIME_ENABLED: "true"
+          NODE_ENV: test
+          CLOUDFLARE_USAGE_GUARD_TEST_BYPASS: "true"
           PORT: "8082"
           HOST: 0.0.0.0
         run: |
@@ -438,7 +440,20 @@ jobs:
           disabled_call_id=$(printf "%s" "$disabled_call" | jq -r .callId)
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8083/v1/calls/$disabled_call_id/end" -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{}" | jq -e '.ok == true'
           kill "$disabled_api_pid" 2>/dev/null || true
-          echo "Cloudflare direct-call signaling, authorization, and emergency-disable smoke tests passed."
+
+          # Production mode must fail closed when Cloudflare usage analytics are unavailable.
+          NODE_ENV=production           CLOUDFLARE_REALTIME_ENABLED=true           PORT=8084           npm start > /tmp/xiaxiaoji-cloudflare-guard-api.log 2>&1 &
+          guard_api_pid=$!
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8084/healthz > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:8084/healthz > /dev/null
+          guarded_status=$(curl --silent --show-error -o /tmp/guarded-call-response.json -w "%{http_code}"             -X POST http://127.0.0.1:8084/v1/calls             -H "Authorization: Bearer $first_token" -H "Content-Type: application/json"             -d "$(jq -nc --arg id "$conversation_id" '{conversationId:$id,mediaType:"AUDIO"}')")
+          test "$guarded_status" = "503"
+          jq -e '.error == "CLOUDFLARE_USAGE_GUARD_BLOCKED"' /tmp/guarded-call-response.json
+          kill "$guard_api_pid" 2>/dev/null || true
+          echo "Cloudflare direct-call, emergency-disable, and fail-closed usage-guard smoke tests passed."
       - name: Smoke test delete conversation only for requesting account
         run: |
           set -euo pipefail
