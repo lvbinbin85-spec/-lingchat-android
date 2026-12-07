@@ -4186,6 +4186,120 @@ private fun LiveCallScreen(call: ActiveCall, onEnd: () -> Unit) {
     }
 }
 
+private data class ChatMenuItem(val key: String, val title: String, val icon: String)
+
+@Composable
+private fun ChatFloatingMenu(
+    message: ChatMessage,
+    expanded: Boolean,
+    pointerAtTop: Boolean,
+    onExpand: () -> Unit,
+    onAction: (String) -> Unit
+) {
+    val callLog = message.type.startsWith("CALL_")
+    val voice = message.type == "VOICE"
+    val fileLike = message.type in setOf("IMAGE", "VIDEO", "FILE", "LOCATION")
+    val firstRow = when {
+        callLog -> listOf(
+            ChatMenuItem("delete", "删除", "⌫"),
+            ChatMenuItem("multi", "多选", "☑"),
+            ChatMenuItem("screenshot", "截图", "▣")
+        )
+        voice -> listOf(
+            ChatMenuItem("speaker", "免提播放", "◖"),
+            ChatMenuItem("transcribe", "转文字", "文"),
+            ChatMenuItem("speed", "2X", "»"),
+            ChatMenuItem("delete", "删除", "⌫"),
+            ChatMenuItem("multi", "多选", "☑")
+        )
+        fileLike -> listOf(
+            ChatMenuItem("forward", "转发", "➦"),
+            ChatMenuItem("delete", "删除", "⌫"),
+            ChatMenuItem("multi", "多选", "☑"),
+            ChatMenuItem("quote", "引用", "❞"),
+            ChatMenuItem("favorite", "收藏", "☆")
+        )
+        else -> listOf(
+            ChatMenuItem("copy", "复制", "▢"),
+            ChatMenuItem("forward", "转发", "➦"),
+            ChatMenuItem("partial", "部分选中", "↔"),
+            ChatMenuItem("delete", "删除", "⌫"),
+            ChatMenuItem("multi", "多选", "☑")
+        )
+    }
+    val secondRow = when {
+        callLog -> emptyList()
+        voice -> listOf(
+            ChatMenuItem("favorite", "收藏", "☆"),
+            ChatMenuItem("remind", "提醒", "◷"),
+            ChatMenuItem("screenshot", "截图", "▣")
+        )
+        fileLike -> listOf(
+            ChatMenuItem("remind", "提醒", "◷"),
+            ChatMenuItem("screenshot", "截图", "▣"),
+            ChatMenuItem("more", "更多", "⌄")
+        )
+        else -> listOf(
+            ChatMenuItem("quote", "引用", "❞"),
+            ChatMenuItem("favorite", "收藏", "☆"),
+            ChatMenuItem("translate", "翻译", "译"),
+            ChatMenuItem("ask_ai", "问小集AI", "✦"),
+            ChatMenuItem("more", if (expanded) "收起" else "展开", if (expanded) "⌃" else "⌄")
+        )
+    }
+    val extraRow = when {
+        voice -> listOf(ChatMenuItem("handset", "听筒播放", "◖"), ChatMenuItem("screenshot", "截图", "▣"))
+        fileLike -> listOf(ChatMenuItem("view", "打开", "↗"), ChatMenuItem("copy", "复制信息", "▢"))
+        else -> listOf(ChatMenuItem("remind", "提醒", "◷"), ChatMenuItem("screenshot", "截图", "▣"))
+    }
+    val menuBg = Color(0xFF3B4249)
+    Surface(color = menuBg, shape = RoundedCornerShape(13.dp), shadowElevation = 13.dp) {
+        Column(Modifier.padding(horizontal = 7.dp, vertical = 7.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                firstRow.forEach { item ->
+                    ChatMenuCell(item, onClick = { onAction(item.key) }, modifier = Modifier.weight(1f))
+                }
+            }
+            if (secondRow.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    secondRow.forEach { item ->
+                        ChatMenuCell(
+                            item,
+                            onClick = {
+                                if (item.key == "more") onExpand() else onAction(item.key)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+            AnimatedVisibility(visible = expanded && !callLog, enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    extraRow.forEach { item ->
+                        ChatMenuCell(item, onClick = { onAction(item.key) }, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+            Text(if (pointerAtTop) "▲" else "▼", color = menuBg, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally).height(7.dp))
+        }
+    }
+}
+
+@Composable
+private fun ChatMenuCell(item: ChatMenuItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(item.icon, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(2.dp))
+        Text(item.title, color = Color(0xFFF2F4F5), fontSize = 9.sp, maxLines = 1, softWrap = false)
+    }
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
@@ -4194,81 +4308,130 @@ private fun MessageBubble(
     onRecall: (() -> Unit)? = null,
     onOpenAttachment: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
-    onTranscribeVoice: (() -> Unit)? = null,
     ownName: String = "我",
     ownAvatarUrl: String? = null,
     peerName: String = "夏",
     peerAvatarUrl: String? = null,
-    accessToken: String? = null
+    accessToken: String? = null,
+    selected: Boolean = false,
+    multiSelectMode: Boolean = false,
+    checked: Boolean = false,
+    selectableText: Boolean = false,
+    onToggleSelected: () -> Unit = {},
+    onLongPress: (Rect) -> Unit = {},
+    onBoundsChanged: (Rect) -> Unit = {}
 ) {
-    var voiceMenuExpanded by remember(message.id) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
-        if (!message.fromMe) {
+    var bubbleBounds by remember(message.id) { mutableStateOf(Rect.Zero) }
+    val isCall = message.type.startsWith("CALL_")
+    val isVoice = message.type == "VOICE"
+    val isMine = message.fromMe
+    val bubbleColor = if (selected) Color(0xFF315F82) else Color(0xFF30363C)
+    Row(
+        Modifier.fillMaxWidth().onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) },
+        horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Top
+    ) {
+        if (!isMine) {
             Avatar(peerName, 34, Color(0xFFB7C5D8), imageUrl = peerAvatarUrl, accessToken = accessToken)
             Spacer(Modifier.width(8.dp))
+        } else if (multiSelectMode) {
+            Checkbox(checked = checked, onCheckedChange = { onToggleSelected() }, modifier = Modifier.size(32.dp))
         }
         Column(
-            horizontalAlignment = if (message.fromMe) Alignment.End else Alignment.Start,
+            horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
             modifier = Modifier.widthIn(max = 285.dp)
         ) {
             Surface(
-                color = if (message.fromMe) Green else PanelRaised,
-                shape = RoundedCornerShape(15.dp)
+                color = if (isMine && !isCall && !isVoice && !selected) Color(0xFF39464D) else bubbleColor,
+                shape = RoundedCornerShape(15.dp),
+                border = if (selected) BorderStroke(1.dp, Color(0xFF7BC7FF)) else null,
+                modifier = Modifier.onGloballyPositioned { bubbleBounds = it.boundsInRoot() }
+                    .combinedClickable(
+                        onClick = {
+                            if (multiSelectMode) onToggleSelected() else onOpenAttachment?.invoke()
+                        },
+                        onLongClick = { onLongPress(bubbleBounds) }
+                    )
             ) {
-                if (message.type == "VOICE") {
-                    val seconds = Regex("(\\d+)").find(message.text)?.groupValues?.getOrNull(1) ?: "?"
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .combinedClickable(
-                                onClick = { onOpenAttachment?.invoke() },
-                                onLongClick = { voiceMenuExpanded = true }
-                            )
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                when {
+                    isCall -> Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("♫", color = if (message.fromMe) Color(0xFF5B6B50) else Ink, fontSize = 17.sp)
+                        Text(if (message.type == "CALL_VIDEO") "▣" else "☎", color = Green, fontSize = 20.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(if (message.type == "CALL_VIDEO") "视频通话" else "语音通话", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(message.text, color = Sub, fontSize = 11.sp)
+                        }
+                    }
+                    isVoice -> {
+                        val seconds = Regex("(\\d+)").find(message.text)?.groupValues?.getOrNull(1) ?: "?"
+                        Row(Modifier.padding(horizontal = 13.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("▶", color = Color(0xFFE8EEF1), fontSize = 15.sp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("▂ ▅ ▃ ▆ ▄ ▇ ▃", color = Color(0xFFB9D5C8), fontSize = 13.sp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("${seconds}″", color = Ink, fontSize = 12.sp)
+                        }
+                    }
+                    message.type == "LOCATION" -> Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("⌖", color = Green, fontSize = 24.sp)
                         Spacer(Modifier.width(9.dp))
-                        Text("语音消息", color = if (message.fromMe) Color(0xFF082116) else Ink, fontSize = 14.sp)
-                        Spacer(Modifier.width(12.dp))
-                        Text("${seconds}″", color = if (message.fromMe) Color(0xFF082116) else Ink, fontSize = 12.sp)
+                        Column {
+                            Text(message.text.substringAfter("：", message.text), color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("位置分享", color = Sub, fontSize = 10.sp)
+                        }
                     }
-                    DropdownMenu(expanded = voiceMenuExpanded, onDismissRequest = { voiceMenuExpanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text("转文字") },
-                            onClick = { voiceMenuExpanded = false; onTranscribeVoice?.invoke() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("播放语音") },
-                            onClick = { voiceMenuExpanded = false; onOpenAttachment?.invoke() }
-                        )
+                    message.type == "FILE" -> Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("▤", color = Color(0xFF8DC6FF), fontSize = 25.sp)
+                        Spacer(Modifier.width(9.dp))
+                        Column {
+                            Text(message.text.substringAfter("：", message.text), color = Ink, fontSize = 13.sp, maxLines = 2)
+                            Text("文件消息", color = Sub, fontSize = 10.sp)
+                        }
                     }
-                } else {
-                    Text(message.text, color = if (message.fromMe) Color(0xFF082116) else Ink, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.clickable(enabled = onOpenAttachment != null) { onOpenAttachment?.invoke() }.padding(horizontal = 11.dp, vertical = 9.dp))
+                    message.type == "IMAGE" || message.type == "VIDEO" -> Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (message.type == "VIDEO") "▷" else "▧", color = Color(0xFF8DC6FF), fontSize = 24.sp)
+                        Spacer(Modifier.width(9.dp))
+                        Column {
+                            Text(message.text.substringAfter("：", message.text), color = Ink, fontSize = 13.sp)
+                            Text(if (message.type == "VIDEO") "视频消息" else "图片消息", color = Sub, fontSize = 10.sp)
+                        }
+                    }
+                    else -> {
+                        val body: @Composable () -> Unit = {
+                            Text(
+                                message.text,
+                                color = Color(0xFFE8EDF0),
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+                        if (selectableText) SelectionContainer { body() } else body()
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(message.time, color = Color(0xFFB7BBC0), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
-                if (message.fromMe && message.deliveryStatus == "SENT" && message.readRecipientCount > 0) {
+                Text(message.time, color = Color(0xFF89949C), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+                if (isMine && message.deliveryStatus == "SENT" && message.readRecipientCount > 0) {
                     val readLabel = if (message.readRecipientCount == 1) {
                         if (message.readByCount > 0) "已读" else "未读"
                     } else "已读 ${message.readByCount}/${message.readRecipientCount}"
                     Text("  $readLabel", color = if (message.readByCount >= message.readRecipientCount) Green else Sub, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
                 }
-                if (message.fromMe && message.deliveryStatus == "SENDING") Text("  发送中", color = Sub, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
-                if (message.fromMe && message.deliveryStatus == "FAILED") {
-                    if (onRetry != null) {
-                        Text("  发送失败 · 重试", color = Color(0xFFD84A43), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onRetry).padding(start = 4.dp, top = 4.dp))
-                    } else {
-                        Text("  发送失败 · 请重新选择附件", color = Color(0xFFD84A43), fontSize = 10.sp, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-                    }
+                if (isMine && message.deliveryStatus == "SENDING") Text("  发送中", color = Sub, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+                if (isMine && message.deliveryStatus == "FAILED" && onRetry != null) {
+                    Text("  发送失败 · 重试", color = Color(0xFFD84A43), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onRetry).padding(start = 4.dp, top = 4.dp))
                 }
-                if (onFavorite != null) Text("  ☆ 收藏", color = Sub, fontSize = 10.sp, modifier = Modifier.clickable(onClick = onFavorite).padding(start = 4.dp, top = 4.dp))
-                if (onRecall != null) Text("  撤回", color = Color(0xFFD07868), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onRecall).padding(start = 4.dp, top = 4.dp))
             }
         }
-        if (message.fromMe) {
+        if (isMine) {
             Spacer(Modifier.width(8.dp))
             Avatar(ownName, 34, Color(0xFFD7C6B9), imageUrl = ownAvatarUrl, accessToken = accessToken)
+        } else if (multiSelectMode) {
+            Checkbox(checked = checked, onCheckedChange = { onToggleSelected() }, modifier = Modifier.size(32.dp))
         }
     }
 }
