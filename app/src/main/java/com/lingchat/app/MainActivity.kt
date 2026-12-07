@@ -3885,6 +3885,7 @@ private fun ChatScreen(
                 val kind = when {
                     mime.startsWith("image/") -> "IMAGE"
                     mime.startsWith("video/") -> "VIDEO"
+                    mime.startsWith("audio/") -> "VOICE"
                     else -> "FILE"
                 }
                 val messageText = (when (kind) { "IMAGE" -> "图片"; "VIDEO" -> "视频"; else -> "文件" }) + "：$fileName · $sizeLabel"
