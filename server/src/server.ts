@@ -935,7 +935,7 @@ app.get("/v1/calls/active", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const call = [...activeRtcCalls.values()].find((entry) =>
-    entry.participants.some((participant) => participant.userId === userId && participant.status !== "REJECTED")
+    entry.participants.some((participant) => participant.userId === userId && participant.status === "ACCEPTED")
   );
   if (!call) return { call: null };
   return {
