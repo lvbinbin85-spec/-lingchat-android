@@ -2900,6 +2900,14 @@ private fun ChatScreen(
     var translatedMessageIds by remember(conversation.id) { mutableStateOf(emptyMap<String, String>()) }
     var forwardingMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
     var reminderMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
+    var showLocationDialog by remember(conversation.id) { mutableStateOf(false) }
+    var locationDraft by remember(conversation.id) { mutableStateOf("") }
+    var showMusicInviteDialog by remember(conversation.id) { mutableStateOf(false) }
+    var musicTitleDraft by remember(conversation.id) { mutableStateOf("") }
+    var musicArtistDraft by remember(conversation.id) { mutableStateOf("") }
+    var showScreenShareConsent by remember(conversation.id) { mutableStateOf(false) }
+    var showCapturePreview by remember(conversation.id) { mutableStateOf(false) }
+    var capturedPhoto by remember(conversation.id) { mutableStateOf<Bitmap?>(null) }
     var chatRootSize by remember { mutableStateOf(IntSize.Zero) }
     var chatWindowOffset by remember { mutableStateOf(IntOffset.Zero) }
     var voiceSpeed by remember(conversation.id) { mutableFloatStateOf(1f) }
@@ -2911,6 +2919,18 @@ private fun ChatScreen(
         mutableStateOf(appPrefs.getString("chat_background_${session.userId}_${conversation.id}", null))
     }
     var chatBackgroundBitmap by remember(conversation.id) { mutableStateOf<Bitmap?>(null) }
+    val cameraCaptureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        if (bitmap != null) {
+            capturedPhoto = bitmap
+            showCapturePreview = true
+            chatError = ""
+        } else chatError = "已取消拍摄"
+    }
+    val screenCaptureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            chatError = "已获得系统录屏授权，但当前通话媒体轨道尚未接入屏幕采集；没有开始向对方共享。"
+        } else chatError = "已取消屏幕共享授权"
+    }
     val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching {
@@ -4031,19 +4051,6 @@ private fun ChatScreen(
                 onAction = { action ->
                     showMorePanel = false
                     when (action) {
-                        "相册" -> attachmentPicker.launch("image/*")
-                        "文件" -> attachmentPicker.launch("*/*")
-                        "表情包" -> {
-                            voiceMode = false
-                            showMorePanel = false
-                            showEmojiPanel = true
-                        }
-                        "语音转文字" -> {
-                            pendingVoiceMessage = null
-                            appPrefs.edit().remove(pendingVoiceKey).apply()
-                            if (OfflineAsr.isModelReady(context)) startInputAsrRecording()
-                            else { pendingInputAsrStart = true; showAsrModelDialog = true }
-                        }
                         "视频通话" -> onStartCall("VIDEO")
                         "语音通话" -> onStartCall("AUDIO")
                         "拍摄" -> {
