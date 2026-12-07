@@ -676,12 +676,6 @@ const startRtcCallSchema = z.object({
 app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
-  if (!liveKitIsConfigured()) {
-    return reply.code(503).send({
-      error: "RTC_NOT_CONFIGURED",
-      message: "实时通话服务尚未完成 LiveKit 服务端配置，请管理员配置 LIVEKIT_URL、LIVEKIT_API_KEY 和 LIVEKIT_API_SECRET。"
-    });
-  }
   const parsed = startRtcCallSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_CALL", message: "通话参数无效。" });
   const conversation = await prisma.conversation.findUnique({
@@ -704,6 +698,16 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
   );
   if (alreadyCalling) return reply.code(409).send({ error: "CALL_BUSY", message: "你或好友正在另一通电话中。" });
 
+  const transport: ActiveRtcCall["transport"] = rtcSignalingIsConfigured()
+    ? "P2P"
+    : liveKitIsConfigured() ? "LIVEKIT" : null as unknown as ActiveRtcCall["transport"];
+  if (!transport) {
+    return reply.code(503).send({
+      error: "RTC_NOT_CONFIGURED",
+      message: "通话服务尚未配置。请先部署 P2P 信令 Worker，或配置 LiveKit。"
+    });
+  }
+
   const call: ActiveRtcCall = {
     callId: crypto.randomUUID(),
     conversationId: conversation.id,
@@ -713,10 +717,10 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
     calleeName: callee.user.displayName,
     mediaType: parsed.data.mediaType,
     roomName: "xiaxiaoji-" + crypto.randomUUID(),
+    transport,
     status: "RINGING"
   };
   try {
-    const token = await createLiveKitParticipantToken(call, caller.userId, caller.user.displayName);
     activeRtcCalls.set(call.callId, call);
     const timeout = setTimeout(() => {
       const current = activeRtcCalls.get(call.callId);
@@ -735,15 +739,30 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
       callerName: call.callerName,
       mediaType: call.mediaType
     });
+
+    if (transport === "P2P") {
+      return reply.code(201).send({
+        callId: call.callId,
+        transport,
+        signalingUrl: process.env.RTC_SIGNALING_URL,
+        signalToken: createP2pSignalTicket(call, caller.userId, callee.userId),
+        iceServers: [{ urls: ["stun:stun.cloudflare.com:3478"] }],
+        mediaType: call.mediaType,
+        status: call.status
+      });
+    }
+
+    const token = await createLiveKitParticipantToken(call, caller.userId, caller.user.displayName);
     return reply.code(201).send({
       callId: call.callId,
+      transport,
       roomUrl: process.env.LIVEKIT_URL,
       token,
       mediaType: call.mediaType,
       status: call.status
     });
   } catch (error) {
-    request.log.error({ error }, "LiveKit caller token creation failed");
+    request.log.error({ error }, "RTC caller credential creation failed");
     clearRtcCall(call.callId);
     return reply.code(503).send({ error: "RTC_TOKEN_FAILED", message: "通话连接凭据生成失败，请稍后重试。" });
   }
@@ -752,32 +771,44 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
 app.post("/v1/calls/:callId/accept", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
-  if (!liveKitIsConfigured()) return reply.code(503).send({ error: "RTC_NOT_CONFIGURED" });
   const callId = (request.params as { callId: string }).callId;
   const call = activeRtcCalls.get(callId);
   if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND", message: "通话邀请已过期。" });
   if (call.calleeId !== userId) return reply.code(403).send({ error: "NOT_CALL_RECIPIENT" });
   if (call.status !== "RINGING") return reply.code(409).send({ error: "CALL_NOT_RINGING" });
   try {
-    const token = await createLiveKitParticipantToken(call, userId, call.calleeName);
     call.status = "ACCEPTED";
     const timeout = rtcCallTimeouts.get(callId);
     if (timeout) clearTimeout(timeout);
     rtcCallTimeouts.delete(callId);
     sendRealtimeEvent(call.callerId, { type: "call.accepted", callId });
+
+    if (call.transport === "P2P") {
+      return {
+        callId,
+        transport: "P2P",
+        signalingUrl: process.env.RTC_SIGNALING_URL,
+        signalToken: createP2pSignalTicket(call, userId, call.callerId),
+        iceServers: [{ urls: ["stun:stun.cloudflare.com:3478"] }],
+        mediaType: call.mediaType,
+        status: call.status
+      };
+    }
+
+    const token = await createLiveKitParticipantToken(call, userId, call.calleeName);
     return {
       callId,
+      transport: "LIVEKIT",
       roomUrl: process.env.LIVEKIT_URL,
       token,
       mediaType: call.mediaType,
       status: call.status
     };
   } catch (error) {
-    request.log.error({ error, callId }, "LiveKit callee token creation failed");
+    request.log.error({ error, callId }, "RTC callee credential creation failed");
     return reply.code(503).send({ error: "RTC_TOKEN_FAILED", message: "接听连接凭据生成失败，请稍后重试。" });
   }
 });
-
 app.post("/v1/calls/:callId/reject", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
