@@ -3399,8 +3399,10 @@ private fun ProfileEditorScreen(
     var saving by remember { mutableStateOf(false) }
     var uploadingAvatar by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
-    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null && !uploadingAvatar && !saving) {
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) {
+            if (!uploadingAvatar && !saving) notice = "未选择图片"
+        } else if (!uploadingAvatar && !saving) {
             scope.launch {
                 uploadingAvatar = true
                 notice = "正在处理头像图片…"
@@ -3480,7 +3482,10 @@ private fun ProfileEditorScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.size(84.dp).clip(CircleShape)
-                        .clickable(enabled = !uploadingAvatar && !saving) { avatarPicker.launch("image/*") },
+                        .clickable(enabled = !loading && !uploadingAvatar && !saving) {
+                            notice = "正在打开相册…"
+                            avatarPicker.launch(arrayOf("image/*"))
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Avatar(
@@ -3497,7 +3502,10 @@ private fun ProfileEditorScreen(
                     Text(displayName.ifBlank { "夏小集用户" }, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Text("更换头像，让好友更容易认出你", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(enabled = !uploadingAvatar && !saving, onClick = { avatarPicker.launch("image/*") }) {
+                        TextButton(enabled = !loading && !uploadingAvatar && !saving, onClick = {
+                            notice = "正在打开相册…"
+                            avatarPicker.launch(arrayOf("image/*"))
+                        }) {
                             Text(if (uploadingAvatar) "上传中…" else "更换头像")
                         }
                         if (avatarUrl != null || selectedAvatar != null) {
