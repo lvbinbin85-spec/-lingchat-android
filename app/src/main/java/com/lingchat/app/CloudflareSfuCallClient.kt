@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import livekit.org.webrtc.Camera2Enumerator
 import livekit.org.webrtc.CameraVideoCapturer
 import livekit.org.webrtc.DefaultVideoDecoderFactory
@@ -247,7 +248,11 @@ internal class CloudflareSfuCallClient(
             }
             override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
-            override fun onIceCandidate(candidate: livekit.org.webrtc.IceCandidate) = Unit
+            override fun onIceCandidate(candidate: livekit.org.webrtc.IceCandidate) {
+                val candidateType = Regex("""\\btyp\\s+(host|srflx|relay)\\b""")
+                    .find(candidate.sdp)?.groupValues?.getOrNull(1) ?: "unknown"
+                Log.d(RTC_LOG_TAG, "Local ICE candidate gathered: type=$candidateType")
+            }
             override fun onIceCandidatesRemoved(candidates: Array<out livekit.org.webrtc.IceCandidate>) = Unit
             override fun onAddStream(stream: livekit.org.webrtc.MediaStream) = Unit
             override fun onRemoveStream(stream: livekit.org.webrtc.MediaStream) = Unit
@@ -461,6 +466,8 @@ internal class CloudflareSfuCallClient(
     private fun configureIceServers() {
         val response = api("GET", "/v1/calls/$callId/sfu/ice-servers")
         val rawServers = response.optJSONArray("iceServers") ?: JSONArray()
+        var turnUrlCount = 0
+        var authenticatedTurnUrlCount = 0
         val parsed = buildList {
             for (index in 0 until rawServers.length()) {
                 val item = rawServers.optJSONObject(index) ?: continue
@@ -475,6 +482,12 @@ internal class CloudflareSfuCallClient(
                 val username = item.optString("username").takeIf { it.isNotBlank() && it != "null" }
                 val credential = item.optString("credential").takeIf { it.isNotBlank() && it != "null" }
                 urls.forEach { url ->
+                    val isTurn = url.startsWith("turn:", ignoreCase = true) ||
+                        url.startsWith("turns:", ignoreCase = true)
+                    if (isTurn) {
+                        turnUrlCount += 1
+                        if (username != null && credential != null) authenticatedTurnUrlCount += 1
+                    }
                     val builder = PeerConnection.IceServer.builder(url)
                     if (username != null) builder.setUsername(username)
                     if (credential != null) builder.setPassword(credential)
@@ -483,8 +496,15 @@ internal class CloudflareSfuCallClient(
             }
         }
         if (parsed.isEmpty()) throw IllegalStateException("服务器没有返回有效的 ICE 网络配置")
+        if (response.optBoolean("turnConfigured", false) && authenticatedTurnUrlCount == 0) {
+            throw IllegalStateException("服务器声明已配置 TURN，但没有返回带短期凭证的 TURN 地址")
+        }
         configuredIceServers = parsed
-        turnRelayAvailable = response.optBoolean("turnConfigured", false)
+        turnRelayAvailable = authenticatedTurnUrlCount > 0
+        Log.i(
+            RTC_LOG_TAG,
+            "ICE configuration loaded: servers=${parsed.size}, turnUrls=$turnUrlCount, authenticatedTurnUrls=$authenticatedTurnUrlCount"
+        )
     }
 
     private fun api(method: String, path: String, payload: JSONObject? = null): JSONObject {
@@ -568,6 +588,7 @@ internal class CloudflareSfuCallClient(
     }
 
     companion object {
+        private const val RTC_LOG_TAG = "LingChatRTC"
         private val FACTORY_LOCK = Any()
         @Volatile private var factoryInitialized = false
     }
