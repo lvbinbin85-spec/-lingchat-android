@@ -40,7 +40,15 @@ type ActiveRtcCall = {
   callerName: string;
   calleeId: string;
   calleeName: string;
-  participants: Array<{ userId: string; displayName: string; status: "RINGING" | "ACCEPTED" | "REJECTED" }>;
+  participants: Array<{
+    userId: string;
+    displayName: string;
+    status: "RINGING" | "ACCEPTED" | "REJECTED";
+    cloudflarePublishSessionId?: string;
+    cloudflareAudioTrackName?: string;
+    cloudflareVideoTrackName?: string;
+    cloudflareSubscribeSessionId?: string;
+  }>;
   mediaType: "AUDIO" | "VIDEO";
   roomName: string;
   transport: "P2P" | "LIVEKIT";
@@ -153,6 +161,36 @@ async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
       }
     }
   }));
+}
+
+function cloudflareRealtimeIsConfigured() {
+  return Boolean(process.env.CLOUDFLARE_REALTIME_APP_ID && process.env.CLOUDFLARE_REALTIME_APP_SECRET);
+}
+
+async function cloudflareRealtimeRequest<T>(
+  path: string,
+  init: { method?: "GET" | "POST" | "PUT"; body?: unknown } = {}
+): Promise<T> {
+  const appId = process.env.CLOUDFLARE_REALTIME_APP_ID;
+  const appSecret = process.env.CLOUDFLARE_REALTIME_APP_SECRET;
+  if (!appId || !appSecret) throw new Error("CLOUDFLARE_REALTIME_NOT_CONFIGURED");
+  const response = await fetch("https://rtc.live.cloudflare.com/v1/apps/" + encodeURIComponent(appId) + path, {
+    method: init.method ?? "GET",
+    headers: {
+      authorization: "Bearer " + appSecret,
+      "content-type": "application/json"
+    },
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) })
+  });
+  const payload = await response.json().catch(() => ({})) as T & {
+    errorCode?: string;
+    errorDescription?: string;
+  };
+  if (!response.ok) {
+    throw new Error("CLOUDFLARE_REALTIME_" + response.status + "_" +
+      (payload.errorCode ?? payload.errorDescription ?? "REQUEST_FAILED"));
+  }
+  return payload;
 }
 
 function liveKitIsConfigured() {
@@ -952,6 +990,51 @@ app.get("/v1/calls/active", async (request, reply) => {
       }))
     }
   };
+});
+
+const cloudflareSessionSchema = z.object({
+  purpose: z.enum(["publish", "subscribe"])
+});
+
+app.post("/v1/calls/:callId/sfu/session", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  if (!cloudflareRealtimeIsConfigured()) {
+    return reply.code(503).send({ error: "CLOUDFLARE_REALTIME_NOT_CONFIGURED" });
+  }
+  const parsed = cloudflareSessionSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_SFU_SESSION_PURPOSE" });
+  const callId = (request.params as { callId: string }).callId;
+  const call = activeRtcCalls.get(callId);
+  if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND" });
+  if (call.participants.length !== 2) {
+    return reply.code(409).send({ error: "CLOUDFLARE_SFU_ONE_TO_ONE_ONLY" });
+  }
+  const participant = call.participants.find((entry) => entry.userId === userId);
+  if (!participant || participant.status !== "ACCEPTED") {
+    return reply.code(403).send({ error: "NOT_ACCEPTED_PARTICIPANT" });
+  }
+  if (parsed.data.purpose === "subscribe") {
+    const peer = call.participants.find((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
+    if (!peer?.cloudflarePublishSessionId || !peer.cloudflareAudioTrackName) {
+      return reply.code(409).send({ error: "REMOTE_AUDIO_PUBLICATION_NOT_READY" });
+    }
+  }
+  try {
+    const result = await cloudflareRealtimeRequest<{ sessionId?: string }>("/sessions/new", { method: "POST", body: {} });
+    if (!result.sessionId) throw new Error("CLOUDFLARE_REALTIME_SESSION_ID_MISSING");
+    if (parsed.data.purpose === "publish") participant.cloudflarePublishSessionId = result.sessionId;
+    else participant.cloudflareSubscribeSessionId = result.sessionId;
+    await persistRtcCall(call);
+    return reply.code(201).send({
+      callId,
+      purpose: parsed.data.purpose,
+      sessionId: result.sessionId
+    });
+  } catch (error) {
+    request.log.error({ error, callId, userId }, "Cloudflare Realtime session creation failed");
+    return reply.code(503).send({ error: "CLOUDFLARE_REALTIME_SESSION_FAILED" });
+  }
 });
 
 app.post("/v1/calls/:callId/reconnect", async (request, reply) => {
