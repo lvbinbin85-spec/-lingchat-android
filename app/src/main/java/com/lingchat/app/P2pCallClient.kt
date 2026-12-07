@@ -479,9 +479,11 @@ internal fun P2pCallScreen(
     title: String,
     mediaType: String,
     isCaller: Boolean,
+    callStatus: String,
     onEnd: () -> Unit
 ) {
     val context = LocalContext.current
+    val callAccepted = !isCaller || callStatus == "connected"
     val requiredPermissions = remember(mediaType) {
         if (mediaType == "VIDEO") arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
         else arrayOf(Manifest.permission.RECORD_AUDIO)
@@ -496,52 +498,46 @@ internal fun P2pCallScreen(
         }
         if (!permissionsGranted) permissionMessage = "未获得麦克风或摄像头权限，请在系统设置中允许后重试"
     }
-    LaunchedEffect(callId) {
+    LaunchedEffect(callId, callAccepted) {
+        if (!callAccepted) return@LaunchedEffect
         val missing = requiredPermissions.filter {
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty()) permissionsGranted = true else permissionLauncher.launch(missing.toTypedArray())
     }
 
-    if (!permissionsGranted) {
-        Column(
-            Modifier.fillMaxSize().background(CallBg).padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text("需要通话权限", color = CallText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            Text(permissionMessage, color = CallSub, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp))
-            Button(onClick = { permissionLauncher.launch(requiredPermissions) }, modifier = Modifier.padding(top = 20.dp)) { Text("重新授权") }
-            FilledTonalButton(onClick = onEnd, modifier = Modifier.padding(top = 8.dp)) { Text("结束通话") }
-        }
-        return
+    var connectionState by remember(callId) {
+        mutableStateOf(if (callAccepted) "正在初始化点对点通话…" else "正在呼叫，等待对方接听…")
     }
-
-    var connectionState by remember(callId) { mutableStateOf("正在初始化点对点通话…") }
     var remoteTrack by remember(callId) { mutableStateOf<VideoTrack?>(null) }
     var localTrack by remember(callId) { mutableStateOf<VideoTrack?>(null) }
     var micOn by remember(callId) { mutableStateOf(true) }
     var speakerOn by remember(callId) { mutableStateOf(mediaType == "VIDEO") }
     var cameraOn by remember(callId) { mutableStateOf(mediaType == "VIDEO") }
     var elapsedSeconds by remember(callId) { mutableStateOf(0) }
-    val client = remember(callId) {
-        P2pCallClient(
-            context = context,
-            callId = callId,
-            signalingUrl = signalingUrl,
-            signalToken = signalToken,
-            isCaller = isCaller,
-            isVideo = mediaType == "VIDEO",
-            onState = { connectionState = it },
-            onRemoteEnded = onEnd,
-            onRemoteVideo = { remoteTrack = it },
-            onLocalVideo = { localTrack = it }
-        )
+    val client = remember(callId, signalingUrl, signalToken, callAccepted, permissionsGranted) {
+        if (callAccepted && permissionsGranted) {
+            P2pCallClient(
+                context = context,
+                callId = callId,
+                signalingUrl = signalingUrl,
+                signalToken = signalToken,
+                isCaller = isCaller,
+                isVideo = mediaType == "VIDEO",
+                onState = { connectionState = it },
+                onRemoteEnded = onEnd,
+                onRemoteVideo = { remoteTrack = it },
+                onLocalVideo = { localTrack = it }
+            )
+        } else null
+    }
+    LaunchedEffect(callAccepted) {
+        connectionState = if (callAccepted) "正在初始化点对点通话…" else "正在呼叫，等待对方接听…"
     }
     BackHandler { onEnd() }
     DisposableEffect(client) {
-        client.start()
-        onDispose { client.close(sendHangup = true) }
+        client?.start()
+        onDispose { client?.close(sendHangup = true) }
     }
     LaunchedEffect(connectionState) {
         while (connectionState == "通话已接通") {
@@ -550,64 +546,86 @@ internal fun P2pCallScreen(
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().background(CallBg).padding(horizontal = 18.dp, vertical = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(if (mediaType == "VIDEO") "视频通话" else "语音通话", color = CallText, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-        Text(title, color = CallSub, fontSize = 14.sp, modifier = Modifier.padding(top = 5.dp))
-        Text(connectionState, color = if (connectionState == "通话已接通") CallAccent else CallSub, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
-        if (elapsedSeconds > 0) Text(String.format("%02d:%02d", elapsedSeconds / 60, elapsedSeconds % 60), color = CallSub, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
-
-        if (mediaType == "VIDEO") {
-            Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 14.dp)) {
-                if (remoteTrack != null) {
-                    WebRtcVideoSurface(remoteTrack, client.eglContext, mirror = false, modifier = Modifier.fillMaxSize())
-                } else {
-                    Box(Modifier.fillMaxSize().background(Color(0xFF20262D), RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
-                        Text("等待对方画面…", color = CallSub)
-                    }
+    when {
+        !callAccepted -> {
+            Column(
+                Modifier.fillMaxSize().background(CallBg).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Box(Modifier.size(132.dp).background(Color(0xFF253D35), CircleShape), contentAlignment = Alignment.Center) {
+                    Text(title.take(1).ifBlank { "友" }, color = CallAccent, fontSize = 54.sp, fontWeight = FontWeight.Medium)
                 }
-                val local = localTrack
-                if (local != null) {
-                    Box(Modifier.align(Alignment.TopEnd).size(width = 112.dp, height = 156.dp).background(Color(0xFF252B31), RoundedCornerShape(14.dp))) {
-                        WebRtcVideoSurface(local, client.eglContext, mirror = true, modifier = Modifier.fillMaxSize())
+                Text(title, color = CallText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp))
+                Text(if (mediaType == "VIDEO") "正在呼叫视频通话…" else "正在呼叫语音通话…", color = CallSub, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+                Button(onClick = onEnd, modifier = Modifier.fillMaxWidth().padding(top = 40.dp).height(52.dp)) { Text("取消呼叫") }
+            }
+        }
+        !permissionsGranted -> {
+            Column(
+                Modifier.fillMaxSize().background(CallBg).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("需要通话权限", color = CallText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Text(permissionMessage, color = CallSub, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp))
+                Button(onClick = { permissionLauncher.launch(requiredPermissions) }, modifier = Modifier.padding(top = 20.dp)) { Text("重新授权") }
+                FilledTonalButton(onClick = onEnd, modifier = Modifier.padding(top = 8.dp)) { Text("结束通话") }
+            }
+        }
+        else -> {
+            val activeClient = client
+            if (activeClient == null) {
+                Column(Modifier.fillMaxSize().background(CallBg), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Text("正在准备通话…", color = CallText)
+                }
+            } else {
+                Column(
+                    Modifier.fillMaxSize().background(CallBg).padding(horizontal = 18.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(if (mediaType == "VIDEO") "视频通话" else "语音通话", color = CallText, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                    Text(title, color = CallSub, fontSize = 14.sp, modifier = Modifier.padding(top = 5.dp))
+                    Text(connectionState, color = if (connectionState == "通话已接通") CallAccent else CallSub, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+                    if (elapsedSeconds > 0) Text(String.format("%02d:%02d", elapsedSeconds / 60, elapsedSeconds % 60), color = CallSub, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
+                    if (mediaType == "VIDEO") {
+                        Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 14.dp)) {
+                            if (remoteTrack != null) {
+                                WebRtcVideoSurface(remoteTrack, activeClient.eglContext, mirror = false, modifier = Modifier.fillMaxSize())
+                            } else {
+                                Box(Modifier.fillMaxSize().background(Color(0xFF20262D), RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
+                                    Text("等待对方画面…", color = CallSub)
+                                }
+                            }
+                            val local = localTrack
+                            if (local != null) {
+                                Box(Modifier.align(Alignment.TopEnd).size(width = 112.dp, height = 156.dp).background(Color(0xFF252B31), RoundedCornerShape(14.dp))) {
+                                    WebRtcVideoSurface(local, activeClient.eglContext, mirror = true, modifier = Modifier.fillMaxSize())
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                        Box(Modifier.size(132.dp).background(Color(0xFF253D35), CircleShape), contentAlignment = Alignment.Center) {
+                            Text(title.take(1).ifBlank { "友" }, color = CallAccent, fontSize = 54.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Spacer(Modifier.weight(1f))
                     }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilledTonalButton(onClick = { micOn = !micOn; activeClient.setMicrophoneEnabled(micOn) }, modifier = Modifier.weight(1f)) { Text(if (micOn) "静音" else "开麦") }
+                        FilledTonalButton(onClick = { speakerOn = !speakerOn; activeClient.setSpeakerEnabled(speakerOn) }, modifier = Modifier.weight(1f)) { Text(if (speakerOn) "听筒" else "扬声器") }
+                        if (mediaType == "VIDEO") {
+                            FilledTonalButton(onClick = { cameraOn = !cameraOn; activeClient.setCameraEnabled(cameraOn) }, modifier = Modifier.weight(1f)) { Text(if (cameraOn) "关摄像头" else "开摄像头") }
+                        }
+                    }
+                    if (mediaType == "VIDEO") {
+                        FilledTonalButton(onClick = { activeClient.switchCamera() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("切换前后摄像头") }
+                    }
+                    Button(onClick = onEnd, modifier = Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp)) { Text("挂断") }
+                    Text("点对点连接；当前版本仅配置免费 STUN，部分网络可能需要 TURN 中继", color = CallSub, fontSize = 10.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
                 }
             }
-        } else {
-            Spacer(Modifier.weight(1f))
-            Box(Modifier.size(132.dp).background(Color(0xFF253D35), CircleShape), contentAlignment = Alignment.Center) {
-                Text(title.take(1).ifBlank { "友" }, color = CallAccent, fontSize = 54.sp, fontWeight = FontWeight.Medium)
-            }
-            Spacer(Modifier.weight(1f))
         }
-
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilledTonalButton(onClick = {
-                micOn = !micOn
-                client.setMicrophoneEnabled(micOn)
-            }, modifier = Modifier.weight(1f)) { Text(if (micOn) "静音" else "开麦") }
-            FilledTonalButton(onClick = {
-                speakerOn = !speakerOn
-                client.setSpeakerEnabled(speakerOn)
-            }, modifier = Modifier.weight(1f)) { Text(if (speakerOn) "听筒" else "扬声器") }
-            if (mediaType == "VIDEO") {
-                FilledTonalButton(onClick = {
-                    cameraOn = !cameraOn
-                    client.setCameraEnabled(cameraOn)
-                }, modifier = Modifier.weight(1f)) { Text(if (cameraOn) "关摄像头" else "开摄像头") }
-            }
-        }
-        if (mediaType == "VIDEO") {
-            FilledTonalButton(onClick = { client.switchCamera() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                Text("切换前后摄像头")
-            }
-        }
-        Button(onClick = onEnd, modifier = Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp)) {
-            Text("挂断")
-        }
-        Text("点对点连接；当前版本仅配置免费 STUN，部分网络可能需要 TURN 中继", color = CallSub, fontSize = 10.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
     }
 }
 
