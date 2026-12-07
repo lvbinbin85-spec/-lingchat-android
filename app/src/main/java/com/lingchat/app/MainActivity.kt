@@ -2964,6 +2964,23 @@ private fun ChatScreen(
             chatError = "已获得系统录屏授权，但当前通话媒体轨道尚未接入屏幕采集；没有开始向对方共享。"
         } else chatError = "已取消屏幕共享授权"
     }
+    val locationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        val allowed = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true || grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (allowed) {
+            runCatching {
+                val manager = context.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
+                val locations = listOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER)
+                    .mapNotNull { provider ->
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                        ) manager.getLastKnownLocation(provider) else null
+                    }
+                val location = locations.maxByOrNull { it.time }
+                if (location == null) chatError = "系统暂无可用的最近定位，请打开定位服务或使用地图搜索"
+                else locationDraft = "当前位置（%.6f, %.6f）".format(location.latitude, location.longitude)
+            }.onFailure { chatError = it.message ?: "读取当前位置失败" }
+        } else chatError = "未获得定位权限；你仍可手动填写地址或使用地图搜索"
+    }
     val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching {
@@ -4355,8 +4372,20 @@ private fun ChatScreen(
             title = { Text("发送位置") },
             text = {
                 Column {
-                    Text("填写地点名称或详细地址，也可以打开地图应用搜索后复制地点。", color = Sub, fontSize = 12.sp)
+                    Text("可读取系统最近定位，或手动填写地点并在地图应用中搜索。仅在你点击获取时申请定位权限。", color = Sub, fontSize = 12.sp)
                     OutlinedTextField(value = locationDraft, onValueChange = { locationDraft = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("地点或地址") }, singleLine = false)
+                    TextButton(onClick = {
+                        val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                        val coarseGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                        if (fineGranted || coarseGranted) {
+                            val manager = context.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
+                            val location = listOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER)
+                                .mapNotNull { provider -> runCatching { manager.getLastKnownLocation(provider) }.getOrNull() }
+                                .maxByOrNull { it.time }
+                            if (location == null) chatError = "系统暂无可用的最近定位，请打开定位服务"
+                            else locationDraft = "当前位置（%.6f, %.6f）".format(location.latitude, location.longitude)
+                        } else locationPermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    }) { Text("获取当前位置") }
                 }
             },
             confirmButton = {
