@@ -893,6 +893,14 @@ private fun XiaXiaoJiApp() {
                             onOpenSettings = { detailTitle = "设置" },
                             onOpenQrScan = { detailTitle = "扫一扫" },
                             onOpenMyQr = { detailTitle = "我的二维码" },
+                            presenceStatus = presenceStatus,
+                            customPresenceText = customPresenceText,
+                            presenceSymbol = presenceSymbol,
+                            onPresenceChange = { status, customText, symbol ->
+                                presenceStatus = status
+                                customPresenceText = customText
+                                presenceSymbol = symbol
+                            },
                             notice = syncMessage
                         )
                         MainTab.Contacts -> ContactsScreen(
@@ -920,15 +928,6 @@ private fun XiaXiaoJiApp() {
                             onOpenDetail = { detailTitle = it }
                         )
                         MainTab.Discover -> DiscoverScreen(
-                            session = signedIn,
-                            presenceStatus = presenceStatus,
-                            customPresenceText = customPresenceText,
-                            presenceSymbol = presenceSymbol,
-                            onPresenceChange = { status, customText, symbol ->
-                                presenceStatus = status
-                                customPresenceText = customText
-                                presenceSymbol = symbol
-                            },
                             onOpen = { detailTitle = it }
                         )
                         MainTab.Assistant -> AssistantScreen(session = signedIn)
@@ -1357,11 +1356,17 @@ private fun LocalPreviewNote() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MessagesHeader(
     displayName: String,
+    userId: String,
     avatarUrl: String?,
     accessToken: String,
+    presenceStatus: String,
+    customPresenceText: String,
+    presenceSymbol: String,
+    onPresenceChange: (String, String, String) -> Unit,
     onOpenProfile: () -> Unit,
     onOpenFavorites: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -1371,27 +1376,55 @@ private fun MessagesHeader(
     onNewChat: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var showStatusSheet by remember { mutableStateOf(false) }
+    val statusLabel = if (presenceStatus == "自定义状态") customPresenceText.ifBlank { "自定义状态" } else presenceStatus
     Row(
-        Modifier.fillMaxWidth().height(60.dp).background(AppBg).padding(horizontal = 17.dp),
+        Modifier.fillMaxWidth().height(62.dp).background(AppBg).padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text("聊天", color = Ink, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.weight(1f))
+        // QQ-style personal area: avatar opens the profile, status opens its picker.
+        Avatar(
+            displayName,
+            36,
+            avatarColor(userId),
+            imageUrl = avatarUrl,
+            accessToken = accessToken
+        ).let { }
+        Column(
+            Modifier.padding(start = 6.dp, end = 5.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpenProfile).padding(vertical = 2.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(displayName.ifBlank { "我的账号" }, color = Ink, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Row(
+                Modifier.clip(RoundedCornerShape(10.dp)).clickable { showStatusSheet = true }.padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(presenceSymbol, color = if (presenceStatus == "在线") Green else Sub, fontSize = 9.sp)
+                Spacer(Modifier.width(3.dp))
+                Text(statusLabel, color = Sub, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("⌄", color = Sub, fontSize = 10.sp, modifier = Modifier.padding(start = 2.dp))
+            }
+        }
         Box(
-            Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onSearch),
+            Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onSearch),
             contentAlignment = Alignment.Center
-        ) { Text("⌕", color = Ink, fontSize = 27.sp) }
-        Spacer(Modifier.width(5.dp))
+        ) { Text("⌕", color = Ink, fontSize = 25.sp) }
         Box(
-            Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onNewChat),
+            Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onNewChat),
             contentAlignment = Alignment.Center
-        ) { Text("＋", color = Ink, fontSize = 27.sp) }
-        Spacer(Modifier.width(3.dp))
+        ) { Text("＋", color = Ink, fontSize = 25.sp) }
         Box {
             Box(
-                Modifier.size(40.dp).clip(CircleShape).clickable { menuExpanded = true },
+                Modifier.size(38.dp).clip(CircleShape).clickable { menuExpanded = true },
                 contentAlignment = Alignment.Center
-            ) { Text("···", color = Ink, fontSize = 21.sp) }
+            ) { Text("···", color = Ink, fontSize = 20.sp) }
             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                 DropdownMenuItem(text = { Text("个人资料") }, onClick = { menuExpanded = false; onOpenProfile() })
                 DropdownMenuItem(text = { Text("我的收藏") }, onClick = { menuExpanded = false; onOpenFavorites() })
@@ -1400,6 +1433,18 @@ private fun MessagesHeader(
                 DropdownMenuItem(text = { Text("设置") }, onClick = { menuExpanded = false; onOpenSettings() })
             }
         }
+    }
+    if (showStatusSheet) {
+        PresenceStatusSheet(
+            currentStatus = presenceStatus,
+            customPresenceText = customPresenceText,
+            presenceSymbol = presenceSymbol,
+            onDismiss = { showStatusSheet = false },
+            onSelect = { status, customText, symbol ->
+                onPresenceChange(status, customText, symbol)
+                showStatusSheet = false
+            }
+        )
     }
 }
 
@@ -1447,6 +1492,10 @@ private fun MessagesScreen(
     onOpenSettings: () -> Unit,
     onOpenQrScan: () -> Unit,
     onOpenMyQr: () -> Unit,
+    presenceStatus: String,
+    customPresenceText: String,
+    presenceSymbol: String,
+    onPresenceChange: (String, String, String) -> Unit,
     notice: String
 ) {
     var query by remember { mutableStateOf("") }
@@ -1460,8 +1509,13 @@ private fun MessagesScreen(
     Column(Modifier.fillMaxSize()) {
         MessagesHeader(
             displayName = session.displayName,
+            userId = session.userId,
             avatarUrl = session.avatarUrl,
             accessToken = session.accessToken,
+            presenceStatus = presenceStatus,
+            customPresenceText = customPresenceText,
+            presenceSymbol = presenceSymbol,
+            onPresenceChange = onPresenceChange,
             onOpenProfile = onOpenProfile,
             onOpenFavorites = onOpenFavorites,
             onOpenSettings = onOpenSettings,
@@ -2046,46 +2100,12 @@ private fun ContactShortcut(title: String, symbol: String, onOpen: (String) -> U
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DiscoverScreen(
-    session: CloudSession,
-    presenceStatus: String,
-    customPresenceText: String,
-    presenceSymbol: String,
-    onPresenceChange: (String, String, String) -> Unit,
     onOpen: (String) -> Unit
 ) {
-    var showStatusSheet by remember { mutableStateOf(false) }
-    var editingCustom by remember { mutableStateOf(false) }
-    var customDraft by remember(customPresenceText) { mutableStateOf(customPresenceText) }
-    var selectedSymbol by remember(presenceSymbol) { mutableStateOf(presenceSymbol) }
-    val statusLabel = if (presenceStatus == "自定义状态") customPresenceText.ifBlank { "自定义状态" } else presenceStatus
     Column(Modifier.fillMaxSize().background(AppBg)) {
         TopBar("探索")
-        Row(
-            Modifier.fillMaxWidth().padding(start = 19.dp, end = 17.dp, top = 13.dp, bottom = 18.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Avatar(session.displayName, 58, avatarColor(session.userId), imageUrl = session.avatarUrl, accessToken = session.accessToken)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(session.displayName.ifBlank { "夏小集用户" }, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    Modifier.clip(RoundedCornerShape(20.dp)).clickable { showStatusSheet = true }.padding(vertical = 3.dp, horizontal = 1.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(presenceSymbol, color = if (presenceStatus == "在线") Green else Sub, fontSize = 12.sp)
-                    Spacer(Modifier.width(6.dp))
-                    Text(statusLabel, color = Sub, fontSize = 12.sp)
-                    Spacer(Modifier.width(7.dp))
-                    Text("⌄", color = Sub, fontSize = 13.sp)
-                }
-            }
-            Text("›", color = Sub, fontSize = 25.sp)
-        }
-        HorizontalDivider(color = Line, thickness = 0.7.dp)
         Column(Modifier.fillMaxWidth().padding(top = 5.dp)) {
             DiscoverEntry("动态", "好友分享的生活瞬间", "◎") { onOpen("动态") }
             DividerLine()
@@ -2098,81 +2118,88 @@ private fun DiscoverScreen(
             DiscoverEntry("小游戏", "和好友一起轻松玩", "◇") { onOpen("小游戏") }
         }
     }
-    if (showStatusSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showStatusSheet = false; editingCustom = false },
-            containerColor = White,
-            contentColor = Ink,
-            dragHandle = {
-                Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(width = 34.dp, height = 4.dp).background(Color(0xFF56616A), CircleShape))
-                }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PresenceStatusSheet(
+    currentStatus: String,
+    customPresenceText: String,
+    presenceSymbol: String,
+    onDismiss: () -> Unit,
+    onSelect: (String, String, String) -> Unit
+) {
+    var editingCustom by remember { mutableStateOf(false) }
+    var customDraft by remember(customPresenceText) { mutableStateOf(customPresenceText) }
+    var selectedSymbol by remember(presenceSymbol) { mutableStateOf(presenceSymbol) }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = White,
+        contentColor = Ink,
+        dragHandle = {
+            Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(width = 34.dp, height = 4.dp).background(Color(0xFF56616A), CircleShape))
             }
-        ) {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
-                Text("在线状态", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                Text("选择你希望好友看到的状态", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
-                listOf("在线", "隐身", "忙碌", "离开", "请勿打扰").forEach { item ->
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
-                            onPresenceChange(item, customPresenceText, "●")
-                            showStatusSheet = false
-                        }.padding(horizontal = 4.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("●", color = if (item == "在线") Green else Sub, fontSize = 13.sp)
-                        Spacer(Modifier.width(12.dp))
-                        Text(item, color = Ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                        if (presenceStatus == item) Text("✓", color = Green, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    HorizontalDivider(color = Line, thickness = 0.55.dp)
-                }
+        }
+    ) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
+            Text("在线状态", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            Text("选择你希望好友看到的状态", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+            listOf("在线", "隐身", "忙碌", "离开", "请勿打扰").forEach { item ->
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { editingCustom = !editingCustom }.padding(horizontal = 4.dp, vertical = 13.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
+                        onSelect(item, customPresenceText, "●")
+                    }.padding(horizontal = 4.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("✎", color = Green, fontSize = 16.sp)
+                    Text("●", color = if (item == "在线") Green else Sub, fontSize = 13.sp)
                     Spacer(Modifier.width(12.dp))
-                    Text("自定义状态", color = Ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    if (presenceStatus == "自定义状态") Text("✓", color = Green, fontSize = 18.sp)
+                    Text(item, color = Ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    if (currentStatus == item) Text("✓", color = Green, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 }
-                if (editingCustom) {
-                    Text("状态图标", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp, bottom = 8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        listOf("●", "◉", "◇", "◆", "○").forEach { symbol ->
-                            Box(
-                                Modifier.size(40.dp).clip(CircleShape)
-                                    .background(if (selectedSymbol == symbol) Color(0xFF244536) else PanelRaised)
-                                    .clickable { selectedSymbol = symbol },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(symbol, color = if (selectedSymbol == symbol) Green else Ink, fontSize = 18.sp)
-                            }
+                HorizontalDivider(color = Line, thickness = 0.55.dp)
+            }
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { editingCustom = !editingCustom }.padding(horizontal = 4.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("✎", color = Green, fontSize = 16.sp)
+                Spacer(Modifier.width(12.dp))
+                Text("自定义状态", color = Ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                if (currentStatus == "自定义状态") Text("✓", color = Green, fontSize = 18.sp)
+            }
+            if (editingCustom) {
+                Text("状态图标", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp, bottom = 8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf("●", "◉", "◇", "◆", "○").forEach { symbol ->
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape)
+                                .background(if (selectedSymbol == symbol) Color(0xFF244536) else PanelRaised)
+                                .clickable { selectedSymbol = symbol },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(symbol, color = if (selectedSymbol == symbol) Green else Ink, fontSize = 18.sp)
                         }
                     }
-                    OutlinedTextField(
-                        value = customDraft,
-                        onValueChange = { customDraft = it.take(20) },
-                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                        singleLine = true,
-                        label = { Text("输入简短状态") },
-                        placeholder = { Text("例如：正在开会、稍后回复") }
-                    )
-                    Button(
-                        onClick = {
-                            if (customDraft.isNotBlank()) {
-                                onPresenceChange("自定义状态", customDraft.trim(), selectedSymbol)
-                                showStatusSheet = false
-                                editingCustom = false
-                            }
-                        },
-                        enabled = customDraft.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color(0xFF082116))
-                    ) { Text("保存状态") }
                 }
-                Spacer(Modifier.height(18.dp))
+                OutlinedTextField(
+                    value = customDraft,
+                    onValueChange = { customDraft = it.take(20) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    singleLine = true,
+                    label = { Text("输入简短状态") },
+                    placeholder = { Text("例如：正在开会、稍后回复") }
+                )
+                Button(
+                    onClick = {
+                        if (customDraft.isNotBlank()) onSelect("自定义状态", customDraft.trim(), selectedSymbol)
+                    },
+                    enabled = customDraft.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color(0xFF082116))
+                ) { Text("保存状态") }
             }
+            Spacer(Modifier.height(18.dp))
         }
     }
 }
