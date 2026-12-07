@@ -234,6 +234,18 @@ function notifyRtcCallEnded(call: ActiveRtcCall, reason: string) {
   }
 }
 
+function notifyRtcCallParticipants(
+  call: ActiveRtcCall,
+  event: Record<string, unknown>,
+  excludeUserId?: string
+) {
+  for (const participant of call.participants) {
+    if (participant.status === "ACCEPTED" && participant.userId !== excludeUserId) {
+      sendRealtimeEvent(participant.userId, event);
+    }
+  }
+}
+
 await app.register(helmet);
 await app.register(cors, {
   origin: (process.env.CORS_ORIGIN ?? "").split(",").filter(Boolean),
@@ -909,7 +921,7 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
       for (const participant of unanswered) {
         participant.status = "REJECTED";
         sendRealtimeEvent(participant.userId, { type: "call.ended", callId: current.callId, reason: "no_answer" });
-        sendRealtimeEvent(current.callerId, {
+        notifyRtcCallParticipants(current, {
           type: "call.participant_timeout",
           callId: current.callId,
           userId: participant.userId
@@ -1009,7 +1021,7 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
       if (timeout) clearTimeout(timeout);
       rtcCallTimeouts.delete(callId);
     }
-    sendRealtimeEvent(call.callerId, { type: "call.participant_joined", callId, userId, displayName: participant.displayName });
+    notifyRtcCallParticipants(call, { type: "call.participant_joined", callId, userId, displayName: participant.displayName }, userId);
     return {
       callId,
       transport: "LIVEKIT",
@@ -1038,7 +1050,7 @@ app.post("/v1/calls/:callId/reject", async (request, reply) => {
     sendRealtimeEvent(call.callerId, { type: "call.rejected", callId });
     clearRtcCall(callId);
   } else {
-    sendRealtimeEvent(call.callerId, { type: "call.participant_rejected", callId, userId });
+    notifyRtcCallParticipants(call, { type: "call.participant_rejected", callId, userId });
     if (call.participants.every((entry) => entry.userId === call.callerId || entry.status === "REJECTED")) {
       notifyRtcCallEnded(call, "no_answer");
       clearRtcCall(callId);
@@ -1060,7 +1072,7 @@ app.post("/v1/calls/:callId/end", async (request, reply) => {
     clearRtcCall(callId);
   } else {
     participant.status = "REJECTED";
-    sendRealtimeEvent(call.callerId, { type: "call.participant_left", callId, userId });
+    notifyRtcCallParticipants(call, { type: "call.participant_left", callId, userId });
     if (call.participants.filter((entry) => entry.status === "ACCEPTED").length <= 1) {
       notifyRtcCallEnded(call, "hangup");
       clearRtcCall(callId);
