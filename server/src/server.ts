@@ -2459,6 +2459,7 @@ const mediaUploadSchema = z.object({
     "image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif",
     "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg",
     "video/mp4", "video/quicktime", "video/webm", "video/3gpp", "video/3gpp2", "video/x-matroska",
+    "video/x-m4v", "video/mpeg", "video/x-msvideo", "video/avi",
     "application/pdf", "text/plain"
   ]),
   // A 100MB ceiling allows ordinary phone videos while keeping uploads bounded.
