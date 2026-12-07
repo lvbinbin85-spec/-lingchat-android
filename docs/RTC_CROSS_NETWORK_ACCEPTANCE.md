@@ -97,3 +97,12 @@
 - 参考 Cloudflare 官方定价与预算提醒说明：
   - https://developers.cloudflare.com/realtime/sfu/platform/pricing/
   - https://developers.cloudflare.com/billing/manage/budget-alerts/
+
+
+### Cloudflare Realtime 紧急停用开关
+
+- Render 后端新增环境变量 `CLOUDFLARE_REALTIME_ENABLED`。正常启用时可不设置或设为 `true`；需要紧急停止时，在 Render Dashboard 将其设为 `false` 并保存部署。
+- 关闭后，新呼叫不会再选择 Cloudflare；若 LiveKit 已配置，会回退到 LiveKit，否则新呼叫返回服务不可用。Cloudflare SFU API 与 TURN 凭证接口也会拒绝后续请求。
+- 后端每 15 秒检查一次，并向当前 Cloudflare 通话双方发送结束事件、清除应用侧通话状态；客户端收到事件后应关闭本地媒体连接。此开关用于紧急止损，不是精确的 1,000 GB 计量器。
+- Cloudflare 官方公开的 Realtime TURN GraphQL Analytics 能提供 TURN egressBytes，但不是 SFU+TURN 整体账单的权威实时计量；Cloudflare 的总账单/用量页面才是账单核对依据。不得只用 TURN Analytics 的数值代表全部 Realtime 用量。
+- 因此，当前版本可以做到人工触发的快速熔断；尚不能声称能在整个 Cloudflare Realtime 账户累计到某个精确 GB 数时自动、零超额地停止。要实现自动阈值，还需可靠取得账户级 SFU+TURN 用量并考虑统计延迟、其他应用共用额度和正在进行的媒体流量。
