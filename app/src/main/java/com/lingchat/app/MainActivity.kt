@@ -3360,7 +3360,7 @@ private fun ChatScreen(
                         mime.startsWith("audio/") -> "VOICE"
                         else -> "FILE"
                     }
-                    val label = when (kind) { "IMAGE" -> "图片"; "VOICE" -> "语音"; else -> "文件" }
+                    val label = when (kind) { "IMAGE" -> "图片"; "VIDEO" -> "视频"; "VOICE" -> "语音"; else -> "文件" }
                     val messageText = "$label：$fileName"
                     pendingText = messageText
                     val storedContent = "[[media:$key|$fileName]]"
