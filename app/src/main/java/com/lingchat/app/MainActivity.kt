@@ -27,6 +27,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -73,6 +75,9 @@ import javax.crypto.spec.PBEKeySpec
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+import io.livekit.android.compose.local.RoomScope
+import io.livekit.android.compose.state.rememberTracks
+import io.livekit.android.compose.ui.VideoTrackView
 
 private val AppBg = Color(0xFF111418)
 private val Ink = Color(0xFFF2F4F5)
@@ -135,6 +140,20 @@ private data class MessageSearchResult(
 )
 private data class CloudFriend(val id: String, val identifier: String, val displayName: String, val remark: String? = null, val groupName: String = "我的好友", val specialCare: Boolean = false, val blocked: Boolean = false, val avatarUrl: String? = null)
 private data class CloudFriendRequest(val id: String, val sender: CloudFriend)
+private data class ActiveCall(
+    val callId: String,
+    val roomUrl: String,
+    val token: String,
+    val title: String,
+    val mediaType: String,
+    val status: String
+)
+private data class IncomingCall(
+    val callId: String,
+    val conversationId: String,
+    val callerName: String,
+    val mediaType: String
+)
 
 private fun parseCloudFriend(item: JSONObject): CloudFriend =
     CloudFriend(
@@ -291,6 +310,9 @@ private fun XiaXiaoJiApp() {
     var activeAccount by remember { mutableStateOf(loadCloudSession(prefs)) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
     var activeChat by remember { mutableStateOf<Conversation?>(null) }
+    var activeCall by remember { mutableStateOf<ActiveCall?>(null) }
+    var incomingCall by remember { mutableStateOf<IncomingCall?>(null) }
+    var callNotice by remember { mutableStateOf<String?>(null) }
     var showGroupSettings by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
     val signedIn = activeAccount
@@ -362,6 +384,48 @@ private fun XiaXiaoJiApp() {
     var moments by remember(storagePrefix) { mutableStateOf(loadMoments(prefs, storagePrefix + "_moments")) }
     var syncMessage by remember { mutableStateOf("正在连接实时消息…") }
     val realtimeEvents = remember { kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 128) }
+    LaunchedEffect(realtimeEvents, signedIn.userId) {
+        realtimeEvents.collect { raw ->
+            val event = runCatching { JSONObject(raw) }.getOrNull() ?: return@collect
+            when (event.optString("type")) {
+                "call.invite" -> {
+                    val callId = event.optString("callId")
+                    val conversationId = event.optString("conversationId")
+                    if (callId.isNotBlank() && conversationId.isNotBlank() && activeCall == null) {
+                        incomingCall = IncomingCall(
+                            callId = callId,
+                            conversationId = conversationId,
+                            callerName = event.optString("callerName", "好友"),
+                            mediaType = event.optString("mediaType", "AUDIO")
+                        )
+                    }
+                }
+                "call.accepted" -> {
+                    if (event.optString("callId") == activeCall?.callId) {
+                        activeCall = activeCall?.copy(status = "connected")
+                    }
+                }
+                "call.rejected" -> {
+                    if (event.optString("callId") == activeCall?.callId) {
+                        activeCall = null
+                        callNotice = "对方暂时无法接听"
+                    }
+                }
+                "call.ended" -> {
+                    val id = event.optString("callId")
+                    if (id == activeCall?.callId) {
+                        activeCall = null
+                        callNotice = when (event.optString("reason")) {
+                            "no_answer" -> "对方暂时没有接听"
+                            "rejected" -> "对方拒绝了通话"
+                            else -> "通话已结束"
+                        }
+                    }
+                    if (id == incomingCall?.callId) incomingCall = null
+                }
+            }
+        }
+    }
     val appRealtimeClient = remember { OkHttpClient() }
     val hostActivity = LocalContext.current as? ComponentActivity
     val appLifecycle = hostActivity?.lifecycle
@@ -511,6 +575,18 @@ private fun XiaXiaoJiApp() {
     LaunchedEffect(mutedConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_muted_conversations", mutedConversationIds.toSet()).apply() }
 
     when {
+        activeCall != null -> LiveCallScreen(
+            call = activeCall!!,
+            onEnd = {
+                val call = activeCall
+                activeCall = null
+                if (call != null) scope.launch {
+                    runCatching {
+                        cloudRequest("/v1/calls/${call.callId}/end", signedIn.accessToken, "POST", JSONObject())
+                    }
+                }
+            }
+        )
         activeChat != null && showGroupSettings -> GroupSettingsScreen(
             conversation = activeChat!!,
             session = signedIn,
@@ -529,6 +605,36 @@ private fun XiaXiaoJiApp() {
                 onBack = { activeChat = null },
                 onGroupSettings = { if (activeChat?.group == true) showGroupSettings = true },
                 onOpenFavorites = { activeChat = null; detailTitle = "收藏" },
+                onStartCall = { mediaType ->
+                    if (activeChat!!.group) {
+                        callNotice = "当前版本暂支持好友一对一语音和视频通话"
+                    } else {
+                        val targetConversation = activeChat!!
+                        scope.launch {
+                            try {
+                                val result = cloudRequest(
+                                    "/v1/calls",
+                                    signedIn.accessToken,
+                                    "POST",
+                                    JSONObject()
+                                        .put("conversationId", targetConversation.id)
+                                        .put("mediaType", mediaType)
+                                )
+                                activeCall = ActiveCall(
+                                    callId = result.getString("callId"),
+                                    roomUrl = result.getString("roomUrl"),
+                                    token = result.getString("token"),
+                                    title = targetConversation.name,
+                                    mediaType = mediaType,
+                                    status = "ringing"
+                                )
+                                callNotice = null
+                            } catch (e: Exception) {
+                                callNotice = e.message ?: "无法发起通话"
+                            }
+                        }
+                    }
+                },
                 onMessagesLoaded = { loaded ->
                     messagesByChat = messagesByChat + (activeChat!!.id to loaded)
                     conversations = conversations.map { if (it.id == activeChat!!.id) it.copy(unread = 0) else it }
@@ -640,6 +746,57 @@ private fun XiaXiaoJiApp() {
                 BottomNavigationBar(selectedTab) { selectedTab = it }
             }
         }
+    }
+
+    val pendingIncoming = incomingCall
+    if (pendingIncoming != null) {
+        AlertDialog(
+            onDismissRequest = {
+                incomingCall = null
+                scope.launch {
+                    runCatching { cloudRequest("/v1/calls/${pendingIncoming.callId}/reject", signedIn.accessToken, "POST", JSONObject()) }
+                }
+            },
+            title = { Text(if (pendingIncoming.mediaType == "VIDEO") "视频通话邀请" else "语音通话邀请") },
+            text = { Text("${pendingIncoming.callerName} 正在呼叫你") },
+            confirmButton = {
+                TextButton(onClick = {
+                    incomingCall = null
+                    scope.launch {
+                        try {
+                            val result = cloudRequest("/v1/calls/${pendingIncoming.callId}/accept", signedIn.accessToken, "POST", JSONObject())
+                            activeCall = ActiveCall(
+                                callId = result.getString("callId"),
+                                roomUrl = result.getString("roomUrl"),
+                                token = result.getString("token"),
+                                title = pendingIncoming.callerName,
+                                mediaType = pendingIncoming.mediaType,
+                                status = "connected"
+                            )
+                            callNotice = null
+                        } catch (e: Exception) {
+                            callNotice = e.message ?: "接听失败"
+                        }
+                    }
+                }) { Text("接听", color = Green) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    incomingCall = null
+                    scope.launch {
+                        runCatching { cloudRequest("/v1/calls/${pendingIncoming.callId}/reject", signedIn.accessToken, "POST", JSONObject()) }
+                    }
+                }) { Text("拒绝") }
+            }
+        )
+    }
+    if (!callNotice.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { callNotice = null },
+            title = { Text("通话提示") },
+            text = { Text(callNotice.orEmpty()) },
+            confirmButton = { TextButton(onClick = { callNotice = null }) { Text("知道了") } }
+        )
     }
 }
 
@@ -1016,12 +1173,22 @@ private fun MessagesHeader(displayName: String, avatarUrl: String?, accessToken:
 }
 
 @Composable
-private fun ChatHeader(title: String, isGroup: Boolean, onBack: () -> Unit, onMore: () -> Unit) {
+private fun ChatHeader(title: String, isGroup: Boolean, onBack: () -> Unit, onMore: () -> Unit, onAudioCall: () -> Unit, onVideoCall: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(62.dp).background(AppBg).padding(horizontal = 13.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("‹", color = Ink, fontSize = 34.sp, modifier = Modifier.clickable(onClick = onBack).padding(end = 11.dp))
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(title, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(if (isGroup) "群聊 · 夏小集" else "夏小集私聊", color = Sub, fontSize = 10.sp)
+        }
+        if (!isGroup) {
+            Box(Modifier.size(34.dp).background(PanelRaised, CircleShape).clickable(onClick = onAudioCall), contentAlignment = Alignment.Center) {
+                Text("☎", color = Green, fontSize = 17.sp)
+            }
+            Spacer(Modifier.width(7.dp))
+            Box(Modifier.size(34.dp).background(PanelRaised, CircleShape).clickable(onClick = onVideoCall), contentAlignment = Alignment.Center) {
+                Text("▣", color = Green, fontSize = 16.sp)
+            }
+            Spacer(Modifier.width(7.dp))
         }
         Box(Modifier.size(38.dp).background(PanelRaised, CircleShape).clickable(onClick = onMore), contentAlignment = Alignment.Center) {
             Text("···", color = Ink, fontSize = 20.sp)
@@ -2210,7 +2377,8 @@ private fun ChatScreen(
     onGroupSettings: () -> Unit,
     onOpenFavorites: () -> Unit,
     onMessagesLoaded: (List<ChatMessage>) -> Unit,
-    onSend: (String, List<ChatMessage>) -> Unit
+    onSend: (String, List<ChatMessage>) -> Unit,
+    onStartCall: (String) -> Unit
 ) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val context = LocalContext.current
@@ -2714,7 +2882,14 @@ private fun ChatScreen(
     Box(Modifier.fillMaxSize().background(AppBg)) {
     Column(Modifier.fillMaxSize().background(AppBg)) {
         var chatMenuExpanded by remember { mutableStateOf(false) }
-        ChatHeader(conversation.name, conversation.group, onBack) { chatMenuExpanded = true }
+        ChatHeader(
+            conversation.name,
+            conversation.group,
+            onBack,
+            onMore = { chatMenuExpanded = true },
+            onAudioCall = { onStartCall("AUDIO") },
+            onVideoCall = { onStartCall("VIDEO") }
+        )
         DropdownMenu(expanded = chatMenuExpanded, onDismissRequest = { chatMenuExpanded = false }) {
             if (conversation.group) DropdownMenuItem(text = { Text("群聊设置") }, onClick = { chatMenuExpanded = false; onGroupSettings() })
             else DropdownMenuItem(text = { Text("聊天信息") }, onClick = { chatMenuExpanded = false })
@@ -3119,7 +3294,8 @@ private fun ChatScreen(
                             if (OfflineAsr.isModelReady(context)) startInputAsrRecording()
                             else { pendingInputAsrStart = true; showAsrModelDialog = true }
                         }
-                        "视频通话", "语音通话" -> chatError = "真实通话服务尚未接入，暂时不能发起通话"
+                        "视频通话" -> if (conversation.group) chatError = "当前版本暂支持好友一对一视频通话" else onStartCall("VIDEO")
+                        "语音通话" -> if (conversation.group) chatError = "当前版本暂支持好友一对一语音通话" else onStartCall("AUDIO")
                         "拍摄" -> chatError = "拍摄入口已预留，当前版本尚未接入系统相机"
                         "位置" -> chatError = "位置分享服务尚未接入"
                         "红包", "转账" -> chatError = "钱包功能已按当前版本规划关闭，红包与转账暂不可用"
@@ -3185,6 +3361,125 @@ private fun ChatScreen(
                 TextButton(onClick = { showTranscriptDialog = false }) { Text("关闭") }
             }
         )
+    }
+}
+
+
+@Composable
+private fun LiveCallScreen(call: ActiveCall, onEnd: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val requiredPermissions = remember(call.mediaType) {
+        if (call.mediaType == "VIDEO") {
+            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+        } else {
+            arrayOf(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    var permissionsGranted by remember(call.callId) { mutableStateOf(false) }
+    var permissionMessage by remember(call.callId) { mutableStateOf("需要麦克风权限才能开始通话") }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        permissionsGranted = requiredPermissions.all { result[it] == true ||
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
+        if (!permissionsGranted) permissionMessage = "未获得通话所需权限，请在系统设置中允许麦克风${if (call.mediaType == "VIDEO") "和摄像头" else ""}"
+    }
+    LaunchedEffect(call.callId) {
+        val missing = requiredPermissions.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) permissionsGranted = true
+        else permissionLauncher.launch(missing.toTypedArray())
+    }
+    BackHandler { onEnd() }
+
+    if (!permissionsGranted) {
+        Column(
+            Modifier.fillMaxSize().background(AppBg).safeDrawingPadding().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(if (call.mediaType == "VIDEO") "视频通话需要麦克风和摄像头权限" else "语音通话需要麦克风权限", color = Ink, fontSize = 18.sp)
+            Spacer(Modifier.height(12.dp))
+            Text(permissionMessage, color = Sub, fontSize = 13.sp, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = { permissionLauncher.launch(requiredPermissions) }) { Text("重新授权") }
+            TextButton(onClick = onEnd) { Text("结束通话") }
+        }
+    } else {
+        var connectionMessage by remember(call.callId) {
+            mutableStateOf(if (call.status == "ringing") "正在呼叫，等待对方接听…" else "正在连接音视频…")
+        }
+        var micEnabled by remember(call.callId) { mutableStateOf(true) }
+        var cameraEnabled by remember(call.callId) { mutableStateOf(call.mediaType == "VIDEO") }
+
+        RoomScope(
+            url = call.roomUrl,
+            token = call.token,
+            audio = true,
+            video = call.mediaType == "VIDEO",
+            connect = true,
+            onConnected = { connectionMessage = if (call.status == "ringing") "已连接，等待对方加入…" else "通话已接通" },
+            onDisconnected = { connectionMessage = "连接已断开" },
+            onError = { _, error -> connectionMessage = error?.message ?: "音视频连接失败" }
+        ) { room ->
+            val trackReferences by rememberTracks()
+            Column(
+                Modifier.fillMaxSize().background(AppBg).safeDrawingPadding().padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spacer(Modifier.height(12.dp))
+                Text(if (call.mediaType == "VIDEO") "视频通话" else "语音通话", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                Text(call.title, color = Sub, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+                Text(connectionMessage, color = Green, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                Spacer(Modifier.height(18.dp))
+                if (call.mediaType == "VIDEO") {
+                    if (trackReferences.isEmpty()) {
+                        Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF20262D), RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
+                            Text("等待画面…", color = Sub, fontSize = 14.sp)
+                        }
+                    } else {
+                        Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            trackReferences.forEach { reference ->
+                                VideoTrackView(
+                                    trackReference = reference,
+                                    modifier = Modifier.weight(1f).fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.size(132.dp).background(Color(0xFF253D35), CircleShape), contentAlignment = Alignment.Center) {
+                        Text(call.title.take(1).ifBlank { "友" }, color = Green, fontSize = 54.sp, fontWeight = FontWeight.Medium)
+                    }
+                    Text(connectionMessage, color = Sub, fontSize = 13.sp, modifier = Modifier.padding(top = 18.dp))
+                    Spacer(Modifier.weight(1f))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(onClick = {
+                        val next = !micEnabled
+                        micEnabled = next
+                        scope.launch { runCatching { room.localParticipant.setMicrophoneEnabled(next) } }
+                    }) { Text(if (micEnabled) "关闭麦克风" else "打开麦克风") }
+                    if (call.mediaType == "VIDEO") {
+                        FilledTonalButton(onClick = {
+                            val next = !cameraEnabled
+                            cameraEnabled = next
+                            scope.launch { runCatching { room.localParticipant.setCameraEnabled(next) } }
+                        }) { Text(if (cameraEnabled) "关闭摄像头" else "打开摄像头") }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = onEnd,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB83F48)),
+                    modifier = Modifier.fillMaxWidth().height(50.dp)
+                ) { Text("挂断") }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
     }
 }
 
@@ -3365,17 +3660,65 @@ private fun ProfileRow(title: String, subtitle: String, symbol: String, onClick:
 
 private data class PreparedAvatar(val bitmap: Bitmap, val jpegBytes: ByteArray)
 
+private fun decodeAvatarBitmap(context: Context, uri: Uri): Bitmap {
+    if (Build.VERSION.SDK_INT >= 28) {
+        val source = ImageDecoder.createSource(context.contentResolver, uri)
+        return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val width = info.size.width.coerceAtLeast(1)
+            val height = info.size.height.coerceAtLeast(1)
+            val scale = minOf(1.0, 1280.0 / maxOf(width, height).toDouble())
+            decoder.setTargetSize(
+                (width * scale).toInt().coerceAtLeast(1),
+                (height * scale).toInt().coerceAtLeast(1)
+            )
+        }
+    }
+
+    // Android 7/7.1: copy the provider stream once. Some photo providers do not
+    // implement openInputStream consistently but do support file descriptors.
+    val temp = java.io.File.createTempFile("xiaxiaoji-avatar-", ".img", context.cacheDir)
+    try {
+        var copied = false
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                temp.outputStream().use { output -> input.copyTo(output) }
+                copied = true
+            }
+        }
+        if (!copied) {
+            runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
+                    java.io.FileInputStream(descriptor.fileDescriptor).use { input ->
+                        temp.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    copied = true
+                }
+            }
+        }
+        if (!copied || temp.length() <= 0L) throw IllegalStateException("系统相册没有提供可读取的图片数据，请换一张图片重试")
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(temp.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalStateException("图片格式无法识别，建议选择 JPG 或 PNG")
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1280) sample *= 2
+        val options = android.graphics.BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return android.graphics.BitmapFactory.decodeFile(temp.absolutePath, options)
+            ?: throw IllegalStateException("图片解码失败，请换一张图片重试")
+    } finally {
+        temp.delete()
+    }
+}
+
 private fun prepareAvatarUpload(context: Context, uri: Uri): PreparedAvatar {
-    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
-        ?: throw IllegalStateException("无法读取所选图片")
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalStateException("图片格式无法识别")
-    var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1280) sample *= 2
-    val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-    val bitmap = context.contentResolver.openInputStream(uri)?.use {
-        android.graphics.BitmapFactory.decodeStream(it, null, options)
-    } ?: throw IllegalStateException("图片解码失败")
+    val bitmap = try {
+        decodeAvatarBitmap(context, uri)
+    } catch (error: Exception) {
+        throw IllegalStateException(error.message ?: "无法读取所选图片，请重新选择", error)
+    }
     val output = java.io.ByteArrayOutputStream()
     var quality = 88
     bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
@@ -3404,7 +3747,7 @@ private fun ProfileEditorScreen(
     var saving by remember { mutableStateOf(false) }
     var uploadingAvatar by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
-    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) {
             if (!uploadingAvatar && !saving) notice = "已取消选择图片"
         } else if (!uploadingAvatar && !saving) {
@@ -3412,6 +3755,9 @@ private fun ProfileEditorScreen(
                 uploadingAvatar = true
                 notice = "正在处理头像图片…"
                 try {
+                    runCatching {
+                        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
                     val prepared = withContext(Dispatchers.IO) { prepareAvatarUpload(context, uri) }
                     val signed = cloudRequest(
                         "/v1/media/upload-url",
@@ -3489,7 +3835,7 @@ private fun ProfileEditorScreen(
                     Modifier.size(84.dp).clip(CircleShape)
                         .clickable(enabled = !loading && !uploadingAvatar && !saving) {
                             notice = "正在打开相册…"
-                            avatarPicker.launch("image/*")
+                            avatarPicker.launch(arrayOf("image/*"))
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -3509,7 +3855,7 @@ private fun ProfileEditorScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(enabled = !loading && !uploadingAvatar && !saving, onClick = {
                             notice = "正在打开相册…"
-                            avatarPicker.launch("image/*")
+                            avatarPicker.launch(arrayOf("image/*"))
                         }) {
                             Text(if (uploadingAvatar) "上传中…" else "更换头像")
                         }
