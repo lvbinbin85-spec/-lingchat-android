@@ -516,7 +516,9 @@ private fun XiaXiaoJiApp() {
                     }
                 }
                 "call.participant_left" -> {
-                    if (event.optString("callId") == latestActiveCall?.callId) {
+                    val endedCall = latestActiveCall
+                    if (event.optString("callId") == endedCall?.callId) {
+                        endedCall?.let { appendActiveCallRecord(it, "completed") }
                         activeCall = null
                         callNotice = "好友已离开通话"
                     }
@@ -527,23 +529,32 @@ private fun XiaXiaoJiApp() {
                     }
                 }
                 "call.rejected" -> {
-                    if (event.optString("callId") == latestActiveCall?.callId) {
+                    val rejectedCall = latestActiveCall
+                    if (event.optString("callId") == rejectedCall?.callId) {
+                        rejectedCall?.let { appendActiveCallRecord(it, "rejected") }
                         activeCall = null
                         callNotice = "对方暂时无法接听"
                     }
                 }
                 "call.ended" -> {
                     val id = event.optString("callId")
-                    if (id == latestActiveCall?.callId) {
+                    val reason = event.optString("reason")
+                    val endedCall = latestActiveCall
+                    if (id == endedCall?.callId) {
+                        endedCall?.let { appendActiveCallRecord(it, reason) }
                         activeCall = null
-                        callNotice = when (event.optString("reason")) {
+                        callNotice = when (reason) {
                             "no_answer" -> "对方暂时没有接听"
                             "rejected" -> "对方拒绝了通话"
                             "service_disabled" -> "通话服务已临时关闭，请稍后再试"
                             else -> "通话已结束"
                         }
                     }
-                    if (id == latestIncomingCall?.callId) incomingCall = null
+                    val incoming = latestIncomingCall
+                    if (id == incoming?.callId) {
+                        incoming?.let { appendIncomingCallRecord(it, reason) }
+                        incomingCall = null
+                    }
                 }
             }
         }
