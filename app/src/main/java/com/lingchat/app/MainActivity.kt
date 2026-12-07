@@ -64,8 +64,6 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -2940,7 +2938,6 @@ private fun ChatScreen(
     var voiceSpeed by remember(conversation.id) { mutableFloatStateOf(1f) }
     var speakerMode by remember(conversation.id) { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
-    val hapticFeedback = LocalHapticFeedback.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     var chatBackgroundUri by remember(conversation.id, session.userId) {
         mutableStateOf(appPrefs.getString("chat_background_${session.userId}_${conversation.id}", null))
@@ -3984,7 +3981,7 @@ private fun ChatScreen(
                                 bounds.bottom - chatWindowOffset.y
                             )
                             contextMoreExpanded = false
-                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                            (context as? ComponentActivity)?.window?.decorView?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                         }
                     }
                 )
