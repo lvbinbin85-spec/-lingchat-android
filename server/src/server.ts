@@ -243,7 +243,7 @@ async function sendCloudflareUsageAlert(level: number, usedGb: number, monthKey:
   const webhook = process.env.CLOUDFLARE_USAGE_ALERT_WEBHOOK_URL;
   if (!webhook) {
     app.log.error({ level }, "Usage alert webhook is not configured; alert is visible in Render logs only");
-    return;
+    return false;
   }
   const response = await fetch(webhook, {
     method: "POST",
@@ -252,6 +252,7 @@ async function sendCloudflareUsageAlert(level: number, usedGb: number, monthKey:
     signal: AbortSignal.timeout(10000)
   });
   if (!response.ok) throw new Error("USAGE_ALERT_WEBHOOK_HTTP_" + response.status);
+  return true;
 }
 
 async function pollCloudflareTurnUsage() {
@@ -327,8 +328,21 @@ async function pollCloudflareTurnUsage() {
     );
     cloudflareUsageRestrictionLevel = level;
     if (level > previousLevel) {
-      try { await sendCloudflareUsageAlert(level, usedGb, monthKey); }
-      catch (error) { app.log.error({ error, level }, "Cloudflare usage alert delivery failed"); }
+      try {
+        const delivered = await sendCloudflareUsageAlert(level, usedGb, monthKey);
+        if (!delivered) {
+          await prisma.$executeRawUnsafe(
+            "UPDATE cloudflare_usage_guard SET alert_level = $2 WHERE month_key = $1",
+            monthKey, previousLevel
+          );
+        }
+      } catch (error) {
+        await prisma.$executeRawUnsafe(
+          "UPDATE cloudflare_usage_guard SET alert_level = $2 WHERE month_key = $1",
+          monthKey, previousLevel
+        );
+        app.log.error({ error, level }, "Cloudflare usage alert delivery failed; it will retry on the next poll");
+      }
     }
     app.log.info({ monthKey, turnEgressGb: Number(usedGb.toFixed(3)), level, blocked }, "Cloudflare TURN monthly usage refreshed");
   } catch (error) {
