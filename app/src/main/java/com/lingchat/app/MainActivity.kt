@@ -4662,9 +4662,9 @@ private fun ChatFloatingMenu(
             ChatMenuItem("screenshot", "截图", "▣")
         )
         voice -> listOf(
-            ChatMenuItem("speaker", "免提播放", "◖"),
+            ChatMenuItem(if (speakerMode) "handset" else "speaker", if (speakerMode) "听筒播放" else "免提播放", "◖"),
             ChatMenuItem("transcribe", "转文字", "文"),
-            ChatMenuItem("speed", "2X", "»"),
+            ChatMenuItem("speed", voiceSpeed.toString().removeSuffix(".0") + "X", "»"),
             ChatMenuItem("delete", "删除", "⌫"),
             ChatMenuItem("multi", "多选", "☑")
         )
@@ -4704,7 +4704,7 @@ private fun ChatFloatingMenu(
         )
     }
     val extraRow = when {
-        voice -> listOf(ChatMenuItem("handset", "听筒播放", "◖"), ChatMenuItem("screenshot", "截图", "▣"))
+        voice -> emptyList()
         fileLike -> listOf(ChatMenuItem("view", "打开", "↗"), ChatMenuItem("copy", "复制信息", "▢"))
         else -> listOf(ChatMenuItem("remind", "提醒", "◷"), ChatMenuItem("screenshot", "截图", "▣"))
     }
@@ -4730,7 +4730,7 @@ private fun ChatFloatingMenu(
                     }
                 }
             }
-            AnimatedVisibility(visible = expanded && !callLog, enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
+            AnimatedVisibility(visible = expanded && !callLog && extraRow.isNotEmpty(), enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
                 Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                     extraRow.forEach { item ->
                         ChatMenuCell(item, onClick = { onAction(item.key) }, modifier = Modifier.weight(1f))
