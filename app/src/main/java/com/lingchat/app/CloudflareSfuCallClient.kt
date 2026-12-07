@@ -45,7 +45,7 @@ internal class CloudflareSfuCallClient(
     private val isVideo: Boolean,
     private val onState: (String) -> Unit,
     private val onLocalVideo: (VideoTrack?) -> Unit,
-    private val onRemoteVideo: (VideoTrack?) -> Unit
+    private val onRemoteVideo: (String, VideoTrack?) -> Unit
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -69,6 +69,7 @@ internal class CloudflareSfuCallClient(
     private var camera: livekit.org.webrtc.VideoCapturer? = null
     private var textureHelper: SurfaceTextureHelper? = null
     private var localVideo: VideoTrack? = null
+    private val remoteOwnerByMid = mutableMapOf<String, String>()
     @Volatile private var closed = false
     @Volatile private var started = false
     @Volatile private var microphoneEnabled = true
@@ -135,7 +136,7 @@ internal class CloudflareSfuCallClient(
         }
     }
 
-    private fun newPeerConnection(onRemoteTrack: ((livekit.org.webrtc.MediaStreamTrack?) -> Unit)? = null): PeerConnection {
+    private fun newPeerConnection(onRemoteTrack: ((String, livekit.org.webrtc.MediaStreamTrack?) -> Unit)? = null): PeerConnection {
         val ice = listOf(
             PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
         )
@@ -158,17 +159,13 @@ internal class CloudflareSfuCallClient(
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
             override fun onIceCandidate(candidate: livekit.org.webrtc.IceCandidate) = Unit
             override fun onIceCandidatesRemoved(candidates: Array<out livekit.org.webrtc.IceCandidate>) = Unit
-            override fun onAddStream(stream: livekit.org.webrtc.MediaStream) {
-                stream.videoTracks.firstOrNull()?.let { onRemoteTrack?.invoke(it) }
-            }
+            override fun onAddStream(stream: livekit.org.webrtc.MediaStream) = Unit
             override fun onRemoveStream(stream: livekit.org.webrtc.MediaStream) = Unit
             override fun onDataChannel(channel: livekit.org.webrtc.DataChannel) = Unit
             override fun onRenegotiationNeeded() = Unit
-            override fun onAddTrack(receiver: RtpReceiver, mediaStreams: Array<out livekit.org.webrtc.MediaStream>) {
-                onRemoteTrack?.invoke(receiver.track())
-            }
+            override fun onAddTrack(receiver: RtpReceiver, mediaStreams: Array<out livekit.org.webrtc.MediaStream>) = Unit
             override fun onTrack(transceiver: RtpTransceiver) {
-                onRemoteTrack?.invoke(transceiver.receiver.track())
+                onRemoteTrack?.invoke(transceiver.mid.orEmpty(), transceiver.receiver.track())
             }
         }) ?: throw IllegalStateException("无法创建 Cloudflare WebRTC PeerConnection")
     }
@@ -206,23 +203,28 @@ internal class CloudflareSfuCallClient(
     }
 
     private fun subscribeToPeer() {
-        var publication: JSONObject? = null
-        repeat(30) {
+        var publicationsReady = false
+        for (attempt in 0 until 45) {
             if (closed) throw IllegalStateException("通话已结束")
-            publication = try {
+            val status = try {
                 api("GET", "/v1/calls/$callId/sfu/remote-publication")
             } catch (_: Exception) {
                 null
             }
-            if (publication != null) return@repeat
-            Thread.sleep(1000)
+            if (status?.optBoolean("ready", false) == true) {
+                publicationsReady = true
+                break
+            }
+            if (attempt < 44) Thread.sleep(1000)
         }
-        val remote = publication ?: throw IllegalStateException("对方音频尚未发布，请稍后重试")
+        if (!publicationsReady) throw IllegalStateException("群成员媒体尚未全部准备好，请稍后重试")
+
         val session = api("POST", "/v1/calls/$callId/sfu/session", JSONObject().put("purpose", "subscribe"))
         val sessionId = session.getString("sessionId")
-        val pc = newPeerConnection { track ->
+        val pc = newPeerConnection { mid, track ->
             if (track is VideoTrack) {
-                mainHandler.post { if (!closed) onRemoteVideo(track) }
+                val ownerId = synchronized(remoteOwnerByMid) { remoteOwnerByMid[mid] }
+                if (ownerId != null) mainHandler.post { if (!closed) onRemoteVideo(ownerId, track) }
             }
         }
         subscribePc = pc
@@ -231,6 +233,15 @@ internal class CloudflareSfuCallClient(
             "/v1/calls/$callId/sfu/subscribe",
             JSONObject().put("sessionId", sessionId)
         )
+        val remoteTracks = offerResponse.optJSONArray("tracks") ?: JSONArray()
+        synchronized(remoteOwnerByMid) {
+            for (index in 0 until remoteTracks.length()) {
+                val item = remoteTracks.optJSONObject(index) ?: continue
+                val mid = item.optString("mid")
+                val userId = item.optString("userId")
+                if (mid.isNotBlank() && userId.isNotBlank()) remoteOwnerByMid[mid] = userId
+            }
+        }
         val remoteOffer = offerResponse.getJSONObject("sessionDescription")
         setDescription(
             pc,
@@ -404,7 +415,7 @@ internal class CloudflareSfuCallClient(
         camera = null
         mainHandler.post {
             onLocalVideo(null)
-            onRemoteVideo(null)
+            synchronized(remoteOwnerByMid) { remoteOwnerByMid.values.toSet() }.forEach { onRemoteVideo(it, null) }
         }
         runCatching { publishPc?.close() }
         runCatching { publishPc?.dispose() }
