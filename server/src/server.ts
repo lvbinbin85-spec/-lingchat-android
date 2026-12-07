@@ -985,7 +985,8 @@ app.post("/v1/calls/:callId/reconnect", async (request, reply) => {
       token: await createLiveKitParticipantToken(call, userId, participant.displayName),
       mediaType: call.mediaType,
       status: call.status,
-      participantCount: call.participants.filter((entry) => entry.status === "ACCEPTED").length
+      participantCount: call.participants.filter((entry) => entry.status === "ACCEPTED").length,
+      participants: call.participants.filter((entry) => entry.status === "ACCEPTED").map((entry) => entry.userId)
     };
   } catch (error) {
     request.log.error({ error, callId, userId }, "RTC reconnect credential creation failed");
@@ -1145,7 +1146,8 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
       token,
       mediaType: call.mediaType,
       status: call.status,
-      participantCount: call.participants.filter((entry) => entry.status === "ACCEPTED").length
+      participantCount: call.participants.filter((entry) => entry.status === "ACCEPTED").length,
+      participants: call.participants.filter((entry) => entry.status === "ACCEPTED").map((entry) => entry.userId)
     };
   } catch (error) {
     request.log.error({ error, callId }, "RTC callee credential creation failed");
