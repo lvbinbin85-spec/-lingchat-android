@@ -1115,19 +1115,28 @@ app.post("/v1/calls/:callId/sfu/subscribe", async (request, reply) => {
   if (peers.length === 0 || peers.length !== expectedPeers.length) {
     return reply.code(409).send({ error: "REMOTE_AUDIO_PUBLICATION_NOT_READY" });
   }
-  const tracks: Array<{ location: "remote"; sessionId: string; trackName: string }> = [];
+  const tracks: Array<{ location: "remote"; sessionId: string; trackName: string; userId: string }> = [];
   for (const peer of peers) {
-    tracks.push({ location: "remote", sessionId: peer.cloudflarePublishSessionId!, trackName: peer.cloudflareAudioTrackName! });
+    tracks.push({ location: "remote", sessionId: peer.cloudflarePublishSessionId!, trackName: peer.cloudflareAudioTrackName!, userId: peer.userId });
     if (call.mediaType === "VIDEO" && peer.cloudflareVideoTrackName) {
-      tracks.push({ location: "remote", sessionId: peer.cloudflarePublishSessionId!, trackName: peer.cloudflareVideoTrackName });
+      tracks.push({ location: "remote", sessionId: peer.cloudflarePublishSessionId!, trackName: peer.cloudflareVideoTrackName, userId: peer.userId });
     }
   }
   try {
-    const result = await cloudflareRealtimeRequest<{ sessionDescription?: { type?: string; sdp?: string }; requiresImmediateRenegotiation?: boolean; tracks?: Array<{ mid?: string; trackName?: string; errorCode?: string }> }>("/sessions/" + encodeURIComponent(parsed.data.sessionId) + "/tracks/new", { method: "POST", body: { tracks } });
+    const result = await cloudflareRealtimeRequest<{ sessionDescription?: { type?: string; sdp?: string }; requiresImmediateRenegotiation?: boolean; tracks?: Array<{ mid?: string; trackName?: string; errorCode?: string }> }>("/sessions/" + encodeURIComponent(parsed.data.sessionId) + "/tracks/new", { method: "POST", body: { tracks: tracks.map(({ location, sessionId, trackName }) => ({ location, sessionId, trackName })) } });
     if (result.sessionDescription?.type !== "offer" || !result.sessionDescription.sdp) throw new Error("CLOUDFLARE_REALTIME_SUBSCRIPTION_OFFER_MISSING");
     const outcomes = result.tracks ?? [];
     if (outcomes.some((track) => track.errorCode) || outcomes.length !== tracks.length) return reply.code(502).send({ error: "CLOUDFLARE_REALTIME_TRACK_SUBSCRIPTION_FAILED" });
-    return { sessionDescription: result.sessionDescription, requiresImmediateRenegotiation: result.requiresImmediateRenegotiation ?? true, tracks: outcomes.map((track) => ({ mid: track.mid, trackName: track.trackName })) };
+    return {
+      sessionDescription: result.sessionDescription,
+      requiresImmediateRenegotiation: result.requiresImmediateRenegotiation ?? true,
+      tracks: outcomes.map((track, index) => ({
+        mid: track.mid,
+        trackName: track.trackName,
+        userId: tracks[index]?.userId,
+        displayName: peers.find((peer) => peer.userId === tracks[index]?.userId)?.displayName
+      }))
+    };
   } catch (error) {
     request.log.error({ error, callId, userId }, "Cloudflare Realtime subscription failed");
     return reply.code(503).send({ error: "CLOUDFLARE_REALTIME_SUBSCRIPTION_FAILED" });
