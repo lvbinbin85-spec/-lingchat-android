@@ -12,8 +12,8 @@ android {
         applicationId = "com.lingchat.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.8.5"
+        versionCode = 15
+        versionName = "0.8.6"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -43,6 +43,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("io.livekit:livekit-android:2.28.0")
+    implementation("io.livekit:livekit-android-compose-components:2.4.2")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("com.google.zxing:core:3.5.4")
     implementation("com.github.k2-fsa:sherpa-onnx:v2.0.1") {
