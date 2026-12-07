@@ -4774,6 +4774,7 @@ private fun MessageBubble(
     checked: Boolean = false,
     selectableText: Boolean = false,
     translatedText: String? = null,
+    onMusicJoin: () -> Unit = {},
     onToggleSelected: () -> Unit = {},
     onLongPress: (Rect) -> Unit = {},
     onBoundsChanged: (Rect) -> Unit = {}
@@ -4805,7 +4806,7 @@ private fun MessageBubble(
                 modifier = Modifier.onGloballyPositioned { bubbleBounds = it.boundsInRoot() }
                     .combinedClickable(
                         onClick = {
-                            if (multiSelectMode) onToggleSelected() else onOpenAttachment?.invoke()
+                            if (multiSelectMode) onToggleSelected() else if (message.type == "MUSIC_INVITE") onMusicJoin() else onOpenAttachment?.invoke()
                         },
                         onLongClick = { onLongPress(bubbleBounds) }
                     )
@@ -4830,6 +4831,15 @@ private fun MessageBubble(
                             Text("▂ ▅ ▃ ▆ ▄ ▇ ▃", color = Color(0xFFB9D5C8), fontSize = 13.sp)
                             Spacer(Modifier.width(10.dp))
                             Text("${seconds}″", color = Ink, fontSize = 12.sp)
+                        }
+                    }
+                    message.type == "MUSIC_INVITE" -> Row(Modifier.padding(horizontal = 13.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("♫", color = Color(0xFF9CCBFF), fontSize = 23.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("一起听歌邀请", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(message.text.substringAfter("：", message.text), color = Sub, fontSize = 11.sp, maxLines = 1)
+                            Text("加入", color = Color(0xFF9CCBFF), fontSize = 11.sp, modifier = Modifier.clickable(onClick = onMusicJoin).padding(top = 4.dp))
                         }
                     }
                     message.type == "LOCATION" -> Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
