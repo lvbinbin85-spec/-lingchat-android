@@ -1,0 +1,589 @@
+package com.lingchat.app
+
+import android.content.Context
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.weight
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import livekit.org.webrtc.Camera2Enumerator
+import livekit.org.webrtc.CameraVideoCapturer
+import livekit.org.webrtc.DefaultVideoDecoderFactory
+import livekit.org.webrtc.DefaultVideoEncoderFactory
+import livekit.org.webrtc.EglBase
+import livekit.org.webrtc.IceCandidate
+import livekit.org.webrtc.MediaConstraints
+import livekit.org.webrtc.MediaStream
+import livekit.org.webrtc.PeerConnection
+import livekit.org.webrtc.PeerConnectionFactory
+import livekit.org.webrtc.RtpReceiver
+import livekit.org.webrtc.RtpTransceiver
+import livekit.org.webrtc.SdpObserver
+import livekit.org.webrtc.SessionDescription
+import livekit.org.webrtc.SurfaceViewRenderer
+import livekit.org.webrtc.SurfaceTextureHelper
+import livekit.org.webrtc.VideoTrack
+import livekit.org.webrtc.audio.JavaAudioDeviceModule
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+
+private val CallBg = Color(0xFF111418)
+private val CallText = Color(0xFFF2F4F5)
+private val CallSub = Color(0xFF9AA3AB)
+private val CallAccent = Color(0xFF35C98A)
+
+internal class P2pCallClient(
+    context: Context,
+    private val callId: String,
+    private val signalingUrl: String,
+    private val signalToken: String,
+    private val isCaller: Boolean,
+    private val isVideo: Boolean,
+    private val onState: (String) -> Unit,
+    private val onRemoteEnded: () -> Unit,
+    private val onRemoteVideo: (VideoTrack?) -> Unit
+) {
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val httpClient = OkHttpClient.Builder()
+        .pingInterval(25, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+    private val egl = EglBase.create()
+    private val pendingCandidates = CopyOnWriteArrayList<IceCandidate>()
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val previousAudioMode = audioManager.mode
+    private val previousSpeakerState = audioManager.isSpeakerphoneOn
+    private var factory: PeerConnectionFactory? = null
+    private var audioDeviceModule: JavaAudioDeviceModule? = null
+    private var peerConnection: PeerConnection? = null
+    private var audioSource: livekit.org.webrtc.AudioSource? = null
+    private var audioTrack: livekit.org.webrtc.AudioTrack? = null
+    private var videoSource: livekit.org.webrtc.VideoSource? = null
+    private var localTrack: VideoTrack? = null
+    private var cameraCapturer: livekit.org.webrtc.VideoCapturer? = null
+    private var textureHelper: SurfaceTextureHelper? = null
+    private var socket: WebSocket? = null
+    private var closed = false
+    private var started = false
+    private var reconnectAttempt = 0
+    private var speakerEnabled = isVideo
+    private var microphoneEnabled = true
+    private var cameraEnabled = isVideo
+
+    val eglContext: EglBase.Context get() = egl.eglBaseContext
+    val localVideoTrack: VideoTrack? get() = localTrack
+    @Volatile var remoteVideoTrack: VideoTrack? = null
+        private set
+
+    fun start() {
+        if (started || closed) return
+        started = true
+        try {
+            initializeMediaAndPeer()
+            setAudioRoute(speakerEnabled)
+            connectSignaling()
+        } catch (error: Exception) {
+            publishState("通话初始化失败：${error.message ?: "未知错误"}")
+        }
+    }
+
+    private fun initializeMediaAndPeer() {
+        synchronized(FACTORY_LOCK) {
+            if (!factoryInitialized) {
+                PeerConnectionFactory.initialize(
+                    PeerConnectionFactory.InitializationOptions.builder(appContext)
+                        .createInitializationOptions()
+                )
+                factoryInitialized = true
+            }
+        }
+        audioDeviceModule = JavaAudioDeviceModule.builder(appContext).createAudioDeviceModule()
+        factory = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(audioDeviceModule)
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+            .createPeerConnectionFactory()
+
+        val constraints = MediaConstraints()
+        audioSource = factory?.createAudioSource(constraints)
+        audioTrack = audioSource?.let { factory?.createAudioTrack("xiaxiaoji-audio", it) }
+        audioTrack?.setEnabled(true)
+
+        if (isVideo) createCameraTrack()
+
+        val iceServer = PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
+        val configuration = PeerConnection.RTCConfiguration(listOf(iceServer)).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+        }
+        peerConnection = factory?.createPeerConnection(configuration, createPeerObserver())
+            ?: throw IllegalStateException("无法创建 WebRTC 连接")
+        audioTrack?.let { peerConnection?.addTrack(it, listOf("xiaxiaoji-stream")) }
+        localTrack?.let { peerConnection?.addTrack(it, listOf("xiaxiaoji-stream")) }
+    }
+
+    private fun createCameraTrack() {
+        val enumerator = Camera2Enumerator(appContext)
+        val cameraName = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
+            ?: enumerator.deviceNames.firstOrNull()
+            ?: throw IllegalStateException("未找到可用摄像头")
+        cameraCapturer = enumerator.createCapturer(cameraName, null)
+            ?: throw IllegalStateException("无法打开摄像头")
+        videoSource = factory?.createVideoSource(false)
+            ?: throw IllegalStateException("无法创建视频源")
+        textureHelper = SurfaceTextureHelper.create("XiaXiaoJiCamera", egl.eglBaseContext)
+        cameraCapturer?.initialize(textureHelper, appContext, videoSource?.capturerObserver)
+        cameraCapturer?.startCapture(640, 480, 24)
+        localTrack = factory?.createVideoTrack("xiaxiaoji-video", videoSource)
+        localTrack?.setEnabled(true)
+    }
+
+    private fun createPeerObserver() = object : PeerConnection.Observer {
+        override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
+        override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
+            when (state) {
+                PeerConnection.IceConnectionState.CONNECTED,
+                PeerConnection.IceConnectionState.COMPLETED -> publishState("通话已接通")
+                PeerConnection.IceConnectionState.DISCONNECTED -> publishState("网络波动，正在尝试恢复连接…")
+                PeerConnection.IceConnectionState.FAILED -> publishState("无法建立直连；当前未配置 TURN 中继")
+                PeerConnection.IceConnectionState.CLOSED -> publishState("通话连接已关闭")
+                else -> Unit
+            }
+        }
+        override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+        override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
+        override fun onIceCandidate(candidate: IceCandidate) {
+            sendSignal(
+                JSONObject()
+                    .put("type", "ice")
+                    .put("candidate", candidate.sdp)
+                    .put("sdpMid", candidate.sdpMid)
+                    .put("sdpMLineIndex", candidate.sdpMLineIndex)
+            )
+        }
+        override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
+        override fun onAddStream(stream: MediaStream) {
+            stream.videoTracks.firstOrNull()?.let(::setRemoteVideo)
+        }
+        override fun onRemoveStream(stream: MediaStream) {
+            setRemoteVideo(null)
+        }
+        override fun onDataChannel(channel: livekit.org.webrtc.DataChannel) = Unit
+        override fun onRenegotiationNeeded() = Unit
+        override fun onAddTrack(receiver: RtpReceiver, mediaStreams: Array<out MediaStream>) {
+            (receiver.track() as? VideoTrack)?.let(::setRemoteVideo)
+        }
+        override fun onTrack(transceiver: RtpTransceiver) {
+            (transceiver.receiver.track() as? VideoTrack)?.let(::setRemoteVideo)
+        }
+    }
+
+    private fun setRemoteVideo(track: VideoTrack?) {
+        remoteVideoTrack = track
+        mainHandler.post { onRemoteVideo(track) }
+    }
+
+    private fun connectSignaling() {
+        if (closed) return
+        val base = signalingUrl.trimEnd('/')
+            .replaceFirst("https://", "wss://")
+            .replaceFirst("http://", "ws://")
+        val request = Request.Builder()
+            .url("$base/ws/$callId")
+            .header("Authorization", "Bearer $signalToken")
+            .build()
+        socket = httpClient.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                reconnectAttempt = 0
+                publishState("信令已连接，正在协商音视频…")
+                if (isCaller && peerConnection?.localDescription == null) createOffer()
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handleSignal(text)
+            }
+
+            override fun onFailure(webSocket: WebSocket, error: Throwable, response: Response?) {
+                publishState("信令连接中断：${error.message ?: "网络错误"}")
+                scheduleReconnect()
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (!closed) {
+                    publishState("信令连接已断开，正在重连…")
+                    scheduleReconnect()
+                }
+            }
+        })
+    }
+
+    private fun scheduleReconnect() {
+        if (closed || reconnectAttempt >= 5) return
+        val delay = (1000L shl reconnectAttempt.coerceAtMost(4)).coerceAtMost(16_000L)
+        reconnectAttempt += 1
+        mainHandler.postDelayed({
+            if (!closed) connectSignaling()
+        }, delay)
+    }
+
+    private fun handleSignal(raw: String) {
+        val event = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val payload = event.optJSONObject("payload") ?: JSONObject()
+        when (event.optString("type")) {
+            "offer" -> {
+                val sdp = payload.optString("sdp")
+                if (sdp.isNotBlank()) setRemoteDescription(SessionDescription(SessionDescription.Type.OFFER, sdp)) {
+                    createAnswer()
+                }
+            }
+            "answer" -> {
+                val sdp = payload.optString("sdp")
+                if (sdp.isNotBlank()) setRemoteDescription(SessionDescription(SessionDescription.Type.ANSWER, sdp)) {}
+            }
+            "ice" -> {
+                val candidate = payload.optString("candidate")
+                if (candidate.isNotBlank()) {
+                    val ice = IceCandidate(
+                        payload.optString("sdpMid").takeIf { it.isNotBlank() && it != "null" },
+                        payload.optInt("sdpMLineIndex"),
+                        candidate
+                    )
+                    if (peerConnection?.remoteDescription != null) peerConnection?.addIceCandidate(ice)
+                    else pendingCandidates.add(ice)
+                }
+            }
+            "hangup" -> mainHandler.post { onRemoteEnded() }
+            "peer.disconnected" -> publishState("对方网络暂时断开，等待重新连接…")
+        }
+    }
+
+    private fun setRemoteDescription(description: SessionDescription, afterSet: () -> Unit) {
+        val pc = peerConnection ?: return
+        pc.setRemoteDescription(object : SdpObserver {
+            override fun onCreateSuccess(description: SessionDescription) = Unit
+            override fun onSetSuccess() {
+                while (pendingCandidates.isNotEmpty()) {
+                    val candidate = pendingCandidates.removeAt(0)
+                    pc.addIceCandidate(candidate)
+                }
+                afterSet()
+            }
+            override fun onCreateFailure(error: String) = publishState("远端描述创建失败：$error")
+            override fun onSetFailure(error: String) = publishState("远端描述设置失败：$error")
+        }, description)
+    }
+
+    private fun createOffer() {
+        val pc = peerConnection ?: return
+        pc.createOffer(createSdpObserver(), MediaConstraints())
+    }
+
+    private fun createAnswer() {
+        val pc = peerConnection ?: return
+        pc.createAnswer(createSdpObserver(), MediaConstraints())
+    }
+
+    private fun createSdpObserver() = object : SdpObserver {
+        override fun onCreateSuccess(description: SessionDescription) {
+            peerConnection?.setLocalDescription(object : SdpObserver {
+                override fun onCreateSuccess(value: SessionDescription) = Unit
+                override fun onSetSuccess() {
+                    val type = if (description.type == SessionDescription.Type.OFFER) "offer" else "answer"
+                    sendSignal(JSONObject().put("type", type).put("sdp", description.description))
+                }
+                override fun onCreateFailure(error: String) = publishState("本地描述创建失败：$error")
+                override fun onSetFailure(error: String) = publishState("本地描述设置失败：$error")
+            }, description)
+        }
+        override fun onSetSuccess() = Unit
+        override fun onCreateFailure(error: String) = publishState("无法创建通话连接：$error")
+        override fun onSetFailure(error: String) = publishState("无法设置通话连接：$error")
+    }
+
+    private fun sendSignal(message: JSONObject) {
+        val current = socket
+        if (current == null || closed) return
+        if (!current.send(message.toString())) publishState("信令暂不可用，正在尝试恢复…")
+    }
+
+    fun setMicrophoneEnabled(enabled: Boolean) {
+        microphoneEnabled = enabled
+        audioTrack?.setEnabled(enabled)
+    }
+
+    fun setCameraEnabled(enabled: Boolean) {
+        cameraEnabled = enabled
+        localTrack?.setEnabled(enabled)
+    }
+
+    fun setSpeakerEnabled(enabled: Boolean) {
+        speakerEnabled = enabled
+        setAudioRoute(enabled)
+    }
+
+    fun switchCamera() {
+        (cameraCapturer as? CameraVideoCapturer)?.switchCamera(null)
+    }
+
+    private fun setAudioRoute(speaker: Boolean) {
+        runCatching {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = speaker
+        }
+    }
+
+    private fun publishState(message: String) {
+        mainHandler.post { if (!closed) onState(message) }
+    }
+
+    fun close(sendHangup: Boolean) {
+        if (closed) return
+        closed = true
+        if (sendHangup) {
+            runCatching { socket?.send(JSONObject().put("type", "hangup").toString()) }
+        }
+        runCatching { socket?.close(1000, "Call ended") }
+        socket = null
+        mainHandler.removeCallbacksAndMessages(null)
+        runCatching { cameraCapturer?.stopCapture() }
+        runCatching { cameraCapturer?.dispose() }
+        cameraCapturer = null
+        setRemoteVideo(null)
+        runCatching { peerConnection?.close() }
+        runCatching { peerConnection?.dispose() }
+        peerConnection = null
+        runCatching { localTrack?.dispose() }
+        runCatching { audioTrack?.dispose() }
+        runCatching { audioSource?.dispose() }
+        runCatching { videoSource?.dispose() }
+        runCatching { textureHelper?.dispose() }
+        runCatching { factory?.dispose() }
+        runCatching { audioDeviceModule?.release() }
+        runCatching {
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = previousSpeakerState
+            audioManager.mode = previousAudioMode
+        }
+        runCatching { egl.release() }
+        httpClient.dispatcher.executorService.shutdown()
+        httpClient.connectionPool.evictAll()
+    }
+
+    companion object {
+        private val FACTORY_LOCK = Any()
+        @Volatile private var factoryInitialized = false
+    }
+}
+
+@Composable
+internal fun P2pCallScreen(
+    callId: String,
+    signalingUrl: String,
+    signalToken: String,
+    title: String,
+    mediaType: String,
+    isCaller: Boolean,
+    onEnd: () -> Unit
+) {
+    val context = LocalContext.current
+    val requiredPermissions = remember(mediaType) {
+        if (mediaType == "VIDEO") arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+        else arrayOf(Manifest.permission.RECORD_AUDIO)
+    }
+    var permissionsGranted by remember(callId) { mutableStateOf(false) }
+    var permissionMessage by remember(callId) { mutableStateOf("通话需要麦克风权限") }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        permissionsGranted = requiredPermissions.all {
+            result[it] == true || ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (!permissionsGranted) permissionMessage = "未获得麦克风或摄像头权限，请在系统设置中允许后重试"
+    }
+    LaunchedEffect(callId) {
+        val missing = requiredPermissions.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) permissionsGranted = true else permissionLauncher.launch(missing.toTypedArray())
+    }
+
+    if (!permissionsGranted) {
+        Column(
+            Modifier.fillMaxSize().background(CallBg).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text("需要通话权限", color = CallText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Text(permissionMessage, color = CallSub, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp))
+            Button(onClick = { permissionLauncher.launch(requiredPermissions) }, modifier = Modifier.padding(top = 20.dp)) { Text("重新授权") }
+            FilledTonalButton(onClick = onEnd, modifier = Modifier.padding(top = 8.dp)) { Text("结束通话") }
+        }
+        return
+    }
+
+    var connectionState by remember(callId) { mutableStateOf("正在初始化点对点通话…") }
+    var remoteTrack by remember(callId) { mutableStateOf<VideoTrack?>(null) }
+    var micOn by remember(callId) { mutableStateOf(true) }
+    var speakerOn by remember(callId) { mutableStateOf(mediaType == "VIDEO") }
+    var cameraOn by remember(callId) { mutableStateOf(mediaType == "VIDEO") }
+    var elapsedSeconds by remember(callId) { mutableStateOf(0) }
+    val client = remember(callId) {
+        P2pCallClient(
+            context = context,
+            callId = callId,
+            signalingUrl = signalingUrl,
+            signalToken = signalToken,
+            isCaller = isCaller,
+            isVideo = mediaType == "VIDEO",
+            onState = { connectionState = it },
+            onRemoteEnded = onEnd,
+            onRemoteVideo = { remoteTrack = it }
+        )
+    }
+    DisposableEffect(client) {
+        client.start()
+        onDispose { client.close(sendHangup = true) }
+    }
+    LaunchedEffect(connectionState) {
+        while (connectionState == "通话已接通") {
+            kotlinx.coroutines.delay(1000)
+            elapsedSeconds += 1
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().background(CallBg).padding(horizontal = 18.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(if (mediaType == "VIDEO") "视频通话" else "语音通话", color = CallText, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        Text(title, color = CallSub, fontSize = 14.sp, modifier = Modifier.padding(top = 5.dp))
+        Text(connectionState, color = if (connectionState == "通话已接通") CallAccent else CallSub, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+        if (elapsedSeconds > 0) Text(String.format("%02d:%02d", elapsedSeconds / 60, elapsedSeconds % 60), color = CallSub, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
+
+        if (mediaType == "VIDEO") {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 14.dp)) {
+                if (remoteTrack != null) {
+                    WebRtcVideoSurface(remoteTrack, client.eglContext, mirror = false, modifier = Modifier.fillMaxSize())
+                } else {
+                    Box(Modifier.fillMaxSize().background(Color(0xFF20262D), RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
+                        Text("等待对方画面…", color = CallSub)
+                    }
+                }
+                val local = client.localVideoTrack
+                if (local != null) {
+                    Box(Modifier.align(Alignment.TopEnd).size(width = 112.dp, height = 156.dp).background(Color(0xFF252B31), RoundedCornerShape(14.dp))) {
+                        WebRtcVideoSurface(local, client.eglContext, mirror = true, modifier = Modifier.fillMaxSize())
+                    }
+                }
+            }
+        } else {
+            Spacer(Modifier.weight(1f))
+            Box(Modifier.size(132.dp).background(Color(0xFF253D35), CircleShape), contentAlignment = Alignment.Center) {
+                Text(title.take(1).ifBlank { "友" }, color = CallAccent, fontSize = 54.sp, fontWeight = FontWeight.Medium)
+            }
+            Spacer(Modifier.weight(1f))
+        }
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilledTonalButton(onClick = {
+                micOn = !micOn
+                client.setMicrophoneEnabled(micOn)
+            }, modifier = Modifier.weight(1f)) { Text(if (micOn) "静音" else "开麦") }
+            FilledTonalButton(onClick = {
+                speakerOn = !speakerOn
+                client.setSpeakerEnabled(speakerOn)
+            }, modifier = Modifier.weight(1f)) { Text(if (speakerOn) "听筒" else "扬声器") }
+            if (mediaType == "VIDEO") {
+                FilledTonalButton(onClick = {
+                    cameraOn = !cameraOn
+                    client.setCameraEnabled(cameraOn)
+                }, modifier = Modifier.weight(1f)) { Text(if (cameraOn) "关摄像头" else "开摄像头") }
+            }
+        }
+        if (mediaType == "VIDEO") {
+            FilledTonalButton(onClick = { client.switchCamera() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text("切换前后摄像头")
+            }
+        }
+        Button(onClick = onEnd, modifier = Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp)) {
+            Text("挂断")
+        }
+        Text("点对点连接；当前版本仅配置免费 STUN，部分网络可能需要 TURN 中继", color = CallSub, fontSize = 10.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+@Composable
+private fun WebRtcVideoSurface(
+    track: VideoTrack?,
+    eglContext: EglBase.Context,
+    mirror: Boolean,
+    modifier: Modifier = Modifier
+) {
+    var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    AndroidView(
+        factory = { viewContext ->
+            SurfaceViewRenderer(viewContext).apply {
+                init(eglContext, null)
+                setMirror(mirror)
+                setEnableHardwareScaler(true)
+                renderer = this
+            }
+        },
+        modifier = modifier
+    )
+    DisposableEffect(track, renderer) {
+        val currentTrack = track
+        val currentRenderer = renderer
+        if (currentTrack != null && currentRenderer != null) currentTrack.addSink(currentRenderer)
+        onDispose {
+            if (currentTrack != null && currentRenderer != null) currentTrack.removeSink(currentRenderer)
+            currentRenderer?.release()
+            if (renderer === currentRenderer) renderer = null
+        }
+    }
+}
