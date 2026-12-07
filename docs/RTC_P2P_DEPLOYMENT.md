@@ -1,32 +1,37 @@
 # 夏小集 P2P 一对一通话部署
 
-## 当前信令架构
+## 当前信令与媒体连接
 
-一对一 P2P 信令直接由现有 Render Fastify API 承载，不需要单独部署 Cloudflare Worker、Durable Objects，也不需要把 Cloudflare 和 GitHub 账号绑定。
+一对一 P2P 信令由现有 Render Fastify API 的 /ws/{callId} WebSocket 端点承载，不需要单独部署 Cloudflare Worker 或 Durable Objects。音视频优先尝试两台手机之间直连。
 
-Android 客户端使用 Render API 的 HTTPS 根地址作为 `RTC_SIGNALING_URL`，通话时将其转换为 WebSocket，并连接 `/ws/<callId>`。服务端只转发 WebRTC Offer、Answer、ICE Candidate、ICE restart 和 hangup 等信令；音视频媒体仍通过 WebRTC DTLS-SRTP 在两端之间传输。
+Render API 以短期票据绑定通话 ID、拨打者与接听者，只在通话双方之间转发 Offer、Answer、ICE Candidate、ICE restart 和 hangup 等信令。
 
-## Render 环境变量
+## ICE / TURN 配置
 
-- `RTC_SIGNALING_URL`：例如 `https://<你的 Render API 域名>`。填写 API 根地址，不要附加 `/ws` 或路径。
-- `RTC_SIGNALING_JWT_SECRET`：至少 32 个字符的随机高强度密钥，仅保存在 Render 环境变量中；不要写入 APK、GitHub、日志或聊天。
+每次 P2P 呼叫时，后端按以下顺序提供 ICE 服务器：
 
-两项都配置后，后端才会向已登录的好友发放短期 P2P 信令票据。票据绑定通话 ID、发起者、接收者及过期时间。WebSocket 端点会校验签名和双方通话成员身份。
+1. 若设置 RTC_ICE_SERVERS_JSON，使用管理员明确提供的 ICE 配置。
+2. 否则，如果 Render 已配置 CLOUDFLARE_TURN_KEY_ID 和 CLOUDFLARE_TURN_KEY_SECRET，且 Cloudflare 月度流量监控最近 10 分钟内健康、尚未触及停止阈值，则按用户生成短期 Cloudflare TURN 凭据。
+3. 如果 TURN 凭据不可用或用量安全监控未就绪，则退回 Cloudflare 免费 STUN。该模式在部分 NAT / 防火墙网络上可能无法建立媒体连接。
 
-## 验证项目
+Cloudflare Realtime TURN 的月度前 1,000 GB 出站流量免费；本项目现有监控安全阈值在 900 GB 停止新中继凭据发放，留出免费额度缓冲。监控异常时 TURN 会关闭并退回 STUN，不会绕过用量安全检查。超过免费额度前应先检查 Cloudflare 账单与用量。TURN 只在直连失败或不可用时作为媒体中继候选，不代表距离本身限制通话。
 
-- 两端成功接收 Offer 和 Answer
-- ICE Candidate 能双向转发
-- ICE restart 请求能转发
-- 挂断事件能通知另一端并关闭通话
-- 不属于这次通话的用户不能加入信令 WebSocket
-- 过期票据、错误签名和错误通话 ID 均被拒绝
+## 视频显示与诊断
 
-仓库的 Backend validation 会自动执行 WebSocket 双端信令冒烟测试。
+Android P2P 视频使用 LiveKit WebRTC 的 TextureViewRenderer 显示远端与本地摄像头画面，并在收到远端首帧后显示“已显示对方画面”。如果只收到视频轨道但没有首帧，应检查双方摄像头是否开启、相机权限、网络候选线路和视频帧数据。
 
-## 网络与可用性限制
+## 真机验收
 
-- 当前 ICE 配置使用 STUN，尚未配置 TURN 中继。对称 NAT、企业防火墙和某些移动网络可能阻止直连；这时即使信令成功，媒体也可能无法建立。
-- 活动 WebSocket 与短暂待发送信令保存在单个 Render API 进程内；当前服务按单实例运行。实例重启会断开 WebSocket，客户端重新连接后可重新协商，但不等于正式高可用。
-- Render 免费实例可能休眠或重启，不应承诺全天候稳定或 100% 接通。
-- 应在中国移动、中国联通、中国电信和中国广电网络，以及 Wi-Fi/移动数据切换、锁屏和后台场景下进行真机验收。
+需要至少两台真实 Android 手机分别登录两个账号，测试：
+- 不同城市、数千公里距离的一对一语音和视频
+- 中国移动、中国联通、中国电信、中国广电网络
+- Wi-Fi 与移动数据、不同运营商组合、切换网络
+- TURN 介入后的视频、音频是否正常；锁屏、后台与来电提醒
+
+自动化 CI 验证后端呼叫接口、重连恢复与双端 P2P WebSocket 信令，但不能替代真实设备与真实运营商网络的音视频验收。
+
+## 当前已知限制
+
+- Render 目前单实例运行。进程重启会断开 WebSocket，客户端可重新连接并重新协商；不等于多实例高可用。
+- 即使 TURN 已配置，也不能保证所有受限网络一定放行 UDP/TCP 443/80；某些 VPN、企业网络或区域性网络策略仍可能阻断媒体流。
+- 距离数千公里会增加网络往返延迟，但只要媒体路径可用，并不会因为地理距离自动断开。
