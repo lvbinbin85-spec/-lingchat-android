@@ -647,7 +647,7 @@ private fun XiaXiaoJiApp() {
                     handler.post {
                         if (!disposed && foreground) {
                             realtimeEvents.tryEmit(JSONObject().put("type", "connection.ready").toString())
-                            scope.launch { refreshCloudConversations() }
+                            scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
                         }
                     }
                 }
