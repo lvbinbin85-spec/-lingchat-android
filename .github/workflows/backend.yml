@@ -143,10 +143,11 @@ jobs:
           printf '%s' "$group" | jq -e '.conversation.isGroup == true and ([.conversation.members[].role] | any(. == "ADMIN"))'
 
           # Regression guard: group conversations must never start audio/video calls.
+          group_call_body=$(jq -nc --arg conversationId "$group_id" '{conversationId: $conversationId, mediaType: "AUDIO"}')
           group_call_status=$(curl --silent --show-error -o /tmp/group-call-response.json -w "%{http_code}" \
             -X POST http://127.0.0.1:8080/v1/calls \
             -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
-            -d "{\\"conversationId\\":\\"$group_id\\",\\"mediaType\\":\\"AUDIO\\"}")
+            -d "$group_call_body")
           test "$group_call_status" = "400"
           jq -e '.error == "DIRECT_FRIEND_CALL_ONLY"' /tmp/group-call-response.json
 
