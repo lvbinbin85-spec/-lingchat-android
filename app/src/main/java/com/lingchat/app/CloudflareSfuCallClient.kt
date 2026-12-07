@@ -70,9 +70,9 @@ internal class CloudflareSfuCallClient(
     private var textureHelper: SurfaceTextureHelper? = null
     private var localVideo: VideoTrack? = null
     private val remoteOwnerByMid = mutableMapOf<String, String>()
-    private val publishIceConnected = CountDownLatch(1)
-    private val subscribeIceConnected = CountDownLatch(1)
-    private val remoteAudioTrackReceived = CountDownLatch(1)
+    @Volatile private var publishIceConnected = CountDownLatch(1)
+    @Volatile private var subscribeIceConnected = CountDownLatch(1)
+    @Volatile private var remoteAudioTrackReceived = CountDownLatch(1)
     private var configuredIceServers: List<PeerConnection.IceServer> = emptyList()
     @Volatile private var turnRelayAvailable = false
     @Volatile private var closed = false
@@ -87,17 +87,96 @@ internal class CloudflareSfuCallClient(
         if (started || closed) return
         started = true
         executor.execute {
-            try {
-                publishState("正在获取安全网络连接配置…")
-                configureIceServers()
-                publishState(if (turnRelayAvailable) "已启用 Cloudflare TURN 中继，正在连接…" else "TURN 尚未配置，正在尝试 STUN 直连…")
-                initializeMedia()
-                setAudioRoute(speakerEnabled)
-                publishTracks()
-                subscribeToPeer()
-                publishState("好友音视频媒体链路已建立")
-            } catch (error: Exception) {
-                publishState("Cloudflare 通话连接失败：${error.message ?: "网络错误"}")
+            var lastError: Exception? = null
+            for (attempt in 0 until 3) {
+                if (closed) return@execute
+                try {
+                    if (attempt > 0) {
+                        publishState("网络恢复中，正在重建媒体会话（第 ${attempt + 1}/3 次）…")
+                        disposeAttemptResources()
+                        publishIceConnected = CountDownLatch(1)
+                        subscribeIceConnected = CountDownLatch(1)
+                        remoteAudioTrackReceived = CountDownLatch(1)
+                        Thread.sleep(attempt * 1500L)
+                    } else {
+                        publishState("正在获取安全网络连接配置…")
+                    }
+                    configureIceServers()
+                    publishState(if (turnRelayAvailable) "已启用 Cloudflare TURN 中继，正在连接…" else "TURN 尚未配置，正在尝试 STUN 直连…")
+                    initializeMedia()
+                    setAudioRoute(speakerEnabled)
+                    publishTracks()
+                    subscribeToPeer()
+                    publishState("好友音视频媒体链路已建立")
+                    monitorConnection()
+                    return@execute
+                } catch (error: Exception) {
+                    if (closed) return@execute
+                    lastError = error
+                    if (attempt < 2) {
+                        publishState("连接中断，准备自动重连…")
+                    }
+                }
+            }
+            publishState("Cloudflare 通话连接失败：${lastError?.message ?: "网络错误"}，请检查网络后重试")
+        }
+    }
+
+    private fun monitorConnection() {
+        while (!closed) {
+            val publishState = publishPc?.iceConnectionState()
+                ?: throw IllegalStateException("本机媒体连接已关闭")
+            val subscribeState = subscribePc?.iceConnectionState()
+                ?: throw IllegalStateException("好友媒体连接已关闭")
+            val states = listOf(publishState, subscribeState)
+            if (states.any { it == PeerConnection.IceConnectionState.FAILED || it == PeerConnection.IceConnectionState.CLOSED }) {
+                throw IllegalStateException("检测到媒体链路断开")
+            }
+            if (states.any { it == PeerConnection.IceConnectionState.DISCONNECTED }) {
+                publishState("网络不稳定，正在等待链路恢复…")
+                Thread.sleep(8000)
+                if (closed) return
+                val publishAfterGrace = publishPc?.iceConnectionState()
+                val subscribeAfterGrace = subscribePc?.iceConnectionState()
+                if (publishAfterGrace != PeerConnection.IceConnectionState.CONNECTED &&
+                    publishAfterGrace != PeerConnection.IceConnectionState.COMPLETED ||
+                    subscribeAfterGrace != PeerConnection.IceConnectionState.CONNECTED &&
+                    subscribeAfterGrace != PeerConnection.IceConnectionState.COMPLETED
+                ) throw IllegalStateException("网络恢复超时")
+            } else {
+                Thread.sleep(1000)
+            }
+        }
+    }
+
+    private fun disposeAttemptResources() {
+        runCatching { camera?.stopCapture() }
+        runCatching { camera?.dispose() }
+        camera = null
+        runCatching { publishPc?.close() }
+        runCatching { publishPc?.dispose() }
+        runCatching { subscribePc?.close() }
+        runCatching { subscribePc?.dispose() }
+        publishPc = null
+        subscribePc = null
+        runCatching { localVideo?.dispose() }
+        localVideo = null
+        runCatching { audioTrack?.dispose() }
+        audioTrack = null
+        runCatching { audioSource?.dispose() }
+        audioSource = null
+        runCatching { videoSource?.dispose() }
+        videoSource = null
+        runCatching { textureHelper?.dispose() }
+        textureHelper = null
+        runCatching { factory?.dispose() }
+        factory = null
+        runCatching { audioModule?.release() }
+        audioModule = null
+        synchronized(remoteOwnerByMid) { remoteOwnerByMid.clear() }
+        mainHandler.post {
+            if (!closed) {
+                onLocalVideo(null)
             }
         }
     }
