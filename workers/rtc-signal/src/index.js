@@ -87,6 +87,9 @@ export class CallRoom {
     if (!userId || !peerId || !callId || userId === peerId) {
       return json({ error: "INVALID_SIGNAL_IDENTITY" }, 401);
     }
+    if (await this.state.storage.get("ended")) {
+      return json({ error: "CALL_ALREADY_ENDED" }, 410);
+    }
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
@@ -108,6 +111,21 @@ export class CallRoom {
       socket.close(1008, "Invalid signaling message");
       return;
     }
+    if (await this.state.storage.get("ended")) {
+      socket.close(1000, "Call already ended");
+      return;
+    }
+    const now = Date.now();
+    const windowStart = Number(attachment.rateWindowStart ?? 0);
+    const withinWindow = windowStart > 0 && now - windowStart < 60_000;
+    const messageCount = withinWindow ? Number(attachment.messageCount ?? 0) + 1 : 1;
+    attachment.rateWindowStart = withinWindow ? windowStart : now;
+    attachment.messageCount = messageCount;
+    if (messageCount > 180) {
+      socket.close(1008, "Signaling rate limit exceeded");
+      return;
+    }
+    socket.serializeAttachment(attachment);
     let input;
     try { input = JSON.parse(message); } catch {
       socket.close(1008, "Malformed JSON");
