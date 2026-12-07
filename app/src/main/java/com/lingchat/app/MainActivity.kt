@@ -615,7 +615,8 @@ private fun XiaXiaoJiApp() {
                         callId = callId,
                         conversationId = conversationId,
                         callerName = call.optString("callerName", "好友"),
-                        mediaType = call.optString("mediaType", "AUDIO")
+                        mediaType = call.optString("mediaType", "AUDIO"),
+                        callerId = call.optString("callerId")
                     )
                 }
             }
