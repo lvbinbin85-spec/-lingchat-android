@@ -4224,6 +4224,21 @@ private fun ChatScreen(
             dismissButton = { TextButton(onClick = { showCapturePreview = false; capturedPhoto = null }) { Text("取消") } }
         )
     }
+    if (showScreenShareConsent) {
+        AlertDialog(
+            onDismissRequest = { showScreenShareConsent = false },
+            title = { Text("屏幕共享说明") },
+            text = { Text("Android 会再次询问是否允许录屏。当前版本尚未把屏幕采集轨道接入实时通话；本次只验证系统授权，不会将屏幕画面发送给对方。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showScreenShareConsent = false
+                    val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                    screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+                }) { Text("继续到系统授权") }
+            },
+            dismissButton = { TextButton(onClick = { showScreenShareConsent = false }) { Text("取消") } }
+        )
+    }
     if (showAsrModelDialog) {
         AlertDialog(
             onDismissRequest = { showAsrModelDialog = false; pendingInputAsrStart = false },
