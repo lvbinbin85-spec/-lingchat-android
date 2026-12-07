@@ -3136,7 +3136,7 @@ private fun ChatScreen(
         try {
             val recognized = withContext(Dispatchers.IO) { OfflineAsr.transcribe(context, file) }
             if (recognized.isBlank()) {
-                val targetId = targetMessage?.let { messageStableId(it) }
+                val targetId = targetMessage?.let { it.id ?: "local-${it.hashCode()}" }
                 if (targetId != null) voiceTranscriptionErrors = voiceTranscriptionErrors + (targetId to "没有识别到清晰语音，请重试")
                 chatError = "没有识别到清晰语音，请重试"
             } else if (appendToDraft) {
@@ -3180,7 +3180,7 @@ private fun ChatScreen(
 
     fun transcribeVoiceMessage(message: ChatMessage) {
         val key = message.attachmentKey
-        val targetId = messageStableId(message)
+        val targetId = message.id ?: "local-${message.hashCode()}"
         if (key.isNullOrBlank()) {
             voiceTranscriptionErrors = voiceTranscriptionErrors + (targetId to "找不到这条语音的文件")
             chatError = "找不到这条语音的文件"
@@ -4098,6 +4098,10 @@ private fun ChatScreen(
                     }) else null,
                     translatedText = translatedMessageIds[messageKey],
                     voicePlaying = activeVoiceMessageId == messageKey,
+                    voiceTranscript = voiceTranscripts[messageKey],
+                    voiceTranscribing = messageKey in voiceTranscriptionInProgressIds,
+                    voiceTranscriptError = voiceTranscriptionErrors[messageKey],
+                    onTranscribeVoice = { transcribeVoiceMessage(message) },
                     onMusicJoin = { chatError = "邀请卡片已打开；一起听歌实时房间尚未接入" },
                     selected = contextMessage?.let { messageStableId(it) == messageKey } == true,
                     multiSelectMode = multiSelectMode,
@@ -5112,6 +5116,9 @@ private fun MessageBubble(
     selectableText: Boolean = false,
     translatedText: String? = null,
     voicePlaying: Boolean = false,
+    voiceTranscript: String? = null,
+    voiceTranscribing: Boolean = false,
+    voiceTranscriptError: String? = null,
     onMusicJoin: () -> Unit = {},
     onToggleSelected: () -> Unit = {},
     onLongPress: (Rect) -> Unit = {},
@@ -5254,6 +5261,25 @@ private fun MessageBubble(
                 if (isMine && message.deliveryStatus == "SENDING") Text("  发送中", color = Sub, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
                 if (isMine && message.deliveryStatus == "FAILED" && onRetry != null) {
                     Text("  发送失败 · 重试", color = Color(0xFFD84A43), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onRetry).padding(start = 4.dp, top = 4.dp))
+                }
+            }
+            if (isVoice && voiceTranscribing) {
+                Surface(color = Color(0xFF202930), shape = RoundedCornerShape(10.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    Text("正在识别语音…", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp))
+                }
+            }
+            if (isVoice && !voiceTranscriptError.isNullOrBlank()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp).background(Color(0xFF35292A), RoundedCornerShape(9.dp)).padding(horizontal = 9.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("识别失败：$voiceTranscriptError", color = Color(0xFFFFB2AA), fontSize = 10.sp, modifier = Modifier.weight(1f))
+                    Text("重试", color = Color(0xFF8CCBFF), fontSize = 11.sp, modifier = Modifier.clickable { onTranscribeVoice?.invoke() }.padding(start = 8.dp))
+                }
+            }
+            if (isVoice && !voiceTranscript.isNullOrBlank()) {
+                Surface(color = Color(0xFF202930), shape = RoundedCornerShape(10.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    Text("转文字：$voiceTranscript", color = Color(0xFFD4E0E7), fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp))
                 }
             }
             if (!translatedText.isNullOrBlank()) {
