@@ -311,13 +311,6 @@ private val initialMessages = mapOf(
 @Composable
 private fun XiaXiaoJiApp() {
     val context = LocalContext.current
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (!granted && activeCall != null) {
-            callNotice = "通知权限未开启，通话期间可能看不到常驻通知"
-        }
-    }
     val prefs = remember { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
     var activeAccount by remember { mutableStateOf(loadCloudSession(prefs)) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
@@ -326,6 +319,13 @@ private fun XiaXiaoJiApp() {
     var acceptedCallIds by remember { mutableStateOf(emptySet<String>()) }
     var incomingCall by remember { mutableStateOf<IncomingCall?>(null) }
     var callNotice by remember { mutableStateOf<String?>(null) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted && activeCall != null) {
+            callNotice = "通知权限未开启，通话期间可能看不到常驻通知"
+        }
+    }
     var showGroupSettings by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
     val signedIn = activeAccount
