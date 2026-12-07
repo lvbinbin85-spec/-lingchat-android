@@ -61,6 +61,23 @@ function liveKitIsConfigured() {
   return Boolean(process.env.LIVEKIT_URL && process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API_SECRET);
 }
 
+function getRtcIceServers(): Array<{ urls: string[]; username?: string; credential?: string }> {
+  const fallback = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
+  const raw = process.env.RTC_ICE_SERVERS_JSON;
+  if (!raw) return fallback;
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed) || parsed.length === 0) throw new Error("RTC_ICE_SERVERS_JSON must be a non-empty JSON array");
+  return parsed.map((entry) => {
+    if (!entry || typeof entry !== "object") throw new Error("Invalid ICE server entry");
+    const item = entry as { urls?: unknown; username?: unknown; credential?: unknown };
+    const urls = typeof item.urls === "string" ? [item.urls] : item.urls;
+    if (!Array.isArray(urls) || urls.length === 0 || !urls.every((url) => typeof url === "string" && /^(stun|stuns|turn|turns):/i.test(url))) throw new Error("Invalid ICE server urls");
+    if (item.username !== undefined && typeof item.username !== "string") throw new Error("Invalid ICE username");
+    if (item.credential !== undefined && typeof item.credential !== "string") throw new Error("Invalid ICE credential");
+    return { urls: urls as string[], ...(typeof item.username === "string" ? { username: item.username } : {}), ...(typeof item.credential === "string" ? { credential: item.credential } : {}) };
+  });
+}
+
 function rtcSignalingIsConfigured() {
   const value = process.env.RTC_SIGNALING_URL;
   const secret = process.env.RTC_SIGNALING_JWT_SECRET ?? "";
@@ -753,7 +770,7 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
         transport,
         signalingUrl: process.env.RTC_SIGNALING_URL,
         signalToken: createP2pSignalTicket(call, caller.userId, callee.userId),
-        iceServers: [{ urls: ["stun:stun.cloudflare.com:3478"] }],
+        iceServers: getRtcIceServers(),
         mediaType: call.mediaType,
         status: call.status
       });
@@ -796,7 +813,7 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
         transport: "P2P",
         signalingUrl: process.env.RTC_SIGNALING_URL,
         signalToken,
-        iceServers: [{ urls: ["stun:stun.cloudflare.com:3478"] }],
+        iceServers: getRtcIceServers(),
         mediaType: call.mediaType,
         status: call.status
       };
