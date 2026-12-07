@@ -1492,27 +1492,49 @@ private fun MessagesHeader(
 }
 
 @Composable
-private fun ChatHeader(title: String, isGroup: Boolean, onBack: () -> Unit, onMore: () -> Unit, onAudioCall: () -> Unit, onVideoCall: () -> Unit) {
+private fun ChatHeader(
+    title: String,
+    isGroup: Boolean,
+    unreadCount: Int,
+    onBack: () -> Unit,
+    onSettings: () -> Unit,
+    onMore: () -> Unit
+) {
     Row(
-        Modifier.fillMaxWidth().height(58.dp).background(AppBg).padding(horizontal = 8.dp),
+        Modifier.fillMaxWidth().height(62.dp).background(AppBg).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onBack),
+            contentAlignment = Alignment.Center
+        ) {
             Text("‹", color = Ink, fontSize = 31.sp)
         }
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (unreadCount > 0) {
+            Surface(color = Color(0xFF384149), shape = RoundedCornerShape(8.dp)) {
+                Text(
+                    if (unreadCount > 99) "99+" else unreadCount.toString(),
+                    color = Color(0xFFE7ECEF),
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
+            Spacer(Modifier.width(7.dp))
+        }
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
             Text(title, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (isGroup) "群聊" else "好友", color = Sub, fontSize = 10.sp)
+            Text(if (isGroup) "群聊 · 聊天详情" else "聊天详情", color = Sub, fontSize = 10.sp)
         }
-        if (!isGroup) {
-            Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onAudioCall), contentAlignment = Alignment.Center) {
-                Text("☎", color = Ink, fontSize = 18.sp)
-            }
-            Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onVideoCall), contentAlignment = Alignment.Center) {
-                Text("▣", color = Ink, fontSize = 17.sp)
-            }
+        Box(
+            Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onSettings),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("⚙", color = Ink, fontSize = 18.sp)
         }
-        Box(Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onMore), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onMore),
+            contentAlignment = Alignment.Center
+        ) {
             Text("···", color = Ink, fontSize = 21.sp)
         }
     }
@@ -3345,12 +3367,12 @@ private fun ChatScreen(
     Column(Modifier.fillMaxSize().background(AppBg).imePadding()) {
         var chatMenuExpanded by remember { mutableStateOf(false) }
         ChatHeader(
-            conversation.name,
-            conversation.group,
-            onBack,
-            onMore = { chatMenuExpanded = true },
-            onAudioCall = { onStartCall("AUDIO") },
-            onVideoCall = { onStartCall("VIDEO") }
+            title = conversation.name,
+            isGroup = conversation.group,
+            unreadCount = conversation.unread,
+            onBack = onBack,
+            onSettings = { if (conversation.group) onGroupSettings() else chatMenuExpanded = true },
+            onMore = { chatMenuExpanded = true }
         )
         DropdownMenu(expanded = chatMenuExpanded, onDismissRequest = { chatMenuExpanded = false }) {
             if (conversation.group) DropdownMenuItem(text = { Text("群聊设置") }, onClick = { chatMenuExpanded = false; onGroupSettings() })
