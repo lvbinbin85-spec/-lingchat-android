@@ -45,6 +45,7 @@ type ActiveRtcCall = {
   roomName: string;
   transport: "P2P" | "LIVEKIT";
   status: "RINGING" | "ACCEPTED";
+  expiresAt: Date | null;
 };
 const activeRtcCalls = new Map<string, ActiveRtcCall>();
 const rtcCallTimeouts = new Map<string, NodeJS.Timeout>();
@@ -221,11 +222,94 @@ async function createLiveKitParticipantToken(call: ActiveRtcCall, userId: string
   return token.toJwt();
 }
 
-function clearRtcCall(callId: string) {
+async function persistRtcCall(call: ActiveRtcCall) {
+  await prisma.rtcCall.upsert({
+    where: { callId: call.callId },
+    create: {
+      callId: call.callId, conversationId: call.conversationId,
+      callerId: call.callerId, callerName: call.callerName,
+      calleeId: call.calleeId, calleeName: call.calleeName,
+      participantsJson: JSON.stringify(call.participants),
+      mediaType: call.mediaType, roomName: call.roomName,
+      transport: call.transport, status: call.status, expiresAt: call.expiresAt
+    },
+    update: {
+      participantsJson: JSON.stringify(call.participants),
+      status: call.status, expiresAt: call.expiresAt, endedAt: null
+    }
+  });
+}
+
+async function restoreRtcCalls() {
+  const rows = await prisma.rtcCall.findMany({ where: { status: { in: ["RINGING", "ACCEPTED"] } } });
+  const now = Date.now();
+  for (const row of rows) {
+    try {
+      const participants = JSON.parse(row.participantsJson) as ActiveRtcCall["participants"];
+      const valid = Array.isArray(participants) && participants.length >= 2 && participants.length <= 3 &&
+        participants.every((entry) => typeof entry.userId === "string" &&
+          typeof entry.displayName === "string" &&
+          ["RINGING", "ACCEPTED", "REJECTED"].includes(entry.status));
+      const expired = row.status === "RINGING" && (!row.expiresAt || row.expiresAt.getTime() <= now);
+      const stale = row.status === "ACCEPTED" && row.updatedAt.getTime() < now - 12 * 60 * 60 * 1000;
+      if (!valid || expired || stale) {
+        await prisma.rtcCall.update({ where: { callId: row.callId }, data: { status: "ENDED", expiresAt: null, endedAt: new Date() } });
+        continue;
+      }
+      const call: ActiveRtcCall = {
+        callId: row.callId, conversationId: row.conversationId,
+        callerId: row.callerId, callerName: row.callerName,
+        calleeId: row.calleeId, calleeName: row.calleeName,
+        participants, mediaType: row.mediaType as ActiveRtcCall["mediaType"],
+        roomName: row.roomName, transport: row.transport as ActiveRtcCall["transport"],
+        status: row.status as ActiveRtcCall["status"], expiresAt: row.expiresAt
+      };
+      activeRtcCalls.set(call.callId, call);
+      if (call.status === "RINGING" && call.expiresAt) scheduleRtcCallTimeout(call);
+    } catch (error) {
+      app.log.error({ error, callId: row.callId }, "Failed to restore persisted RTC call");
+      await prisma.rtcCall.update({ where: { callId: row.callId }, data: { status: "ENDED", expiresAt: null, endedAt: new Date() } });
+    }
+  }
+  app.log.info({ restoredCalls: activeRtcCalls.size }, "Restored active RTC calls from PostgreSQL");
+}
+
+async function clearRtcCall(callId: string) {
   const timeout = rtcCallTimeouts.get(callId);
   if (timeout) clearTimeout(timeout);
   rtcCallTimeouts.delete(callId);
   activeRtcCalls.delete(callId);
+  await prisma.rtcCall.updateMany({
+    where: { callId, status: { in: ["RINGING", "ACCEPTED"] } },
+    data: { status: "ENDED", expiresAt: null, endedAt: new Date() }
+  });
+}
+
+function scheduleRtcCallTimeout(call: ActiveRtcCall) {
+  if (!call.expiresAt) return;
+  const timeout = setTimeout(() => {
+    void (async () => {
+      const current = activeRtcCalls.get(call.callId);
+      if (!current) return;
+      const unanswered = current.participants.filter((participant) => participant.status === "RINGING");
+      for (const participant of unanswered) {
+        participant.status = "REJECTED";
+        sendRealtimeEvent(participant.userId, { type: "call.ended", callId: current.callId, reason: "no_answer" });
+        notifyRtcCallParticipants(current, { type: "call.participant_timeout", callId: current.callId, userId: participant.userId });
+      }
+      current.expiresAt = null;
+      const joined = current.participants.filter((participant) => participant.status === "ACCEPTED").length;
+      if (joined <= 1) {
+        notifyRtcCallEnded(current, "no_answer");
+        await clearRtcCall(current.callId);
+      } else {
+        await persistRtcCall(current);
+        rtcCallTimeouts.delete(current.callId);
+      }
+    })().catch((error) => app.log.error({ error, callId: call.callId }, "RTC call timeout persistence failed"));
+  }, Math.max(0, call.expiresAt.getTime() - Date.now()));
+  timeout.unref?.();
+  rtcCallTimeouts.set(call.callId, timeout);
 }
 
 function notifyRtcCallEnded(call: ActiveRtcCall, reason: string) {
@@ -910,33 +994,13 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
     mediaType: parsed.data.mediaType,
     roomName: "xiaxiaoji-" + crypto.randomUUID(),
     transport,
-    status: "RINGING"
+    status: "RINGING",
+    expiresAt: new Date(Date.now() + 45000)
   };
   try {
+    await persistRtcCall(call);
     activeRtcCalls.set(call.callId, call);
-    const timeout = setTimeout(() => {
-      const current = activeRtcCalls.get(call.callId);
-      if (!current) return;
-      const unanswered = current.participants.filter((participant) => participant.status === "RINGING");
-      for (const participant of unanswered) {
-        participant.status = "REJECTED";
-        sendRealtimeEvent(participant.userId, { type: "call.ended", callId: current.callId, reason: "no_answer" });
-        notifyRtcCallParticipants(current, {
-          type: "call.participant_timeout",
-          callId: current.callId,
-          userId: participant.userId
-        });
-      }
-      const joinedCount = current.participants.filter((participant) => participant.status === "ACCEPTED").length;
-      if (joinedCount <= 1) {
-        notifyRtcCallEnded(current, "no_answer");
-        clearRtcCall(current.callId);
-      } else {
-        rtcCallTimeouts.delete(current.callId);
-      }
-    }, 45000);
-    timeout.unref?.();
-    rtcCallTimeouts.set(call.callId, timeout);
+    scheduleRtcCallTimeout(call);
 
     for (const invitee of invitees) {
       const event = {
@@ -997,10 +1061,12 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
       participant.status = "ACCEPTED";
       call.status = "ACCEPTED";
       if (call.participants.every((entry) => entry.status !== "RINGING")) {
+        call.expiresAt = null;
         const timeout = rtcCallTimeouts.get(callId);
         if (timeout) clearTimeout(timeout);
         rtcCallTimeouts.delete(callId);
       }
+      await persistRtcCall(call);
       sendRealtimeEvent(call.callerId, { type: "call.accepted", callId });
       return {
         callId,
@@ -1017,10 +1083,12 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
     participant.status = "ACCEPTED";
     call.status = "ACCEPTED";
     if (call.participants.every((entry) => entry.status !== "RINGING")) {
+      call.expiresAt = null;
       const timeout = rtcCallTimeouts.get(callId);
       if (timeout) clearTimeout(timeout);
       rtcCallTimeouts.delete(callId);
     }
+    await persistRtcCall(call);
     notifyRtcCallParticipants(call, { type: "call.participant_joined", callId, userId, displayName: participant.displayName }, userId);
     return {
       callId,
@@ -1046,6 +1114,13 @@ app.post("/v1/calls/:callId/reject", async (request, reply) => {
   const participant = call.participants.find((entry) => entry.userId === userId);
   if (!participant || participant.status !== "RINGING") return reply.code(403).send({ error: "NOT_CALL_RECIPIENT" });
   participant.status = "REJECTED";
+  if (call.participants.every((entry) => entry.status !== "RINGING")) {
+    call.expiresAt = null;
+    const timeout = rtcCallTimeouts.get(callId);
+    if (timeout) clearTimeout(timeout);
+    rtcCallTimeouts.delete(callId);
+  }
+  await persistRtcCall(call);
   if (call.participants.length === 2) {
     sendRealtimeEvent(call.callerId, { type: "call.rejected", callId });
     clearRtcCall(callId);
@@ -1072,6 +1147,7 @@ app.post("/v1/calls/:callId/end", async (request, reply) => {
     clearRtcCall(callId);
   } else {
     participant.status = "REJECTED";
+    await persistRtcCall(call);
     notifyRtcCallParticipants(call, { type: "call.participant_left", callId, userId });
     if (call.participants.filter((entry) => entry.status === "ACCEPTED").length <= 1) {
       notifyRtcCallEnded(call, "hangup");
@@ -1851,6 +1927,7 @@ process.on("SIGTERM", () => void shutdown().finally(() => process.exit(0)));
 
 try {
   await prisma.$connect();
+  await restoreRtcCalls();
   await app.listen({ port, host });
 } catch (error) {
   app.log.error(error);
