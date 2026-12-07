@@ -311,6 +311,13 @@ private val initialMessages = mapOf(
 @Composable
 private fun XiaXiaoJiApp() {
     val context = LocalContext.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted && activeCall != null) {
+            callNotice = "通知权限未开启，通话期间可能看不到常驻通知"
+        }
+    }
     val prefs = remember { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
     var activeAccount by remember { mutableStateOf(loadCloudSession(prefs)) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
@@ -393,6 +400,11 @@ private fun XiaXiaoJiApp() {
     val latestActiveCall by rememberUpdatedState(activeCall)
     val latestIncomingCall by rememberUpdatedState(incomingCall)
     LaunchedEffect(activeCall?.callId, activeCall?.mediaType, activeCall?.title) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, "android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch("android.permission.POST_NOTIFICATIONS")
+        }
         val serviceIntent = Intent(context, CallForegroundService::class.java)
         val call = activeCall
         if (call == null) {
