@@ -4170,6 +4170,28 @@ private fun ChatScreen(
         )
     }
     }
+    if (showLocationDialog) {
+        AlertDialog(
+            onDismissRequest = { showLocationDialog = false },
+            title = { Text("发送位置") },
+            text = {
+                Column {
+                    Text("填写地点名称或详细地址，也可以打开地图应用搜索后复制地点。", color = Sub, fontSize = 12.sp)
+                    OutlinedTextField(value = locationDraft, onValueChange = { locationDraft = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("地点或地址") }, singleLine = false)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val query = locationDraft.trim()
+                    if (query.isNotBlank()) {
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(query)))) }
+                    } else chatError = "请先输入地点关键词"
+                }) { Text("地图搜索") }
+                TextButton(onClick = { sendLocationCard() }) { Text("发送位置") }
+            },
+            dismissButton = { TextButton(onClick = { showLocationDialog = false }) { Text("取消") } }
+        )
+    }
     if (showAsrModelDialog) {
         AlertDialog(
             onDismissRequest = { showAsrModelDialog = false; pendingInputAsrStart = false },
