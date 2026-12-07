@@ -3716,14 +3716,30 @@ private fun LiveCallScreen(call: ActiveCall, onEnd: () -> Unit) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                         FilledTonalButton(onClick = {
                             val next = !micEnabled
-                            micEnabled = next
-                            scope.launch { runCatching { room.localParticipant.setMicrophoneEnabled(next) } }
+                            scope.launch {
+                                runCatching { room.localParticipant.setMicrophoneEnabled(next) }
+                                    .onSuccess {
+                                        micEnabled = next
+                                        connectionMessage = if (next) "麦克风已开启" else "麦克风已关闭"
+                                    }
+                                    .onFailure { error ->
+                                        connectionMessage = error.message ?: "麦克风切换失败，请检查权限"
+                                    }
+                            }
                         }) { Text(if (micEnabled) "关闭麦克风" else "打开麦克风") }
                         if (call.mediaType == "VIDEO") {
                             FilledTonalButton(onClick = {
                                 val next = !cameraEnabled
-                                cameraEnabled = next
-                                scope.launch { runCatching { room.localParticipant.setCameraEnabled(next) } }
+                                scope.launch {
+                                    runCatching { room.localParticipant.setCameraEnabled(next) }
+                                        .onSuccess {
+                                            cameraEnabled = next
+                                            connectionMessage = if (next) "摄像头已开启" else "摄像头已关闭"
+                                        }
+                                        .onFailure { error ->
+                                            connectionMessage = error.message ?: "摄像头切换失败，请检查权限"
+                                        }
+                                }
                             }) { Text(if (cameraEnabled) "关闭摄像头" else "打开摄像头") }
                         }
                     }
