@@ -2926,6 +2926,10 @@ private fun ChatScreen(
     var showLocationDialog by remember(conversation.id) { mutableStateOf(false) }
     var locationDraft by remember(conversation.id) { mutableStateOf("") }
     var showMusicInviteDialog by remember(conversation.id) { mutableStateOf(false) }
+    var pendingFileUri by remember(conversation.id) { mutableStateOf<Uri?>(null) }
+    var pendingFileName by remember(conversation.id) { mutableStateOf("") }
+    var pendingFileMime by remember(conversation.id) { mutableStateOf("") }
+    var pendingFileSize by remember(conversation.id) { mutableLongStateOf(0L) }
     var musicTitleDraft by remember(conversation.id) { mutableStateOf("") }
     var musicArtistDraft by remember(conversation.id) { mutableStateOf("") }
     var showScreenShareConsent by remember(conversation.id) { mutableStateOf(false) }
@@ -3175,6 +3179,26 @@ private fun ChatScreen(
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             val spoken = result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
             if (spoken.isNotBlank()) draft = if (draft.isBlank()) spoken else draft + spoken
+        }
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val cursor = context.contentResolver.query(uri, null, null, null, null)
+            var displayName = uri.lastPathSegment?.substringAfterLast("/") ?: "文件"
+            var byteCount = 0L
+            cursor?.use {
+                val nameIndex = it.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                val sizeIndex = it.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                if (it.moveToFirst()) {
+                    if (nameIndex >= 0) displayName = it.getString(nameIndex) ?: displayName
+                    if (sizeIndex >= 0 && !it.isNull(sizeIndex)) byteCount = it.getLong(sizeIndex)
+                }
+            }
+            pendingFileUri = uri
+            pendingFileName = displayName.take(120)
+            pendingFileMime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+            pendingFileSize = byteCount
         }
     }
     val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -3626,6 +3650,81 @@ private fun ChatScreen(
                 onSend(content, confirmed)
                 chatError = "一起听歌邀请已发送；实际同步播放房间暂未接入"
             } catch (e: Exception) { chatError = e.message ?: "邀请发送失败" }
+        }
+    }
+    fun sendPendingFile() {
+        val uri = pendingFileUri ?: return
+        if (uploading) return
+        scope.launch {
+            uploading = true
+            var localId: String? = null
+            val fileName = pendingFileName.ifBlank { "attachment" }
+            try {
+                val mime = pendingFileMime.ifBlank { "application/octet-stream" }
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("无法读取所选文件")
+                }
+                if (bytes.isEmpty() || bytes.size > 20 * 1024 * 1024) throw IllegalStateException("文件为空或超过 20MB")
+                val signed = cloudRequest(
+                    "/v1/media/upload-url",
+                    session.accessToken,
+                    "POST",
+                    JSONObject().put("fileName", fileName).put("contentType", mime).put("size", bytes.size)
+                )
+                val key = signed.getString("key")
+                withContext(Dispatchers.IO) {
+                    val connection = java.net.URL(signed.getString("uploadUrl")).openConnection() as java.net.HttpURLConnection
+                    try {
+                        connection.requestMethod = "PUT"
+                        connection.connectTimeout = 20000
+                        connection.readTimeout = 30000
+                        connection.doOutput = true
+                        connection.setRequestProperty("Content-Type", mime)
+                        connection.setFixedLengthStreamingMode(bytes.size)
+                        connection.outputStream.use { it.write(bytes) }
+                        if (connection.responseCode !in 200..299) throw IllegalStateException("文件上传失败")
+                    } finally { connection.disconnect() }
+                }
+                val sizeLabel = when {
+                    bytes.size < 1024 -> "${bytes.size} B"
+                    bytes.size < 1024 * 1024 -> String.format("%.1f KB", bytes.size / 1024f)
+                    else -> String.format("%.1f MB", bytes.size / (1024f * 1024f))
+                }
+                val messageText = "文件：$fileName · $sizeLabel"
+                localId = "local-file-" + java.util.UUID.randomUUID().toString()
+                val optimistic = messages + ChatMessage(messageText, true, "刚刚", localId, "FILE", key, "SENDING")
+                messages = optimistic
+                onSend(messageText, optimistic)
+                val response = cloudRequest(
+                    "/v1/conversations/${conversation.id}/messages",
+                    session.accessToken,
+                    "POST",
+                    JSONObject().put("content", "[[media:$key|$fileName]]").put("type", "FILE")
+                )
+                val item = response.optJSONObject("message")
+                val serverId = item?.optString("id")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: throw IllegalStateException("服务器未返回消息编号")
+                val confirmed = messages.map { current ->
+                    if (current.id == localId) current.copy(id = serverId, deliveryStatus = "SENT") else current
+                }
+                messages = confirmed
+                onSend(messageText, confirmed)
+                chatError = "文件已发送"
+                pendingFileUri = null
+                pendingFileName = ""
+                pendingFileMime = ""
+                pendingFileSize = 0L
+            } catch (error: Exception) {
+                if (localId != null) {
+                    val failed = messages.map { if (it.id == localId) it.copy(deliveryStatus = "FAILED") else it }
+                    messages = failed
+                    onSend("文件：$fileName", failed)
+                }
+                chatError = error.message ?: "文件发送失败"
+            } finally {
+                uploading = false
+            }
         }
     }
     fun sendCapturedPhoto(bitmap: Bitmap) {
@@ -4158,7 +4257,7 @@ private fun ChatScreen(
                             cameraCaptureLauncher.launch(null)
                         }
                         "位置" -> showLocationDialog = true
-                        "文件" -> attachmentPicker.launch("*/*")
+                        "文件" -> filePicker.launch(arrayOf("*/*"))
                         "相册" -> attachmentPicker.launch("image/*")
                         "屏幕共享" -> showScreenShareConsent = true
                         "一起听歌" -> showMusicInviteDialog = true
@@ -4268,6 +4367,34 @@ private fun ChatScreen(
             },
             confirmButton = { TextButton(onClick = { sendMusicInvite() }) { Text("发送邀请") } },
             dismissButton = { TextButton(onClick = { showMusicInviteDialog = false }) { Text("取消") } }
+        )
+    }
+    if (pendingFileUri != null) {
+        val extension = pendingFileName.substringAfterLast('.', "").uppercase().ifBlank { "未知格式" }
+        val sizeText = when {
+            pendingFileSize <= 0L -> "大小未知"
+            pendingFileSize < 1024L -> "$pendingFileSize B"
+            pendingFileSize < 1024L * 1024L -> String.format("%.1f KB", pendingFileSize / 1024f)
+            else -> String.format("%.1f MB", pendingFileSize / (1024f * 1024f))
+        }
+        AlertDialog(
+            onDismissRequest = { if (!uploading) pendingFileUri = null },
+            title = { Text("确认发送文件") },
+            text = {
+                Column {
+                    Text(pendingFileName, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("$extension · $sizeText", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
+                    Text("文件将发送给当前聊天对象。", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !uploading, onClick = { sendPendingFile() }) {
+                    Text(if (uploading) "发送中…" else "确认发送")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !uploading, onClick = { pendingFileUri = null }) { Text("取消") }
+            }
         )
     }
     if (showCapturePreview && capturedPhoto != null) {
