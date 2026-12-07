@@ -4,15 +4,15 @@
 
 本计划只覆盖两个已互加好友之间的独立一对一语音/视频通话。好友列表可以有任意数量的好友，但一次通话只能有主叫和一个指定被叫。不得把多个好友拉入同一通话，也不得把三人房间当作一对一通话的实现或验收依据。
 
-三人房间属于独立功能，使用独立测试用例和发布门槛。
+当前分支只验收两个已互加好友之间的一对一通话；不把多人/群组通话纳入本分支范围。
 
 目标网络范围：中国移动、中国联通、中国电信、中国广电，以及 Wi-Fi。跨省/跨城市是测试场景，不代表仅凭客户端代码即可保证任何网络条件下必然连通。
 
 ## 当前已知阻塞
 
-- 当前 P2P 信令方案说明仍标注为 STUN-only；TURN 尚未配置。对称型 NAT、运营商级 NAT、受限企业/公共 Wi-Fi 等网络组合可能无法建立直连。
+- Cloudflare SFU 通话后端已提供独立 TURN ICE 凭证接口；但 Render 当前生产服务仍部署 main，Cloudflare App/TURN Key 是否配置（含环境组）尚未验证，因此当前不能认定生产环境已启用 TURN。P2P 备用链路仍需独立 TURN 配置。
 - Android 前台通话链路不等于后台、锁屏来电可用；FCM 来电通知仍需单独实现和验证。
-- API 文档仍描述 LiveKit Token/房间接口，而 P2P 分支说明包含 Cloudflare Worker 信令方案。发布前必须核对客户端、API、信令服务实际使用的是同一条媒体链路，避免把两套方案误认为已完成集成。
+- 当前后端可按配置选择 Cloudflare Realtime SFU 或 LiveKit；P2P Worker 是另一条信令/媒体链路，不能与 SFU TURN 配置混为一谈。
 - 目前没有真实双机、四运营商的端到端验收记录。CI 编译通过不能替代真实设备测试。
 
 ## 网络组合测试矩阵
@@ -60,7 +60,7 @@
 3. 实现/核验 ICE 失败后的 relay 路径与网络切换恢复状态机。
 4. 独立补齐 FCM 后台/锁屏来电。
 5. 先完成两台设备的一对一语音/视频，再逐项执行上面的四运营商和 Wi-Fi 矩阵。
-6. 三人房间继续独立开发和验收，不纳入一对一通话通过率。
+6. 本分支只以一对一通话为验收对象；不将群聊通话加入本次范围。
 
 ## 结果记录模板
 
@@ -85,3 +85,15 @@
 5. 只有确认费用和资源方案后才启用可能产生费用的媒体资源；配置完成后调用 ICE 配置接口，确认返回短期 TURN username/credential，再进行双手机 relay 实测。
 
 变量列表只证明“服务直接配置的变量名”；未验证环境组、Cloudflare 控制台凭据和实际凭证签发结果前，不应将 TURN 标记为已启用。
+
+
+## Cloudflare Realtime 免费额度与费用保护
+
+- Cloudflare Realtime SFU 与 TURN 共用每月前 1,000 GB 出站流量免费额度，不是各自独立 1,000 GB；超出部分按官方当前价格 $0.05/GB 计费。SFU/TURN 的计费以 Cloudflare 发往客户端的出站流量为主。
+- 本项目不得把“免费额度”描述为永久免费或绝对不会产生费用。部署前应在 Cloudflare 账单页核对 Realtime 用量，并设置账户预算提醒；预算提醒只通知、不阻止用量，也不是硬性费用上限。
+- 在未获用户明确授权前，不启用任何按量超额付费方案，不创建额外付费资源；如果账户没有可用的强制 Realtime 用量上限，必须将其明确告知，不能声称代码已经实现硬性账单封顶。
+- Realtime App ID/App Secret 与 TURN Key ID/Key Secret 是不同凭据，分别放入 Render Secret/环境组；绝不写入 Git、Android APK 或聊天。TURN ICE 凭证由后端为已接听且仍处于 ACCEPTED 状态的一对一通话参与者签发，短期凭证只下发给该通话参与者。
+- 缺少 TURN 时接口只返回 STUN 并标记 turnConfigured=false；这只能尝试直连，不代表能够穿透对称 NAT 或运营商级 NAT。客户端必须明确显示未启用中继。
+- 参考 Cloudflare 官方定价与预算提醒说明：
+  - https://developers.cloudflare.com/realtime/sfu/platform/pricing/
+  - https://developers.cloudflare.com/billing/manage/budget-alerts/
