@@ -1029,16 +1029,14 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
   );
   if (alreadyCalling) return reply.code(409).send({ error: "CALL_BUSY", message: "你或群成员正在另一通电话中。" });
 
-  // Multi-party calls must use an SFU room; mesh/P2P remains for direct 1:1 calls only.
-  const transport: ActiveRtcCall["transport"] | null = isGroupCall
-    ? (liveKitIsConfigured() ? "LIVEKIT" : null)
-    : (rtcSignalingIsConfigured() ? "P2P" : liveKitIsConfigured() ? "LIVEKIT" : null);
+  // Use the same LiveKit SFU media path for 1:1 and group calls.
+  // The Android client currently uses LiveKit's Room API; do not issue P2P tickets
+  // until a native WebRTC peer-connection UI is shipped and verified.
+  const transport: ActiveRtcCall["transport"] | null = liveKitIsConfigured() ? "LIVEKIT" : null;
   if (!transport) {
     return reply.code(503).send({
       error: "RTC_NOT_CONFIGURED",
-      message: isGroupCall
-        ? "三人通话需要配置 LiveKit SFU 服务。"
-        : "通话服务尚未配置。请先部署 P2P 信令 Worker，或配置 LiveKit。"
+      message: "通话服务尚未配置。双人和多人通话均需要配置 LiveKit SFU。"
     });
   }
 
