@@ -73,6 +73,8 @@ internal class CloudflareSfuCallClient(
     private val publishIceConnected = CountDownLatch(1)
     private val subscribeIceConnected = CountDownLatch(1)
     private val remoteAudioTrackReceived = CountDownLatch(1)
+    private var configuredIceServers: List<PeerConnection.IceServer> = emptyList()
+    @Volatile private var turnRelayAvailable = false
     @Volatile private var closed = false
     @Volatile private var started = false
     @Volatile private var microphoneEnabled = true
@@ -86,7 +88,9 @@ internal class CloudflareSfuCallClient(
         started = true
         executor.execute {
             try {
-                publishState("正在连接 Cloudflare 音视频服务…")
+                publishState("正在获取安全网络连接配置…")
+                configureIceServers()
+                publishState(if (turnRelayAvailable) "已启用 Cloudflare TURN 中继，正在连接…" else "TURN 尚未配置，正在尝试 STUN 直连…")
                 initializeMedia()
                 setAudioRoute(speakerEnabled)
                 publishTracks()
@@ -143,9 +147,9 @@ internal class CloudflareSfuCallClient(
         onRemoteTrack: ((String, livekit.org.webrtc.MediaStreamTrack?) -> Unit)? = null,
         onIceState: ((PeerConnection.IceConnectionState) -> Unit)? = null
     ): PeerConnection {
-        val ice = listOf(
-            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
-        )
+        val ice = configuredIceServers.ifEmpty {
+            listOf(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer())
+        }
         val config = PeerConnection.RTCConfiguration(ice).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
@@ -373,6 +377,35 @@ internal class CloudflareSfuCallClient(
         if (pc.iceGatheringState() != PeerConnection.IceGatheringState.COMPLETE) {
             throw IllegalStateException("ICE 候选收集超时")
         }
+    }
+
+    private fun configureIceServers() {
+        val response = api("GET", "/v1/calls/$callId/sfu/ice-servers")
+        val rawServers = response.optJSONArray("iceServers") ?: JSONArray()
+        val parsed = buildList {
+            for (index in 0 until rawServers.length()) {
+                val item = rawServers.optJSONObject(index) ?: continue
+                val urlsValue = item.opt("urls")
+                val urls = when (urlsValue) {
+                    is String -> listOf(urlsValue)
+                    is JSONArray -> (0 until urlsValue.length()).mapNotNull {
+                        urlsValue.optString(it).takeIf(String::isNotBlank)
+                    }
+                    else -> emptyList()
+                }
+                val username = item.optString("username").takeIf { it.isNotBlank() && it != "null" }
+                val credential = item.optString("credential").takeIf { it.isNotBlank() && it != "null" }
+                urls.forEach { url ->
+                    val builder = PeerConnection.IceServer.builder(url)
+                    if (username != null) builder.setUsername(username)
+                    if (credential != null) builder.setPassword(credential)
+                    add(builder.createIceServer())
+                }
+            }
+        }
+        if (parsed.isEmpty()) throw IllegalStateException("服务器没有返回有效的 ICE 网络配置")
+        configuredIceServers = parsed
+        turnRelayAvailable = response.optBoolean("turnConfigured", false)
     }
 
     private fun api(method: String, path: String, payload: JSONObject? = null): JSONObject {
