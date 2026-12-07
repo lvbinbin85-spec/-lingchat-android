@@ -1,0 +1,95 @@
+name: Backend push validation
+
+on:
+  push:
+    branches:
+      - feature/three-person-cloudflare-sfu
+    paths:
+      - "server/**"
+      - ".github/workflows/backend-push-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: xiaxiaoji_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d xiaxiaoji_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: npm install
+      - name: Validate Prisma schema
+        run: npx prisma validate
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+      - name: Generate Prisma client
+        run: npx prisma generate
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+      - name: Compile TypeScript
+        run: npm run build
+      - name: Apply migrations
+        run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+      - name: Start API
+        run: |
+          npm start > /tmp/xiaxiaoji-api.log 2>&1 &
+          echo $! > /tmp/xiaxiaoji-api.pid
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8080/healthz; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/xiaxiaoji-api.log
+          exit 1
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+          JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
+          PORT: "8080"
+          HOST: 0.0.0.0
+      - name: Test push device registration and incoming-call recovery
+        run: |
+          set -euo pipefail
+          account=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"push-ci@example.test","displayName":"推送测试账号","password":"push-ci-password-123"}')
+          token=$(printf '%s' "$account" | jq -r '.accessToken')
+          test -n "$token"
+          device_token="ci-fcm-token-abcdefghijklmnopqrstuvwxyz012345"
+          registered=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/push/devices \
+            -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$device_token\",\"platform\":\"ANDROID\"}")
+          test "$registered" = "204"
+          incoming=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/calls/incoming \
+            -H "Authorization: Bearer $token")
+          printf '%s' "$incoming" | jq -e '.calls == []'
+          removed=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X DELETE http://127.0.0.1:8080/v1/push/devices \
+            -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$device_token\"}")
+          test "$removed" = "204"
+      - name: Show API log on failure
+        if: failure()
+        run: cat /tmp/xiaxiaoji-api.log || true
