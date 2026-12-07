@@ -1415,6 +1415,18 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
         participantCount: call.participants.filter((entry) => entry.status === "ACCEPTED").length
       });
     }
+    if (transport === "P2P") {
+      return reply.code(201).send({
+        callId: call.callId,
+        transport,
+        signalingUrl: process.env.RTC_SIGNALING_URL,
+        signalToken: createP2pSignalTicket(call, caller.userId, callee.userId),
+        iceServers: getRtcIceServers(),
+        mediaType: call.mediaType,
+        status: call.status,
+        participantCount: call.participants.filter((entry) => entry.status === "ACCEPTED").length
+      });
+    }
     const token = await createLiveKitParticipantToken(call, caller.userId, caller.user.displayName);
     return reply.code(201).send({
       callId: call.callId,
