@@ -931,6 +931,68 @@ app.get("/v1/calls/incoming", async (request, reply) => {
   return { calls };
 });
 
+app.get("/v1/calls/active", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const call = [...activeRtcCalls.values()].find((entry) =>
+    entry.participants.some((participant) => participant.userId === userId && participant.status !== "REJECTED")
+  );
+  if (!call) return { call: null };
+  return {
+    call: {
+      callId: call.callId,
+      conversationId: call.conversationId,
+      callerId: call.callerId,
+      callerName: call.callerName,
+      mediaType: call.mediaType,
+      transport: call.transport,
+      status: call.status,
+      participants: call.participants.map(({ userId: participantId, displayName, status }) => ({
+        userId: participantId, displayName, status
+      }))
+    }
+  };
+});
+
+app.post("/v1/calls/:callId/reconnect", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const callId = (request.params as { callId: string }).callId;
+  const call = activeRtcCalls.get(callId);
+  if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND" });
+  const participant = call.participants.find((entry) => entry.userId === userId);
+  if (!participant || participant.status !== "ACCEPTED") {
+    return reply.code(403).send({ error: "NOT_ACCEPTED_PARTICIPANT" });
+  }
+  try {
+    if (call.transport === "P2P") {
+      const peer = call.participants.find((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
+      if (!peer) return reply.code(409).send({ error: "NO_CONNECTED_PEER" });
+      return {
+        callId,
+        transport: "P2P",
+        signalingUrl: process.env.RTC_SIGNALING_URL,
+        signalToken: createP2pSignalTicket(call, userId, peer.userId),
+        iceServers: getRtcIceServers(),
+        mediaType: call.mediaType,
+        status: call.status
+      };
+    }
+    return {
+      callId,
+      transport: "LIVEKIT",
+      roomUrl: process.env.LIVEKIT_URL,
+      token: await createLiveKitParticipantToken(call, userId, participant.displayName),
+      mediaType: call.mediaType,
+      status: call.status,
+      participantCount: call.participants.filter((entry) => entry.status === "ACCEPTED").length
+    };
+  } catch (error) {
+    request.log.error({ error, callId, userId }, "RTC reconnect credential creation failed");
+    return reply.code(503).send({ error: "RTC_RECONNECT_FAILED" });
+  }
+});
+
 app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
