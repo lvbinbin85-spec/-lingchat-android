@@ -3663,45 +3663,62 @@ private fun ProfileRow(title: String, subtitle: String, symbol: String, onClick:
 private data class PreparedAvatar(val bitmap: Bitmap, val jpegBytes: ByteArray)
 
 private fun decodeAvatarBitmap(context: Context, uri: Uri): Bitmap {
-    if (Build.VERSION.SDK_INT >= 28) {
-        val source = ImageDecoder.createSource(context.contentResolver, uri)
-        return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val width = info.size.width.coerceAtLeast(1)
-            val height = info.size.height.coerceAtLeast(1)
-            val scale = minOf(1.0, 1280.0 / maxOf(width, height).toDouble())
-            decoder.setTargetSize(
-                (width * scale).toInt().coerceAtLeast(1),
-                (height * scale).toInt().coerceAtLeast(1)
-            )
-        }
-    }
-
-    // Android 7/7.1: copy the provider stream once. Some photo providers do not
-    // implement openInputStream consistently but do support file descriptors.
+    // Do not pass a gallery/provider URI directly to ImageDecoder. Cloud photo
+    // providers and some OEM gallery apps expose transient/content-only URIs.
+    // Copy the granted stream into our cache first, then decode the local file.
     val temp = java.io.File.createTempFile("xiaxiaoji-avatar-", ".img", context.cacheDir)
     try {
+        var copiedBytes = 0L
         var copied = false
-        runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                temp.outputStream().use { output -> input.copyTo(output) }
-                copied = true
-            }
-        }
-        if (!copied) {
-            runCatching {
-                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
-                    java.io.FileInputStream(descriptor.fileDescriptor).use { input ->
-                        temp.outputStream().use { output -> input.copyTo(output) }
+        fun copyStream(input: java.io.InputStream) {
+            temp.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    copiedBytes += count
+                    if (copiedBytes > 20L * 1024 * 1024) {
+                        throw IllegalStateException("所选图片超过 20MB，请选择较小的图片")
                     }
-                    copied = true
+                    output.write(buffer, 0, count)
                 }
             }
+            copied = copiedBytes > 0L
         }
-        if (!copied || temp.length() <= 0L) throw IllegalStateException("系统相册没有提供可读取的图片数据，请换一张图片重试")
+
+        var streamError: Exception? = null
+        try {
+            context.contentResolver.openInputStream(uri)?.use { copyStream(it) }
+                ?: throw IllegalStateException("系统相册没有提供图片读取流")
+        } catch (error: Exception) {
+            streamError = error
+            temp.delete()
+            temp.createNewFile()
+            copiedBytes = 0L
+            copied = false
+        }
+
+        if (!copied) {
+            try {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
+                    java.io.FileInputStream(descriptor.fileDescriptor).use { copyStream(it) }
+                } ?: throw IllegalStateException("系统相册无法打开所选图片")
+            } catch (fallbackError: Exception) {
+                throw IllegalStateException(
+                    "读取相册图片失败，请重新选择 JPG 或 PNG 图片（${fallbackError.message ?: streamError?.message ?: "文件不可访问"}）",
+                    fallbackError
+                )
+            }
+        }
+
+        if (!copied || temp.length() <= 0L) {
+            throw IllegalStateException("所选文件为空或不是有效图片，请重新选择")
+        }
         val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         android.graphics.BitmapFactory.decodeFile(temp.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalStateException("图片格式无法识别，建议选择 JPG 或 PNG")
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IllegalStateException("图片格式无法识别，请选择 JPG、PNG 或 WebP 图片")
+        }
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1280) sample *= 2
         val options = android.graphics.BitmapFactory.Options().apply {
@@ -3749,7 +3766,7 @@ private fun ProfileEditorScreen(
     var saving by remember { mutableStateOf(false) }
     var uploadingAvatar by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
-    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) {
             if (!uploadingAvatar && !saving) notice = "已取消选择图片"
         } else if (!uploadingAvatar && !saving) {
@@ -3757,9 +3774,6 @@ private fun ProfileEditorScreen(
                 uploadingAvatar = true
                 notice = "正在处理头像图片…"
                 try {
-                    runCatching {
-                        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
                     val prepared = withContext(Dispatchers.IO) { prepareAvatarUpload(context, uri) }
                     val signed = cloudRequest(
                         "/v1/media/upload-url",
@@ -3837,7 +3851,7 @@ private fun ProfileEditorScreen(
                     Modifier.size(84.dp).clip(CircleShape)
                         .clickable(enabled = !loading && !uploadingAvatar && !saving) {
                             notice = "正在打开相册…"
-                            avatarPicker.launch(arrayOf("image/*"))
+                            avatarPicker.launch("image/*")
                         },
                     contentAlignment = Alignment.Center
                 ) {
