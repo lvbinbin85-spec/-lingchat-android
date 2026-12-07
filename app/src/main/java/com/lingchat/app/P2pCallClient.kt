@@ -584,7 +584,7 @@ internal class P2pCallClient(
         mainHandler.removeCallbacks(audioStatsPoll)
     }
 
-    private val videoStatsPoll = object : Runnable {
+    private val videoStatsPoll: Runnable = object : Runnable {
         override fun run() {
             if (closed || !videoStatsMonitoring) return
             val pc = peerConnection ?: return
