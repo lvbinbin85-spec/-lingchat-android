@@ -50,6 +50,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.onFocusChanged
@@ -78,6 +79,8 @@ import com.google.zxing.qrcode.QRCodeWriter
 import io.livekit.android.compose.local.RoomScope
 import io.livekit.android.compose.state.rememberTracks
 import io.livekit.android.compose.ui.VideoTrackView
+import livekit.org.webrtc.SurfaceViewRenderer
+import livekit.org.webrtc.VideoTrack
 
 private val AppBg = Color(0xFF111418)
 private val Ink = Color(0xFFF2F4F5)
@@ -761,6 +764,12 @@ private fun XiaXiaoJiApp() {
                     mediaType = call.mediaType,
                     isCaller = call.isCaller,
                     callStatus = call.status,
+                    onEnd = endCall
+                )
+            } else if (call.transport == "CLOUDFLARE") {
+                CloudflareCallScreen(
+                    call = call,
+                    accessToken = signedIn.accessToken,
                     onEnd = endCall
                 )
             } else {
