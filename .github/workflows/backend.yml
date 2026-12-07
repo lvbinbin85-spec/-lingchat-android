@@ -414,6 +414,19 @@ jobs:
             callee.close();
           }
           NODE
+          # The WebSocket hangup must end the persisted call even if the client-side
+          # HTTP /end request never makes it to the API.
+          for attempt in $(seq 1 20); do
+            active_after_hangup=$(curl --fail --silent --show-error http://127.0.0.1:8081/v1/calls/active -H "Authorization: Bearer $second_token")
+            if printf "%s" "$active_after_hangup" | jq -e '.call == null' > /dev/null; then break; fi
+            sleep 0.25
+          done
+          printf "%s" "$active_after_hangup" | jq -e '.call == null'
+          # Create a fresh accepted call for the independent process-restart recovery test.
+          call=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/calls -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "$(jq -nc --arg id "$conversation_id" '{conversationId:$id,mediaType:"AUDIO"}')")
+          call_id=$(printf "%s" "$call" | jq -r .callId)
+          accepted=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$call_id/accept" -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d "{}")
+          printf "%s" "$accepted" | jq -e '.transport == "P2P" and .participantCount == 2'
           # Restart the API process to prove active call state survives a server restart.
           kill "$api_pid"
           wait "$api_pid" 2>/dev/null || true
