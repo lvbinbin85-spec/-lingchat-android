@@ -192,8 +192,7 @@ async function cloudflareTurnIceServers(userId: string) {
     errorDescription?: string;
   };
   if (!response.ok || !Array.isArray(payload.iceServers) || payload.iceServers.length === 0) {
-    throw new Error("CLOUDFLARE_TURN_" + response.status + "_" +
-      (payload.errorCode ?? payload.errorDescription ?? "CREDENTIALS_FAILED"));
+    throw new Error("CLOUDFLARE_TURN_CREDENTIALS_FAILED_HTTP_" + response.status);
   }
   return payload.iceServers;
 }
@@ -1049,7 +1048,7 @@ app.get("/v1/calls/:callId/sfu/ice-servers", async (request, reply) => {
   const call = activeRtcCalls.get(callId);
   if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND" });
   const participant = call.participants.find((entry) => entry.userId === userId);
-  if (!participant || participant.status !== "ACCEPTED" || call.transport !== "CLOUDFLARE") {
+  if (!participant || participant.status !== "ACCEPTED" || call.status !== "ACCEPTED" || call.transport !== "CLOUDFLARE") {
     return reply.code(403).send({ error: "NOT_ACCEPTED_CLOUDFLARE_PARTICIPANT" });
   }
   if (!cloudflareTurnIsConfigured()) {
