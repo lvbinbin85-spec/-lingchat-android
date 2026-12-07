@@ -2950,6 +2950,9 @@ private fun ChatScreen(
     var selectableMessageId by remember(conversation.id) { mutableStateOf<String?>(null) }
     var quotedMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
     var translatedMessageIds by remember(conversation.id) { mutableStateOf(emptyMap<String, String>()) }
+    var voiceTranscripts by remember(conversation.id) { mutableStateOf(emptyMap<String, String>()) }
+    var voiceTranscriptionInProgressIds by remember(conversation.id) { mutableStateOf(emptySet<String>()) }
+    var voiceTranscriptionErrors by remember(conversation.id) { mutableStateOf(emptyMap<String, String>()) }
     var forwardingMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
     var reminderMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
     var showLocationDialog by remember(conversation.id) { mutableStateOf(false) }
@@ -3127,16 +3130,23 @@ private fun ChatScreen(
         }
     }
 
-    suspend fun transcribeLocalFile(file: java.io.File, appendToDraft: Boolean) {
+    suspend fun transcribeLocalFile(file: java.io.File, appendToDraft: Boolean, targetMessage: ChatMessage? = null) {
         transcribing = true
         chatError = "正在本机离线识别语音…"
         try {
             val recognized = withContext(Dispatchers.IO) { OfflineAsr.transcribe(context, file) }
             if (recognized.isBlank()) {
-                chatError = "没有识别到清晰语音，请尝试靠近麦克风重新录制"
+                val targetId = targetMessage?.let { messageStableId(it) }
+                if (targetId != null) voiceTranscriptionErrors = voiceTranscriptionErrors + (targetId to "没有识别到清晰语音，请重试")
+                chatError = "没有识别到清晰语音，请重试"
             } else if (appendToDraft) {
                 draft = if (draft.isBlank()) recognized else draft + recognized
                 chatError = "语音已在本机转换为文字，可检查后发送"
+            } else if (targetMessage != null) {
+                val targetId = messageStableId(targetMessage)
+                voiceTranscripts = voiceTranscripts + (targetId to recognized)
+                voiceTranscriptionErrors = voiceTranscriptionErrors - targetId
+                chatError = "语音转文字完成"
             } else {
                 transcriptText = recognized
                 showTranscriptDialog = true
@@ -3170,10 +3180,14 @@ private fun ChatScreen(
 
     fun transcribeVoiceMessage(message: ChatMessage) {
         val key = message.attachmentKey
+        val targetId = messageStableId(message)
         if (key.isNullOrBlank()) {
+            voiceTranscriptionErrors = voiceTranscriptionErrors + (targetId to "找不到这条语音的文件")
             chatError = "找不到这条语音的文件"
             return
         }
+        voiceTranscriptionInProgressIds = voiceTranscriptionInProgressIds + targetId
+        voiceTranscriptionErrors = voiceTranscriptionErrors - targetId
         scope.launch {
             transcribing = true
             chatError = "正在读取语音文件…"
@@ -3200,15 +3214,18 @@ private fun ChatScreen(
                     } finally { connection.disconnect() }
                 }
                 localFile = downloadedVoiceFile
-                transcribeLocalFile(downloadedVoiceFile, appendToDraft = false)
+                transcribeLocalFile(downloadedVoiceFile, appendToDraft = false, targetMessage = message)
                 if (showTranscriptDialog && transcriptText.isNotBlank()) {
                     appPrefs.edit().remove(pendingVoiceKey).apply()
                 }
                 localFile = null
             } catch (e: Exception) {
-                chatError = e.message ?: "语音转文字失败"
+                val detail = e.message ?: "语音转文字失败"
+                voiceTranscriptionErrors = voiceTranscriptionErrors + (targetId to detail)
+                chatError = detail
             } finally {
                 localFile?.delete()
+                voiceTranscriptionInProgressIds = voiceTranscriptionInProgressIds - targetId
                 transcribing = false
             }
         }
