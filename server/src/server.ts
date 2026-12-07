@@ -493,10 +493,13 @@ app.delete("/v1/conversations/:conversationId", async (request, reply) => {
     if (currentMember.conversation.isGroup && currentMember.role === "ADMIN" && remainingMembers.length > 0) {
       const hasOtherAdmin = remainingMembers.some((member) => member.role === "ADMIN");
       if (!hasOtherAdmin) {
-        await tx.conversationMember.update({
-          where: { id: remainingMembers[0].id },
-          data: { role: "ADMIN" }
-        });
+        const oldestRemainingMember = remainingMembers[0];
+        if (oldestRemainingMember) {
+          await tx.conversationMember.update({
+            where: { id: oldestRemainingMember.id },
+            data: { role: "ADMIN" }
+          });
+        }
       }
     }
 
