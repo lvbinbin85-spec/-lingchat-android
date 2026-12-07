@@ -217,7 +217,7 @@ internal class CloudflareSfuCallClient(
             }
             if (attempt < 44) Thread.sleep(1000)
         }
-        if (!publicationsReady) throw IllegalStateException("群成员媒体尚未全部准备好，请稍后重试")
+        if (!publicationsReady) throw IllegalStateException("好友媒体尚未准备好，请稍后重试")
 
         val session = api("POST", "/v1/calls/$callId/sfu/session", JSONObject().put("purpose", "subscribe"))
         val sessionId = session.getString("sessionId")
