@@ -772,6 +772,21 @@ async function clearRtcCall(callId: string) {
   const cloudflareTimeout = cloudflareCallTimeouts.get(callId);
   if (cloudflareTimeout) clearTimeout(cloudflareTimeout);
   cloudflareCallTimeouts.delete(callId);
+
+  // A call is no longer allowed to relay signaling once its durable state is
+  // ended, regardless of whether it ended through REST, WebSocket, timeout,
+  // or the Cloudflare cost-control switch.
+  rtcSignalPending.delete(callId);
+  const signalingSockets = rtcSignalSockets.get(callId);
+  rtcSignalSockets.delete(callId);
+  for (const entry of signalingSockets ?? []) {
+    try {
+      if (entry.socket.readyState === 1 || entry.socket.readyState === 0) {
+        entry.socket.close(1000, "Call ended");
+      }
+    } catch {}
+  }
+
   activeRtcCalls.delete(callId);
   await prisma.rtcCall.updateMany({
     where: { callId, status: { in: ["RINGING", "ACCEPTED"] } },
