@@ -39,6 +39,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -82,19 +84,19 @@ import io.livekit.android.compose.ui.VideoTrackView
 import livekit.org.webrtc.SurfaceViewRenderer
 import livekit.org.webrtc.VideoTrack
 
-private val AppBg = Color(0xFF111418)
-private val Ink = Color(0xFFF2F4F5)
-private val Sub = Color(0xFF9AA3AB)
-private val Line = Color(0xFF30363D)
-private val Green = Color(0xFF35C98A)
-private val White = Color(0xFF20262D)
-private val PanelRaised = Color(0xFF282F37)
+private val AppBg = Color(0xFF101316)
+private val Ink = Color(0xFFE9EEF0)
+private val Sub = Color(0xFF8D989F)
+private val Line = Color(0xFF293138)
+private val Green = Color(0xFF39C982)
+private val White = Color(0xFF1A2025)
+private val PanelRaised = Color(0xFF232A30)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(17, 20, 24)
-        window.navigationBarColor = android.graphics.Color.rgb(17, 20, 24)
+        window.statusBarColor = android.graphics.Color.rgb(16, 19, 22)
+        window.navigationBarColor = android.graphics.Color.rgb(16, 19, 22)
         window.decorView.systemUiVisibility = 0
         setContent {
             MaterialTheme(
@@ -411,6 +413,16 @@ private fun XiaXiaoJiApp() {
         prefs.edit().putString(chatCacheKey, encodeChatCache(messagesByChat)).apply()
     }
     var moments by remember(storagePrefix) { mutableStateOf(loadMoments(prefs, storagePrefix + "_moments")) }
+    var presenceStatus by remember(storagePrefix) { mutableStateOf(prefs.getString(storagePrefix + "_presence_status", "在线") ?: "在线") }
+    var customPresenceText by remember(storagePrefix) { mutableStateOf(prefs.getString(storagePrefix + "_presence_custom", "").orEmpty()) }
+    var presenceSymbol by remember(storagePrefix) { mutableStateOf(prefs.getString(storagePrefix + "_presence_symbol", "●") ?: "●") }
+    SideEffect {
+        prefs.edit()
+            .putString(storagePrefix + "_presence_status", presenceStatus)
+            .putString(storagePrefix + "_presence_custom", customPresenceText)
+            .putString(storagePrefix + "_presence_symbol", presenceSymbol)
+            .apply()
+    }
     var syncMessage by remember { mutableStateOf("正在连接实时消息…") }
     val realtimeEvents = remember { kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 128) }
     val latestActiveCall by rememberUpdatedState(activeCall)
@@ -809,6 +821,12 @@ private fun XiaXiaoJiApp() {
                 }
             )
         }
+        detailTitle == "动态" -> MomentsScreen(
+            moments = moments,
+            session = signedIn,
+            onMomentsChange = { moments = it },
+            onBack = { detailTitle = null }
+        )
         detailTitle == "个人中心" -> MeScreen(
             displayName = signedIn.displayName,
             accountId = signedIn.identifier,
@@ -902,9 +920,15 @@ private fun XiaXiaoJiApp() {
                             onOpenDetail = { detailTitle = it }
                         )
                         MainTab.Discover -> DiscoverScreen(
-                            moments = moments,
                             session = signedIn,
-                            onMomentsChange = { moments = it },
+                            presenceStatus = presenceStatus,
+                            customPresenceText = customPresenceText,
+                            presenceSymbol = presenceSymbol,
+                            onPresenceChange = { status, customText, symbol ->
+                                presenceStatus = status
+                                customPresenceText = customText
+                                presenceSymbol = symbol
+                            },
                             onOpen = { detailTitle = it }
                         )
                         MainTab.Assistant -> AssistantScreen(session = signedIn)
@@ -1297,17 +1321,26 @@ private fun TopBar(
     onBack: (() -> Unit)? = null
 ) {
     Row(
-        Modifier.fillMaxWidth().height(54.dp).background(AppBg).padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        Modifier.fillMaxWidth().height(56.dp).background(AppBg).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         if (showBack) {
-            Text("‹", fontSize = 32.sp, color = Ink, modifier = Modifier.clickable { onBack?.invoke() }.padding(end = 12.dp))
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).clickable { onBack?.invoke() },
+                contentAlignment = Alignment.Center
+            ) { Text("‹", color = Ink, fontSize = 31.sp) }
+            Spacer(Modifier.width(4.dp))
         }
-        Text(title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+        Text(title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ink, maxLines = 1)
         Spacer(Modifier.weight(1f))
         if (rightText != null) {
-            Text(rightText, color = Ink, fontSize = 15.sp, modifier = Modifier.clickable { onRight?.invoke() }.padding(6.dp))
+            Box(
+                Modifier.defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = onRight != null) { onRight?.invoke() }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center
+            ) { Text(rightText, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium) }
         }
     }
 }
@@ -1333,32 +1366,32 @@ private fun MessagesHeader(
     onOpenFavorites: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenQrScan: () -> Unit,
-    onOpenMyQr: () -> Unit
+    onOpenMyQr: () -> Unit,
+    onSearch: () -> Unit,
+    onNewChat: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().background(AppBg).padding(horizontal = 17.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().height(60.dp).background(AppBg).padding(horizontal = 17.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Text("聊天", color = Ink, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.weight(1f))
         Box(
-            Modifier.size(46.dp).clip(CircleShape).clickable(onClick = onOpenProfile),
+            Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onSearch),
             contentAlignment = Alignment.Center
-        ) {
-            Avatar(displayName, 42, Color(0xFF347A68), imageUrl = avatarUrl, accessToken = accessToken)
-        }
-        Spacer(Modifier.width(11.dp))
-        Column(Modifier.weight(1f)) {
-            Text("夏小集", color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-            Text("消息 · 和朋友保持联系", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
-        }
+        ) { Text("⌕", color = Ink, fontSize = 27.sp) }
+        Spacer(Modifier.width(5.dp))
+        Box(
+            Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onNewChat),
+            contentAlignment = Alignment.Center
+        ) { Text("＋", color = Ink, fontSize = 27.sp) }
+        Spacer(Modifier.width(3.dp))
         Box {
             Box(
-                Modifier.size(40.dp).clip(CircleShape).background(PanelRaised)
-                    .clickable { menuExpanded = true },
+                Modifier.size(40.dp).clip(CircleShape).clickable { menuExpanded = true },
                 contentAlignment = Alignment.Center
-            ) {
-                Text("＋", color = Ink, fontSize = 25.sp)
-            }
+            ) { Text("···", color = Ink, fontSize = 21.sp) }
             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                 DropdownMenuItem(text = { Text("个人资料") }, onClick = { menuExpanded = false; onOpenProfile() })
                 DropdownMenuItem(text = { Text("我的收藏") }, onClick = { menuExpanded = false; onOpenFavorites() })
@@ -1372,24 +1405,27 @@ private fun MessagesHeader(
 
 @Composable
 private fun ChatHeader(title: String, isGroup: Boolean, onBack: () -> Unit, onMore: () -> Unit, onAudioCall: () -> Unit, onVideoCall: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(62.dp).background(AppBg).padding(horizontal = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("‹", color = Ink, fontSize = 34.sp, modifier = Modifier.clickable(onClick = onBack).padding(end = 11.dp))
+    Row(
+        Modifier.fillMaxWidth().height(58.dp).background(AppBg).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
+            Text("‹", color = Ink, fontSize = 31.sp)
+        }
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(title, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (isGroup) "群聊 · 夏小集" else "夏小集私聊", color = Sub, fontSize = 10.sp)
+            Text(title, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (isGroup) "群聊" else "好友", color = Sub, fontSize = 10.sp)
         }
         if (!isGroup) {
-            Box(Modifier.size(34.dp).background(PanelRaised, CircleShape).clickable(onClick = onAudioCall), contentAlignment = Alignment.Center) {
-                Text("☎", color = Green, fontSize = 17.sp)
+            Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onAudioCall), contentAlignment = Alignment.Center) {
+                Text("☎", color = Ink, fontSize = 18.sp)
             }
-            Spacer(Modifier.width(7.dp))
-            Box(Modifier.size(34.dp).background(PanelRaised, CircleShape).clickable(onClick = onVideoCall), contentAlignment = Alignment.Center) {
-                Text("▣", color = Green, fontSize = 16.sp)
+            Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onVideoCall), contentAlignment = Alignment.Center) {
+                Text("▣", color = Ink, fontSize = 17.sp)
             }
-            Spacer(Modifier.width(7.dp))
         }
-        Box(Modifier.size(38.dp).background(PanelRaised, CircleShape).clickable(onClick = onMore), contentAlignment = Alignment.Center) {
-            Text("···", color = Ink, fontSize = 20.sp)
+        Box(Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onMore), contentAlignment = Alignment.Center) {
+            Text("···", color = Ink, fontSize = 21.sp)
         }
     }
 }
@@ -1414,6 +1450,7 @@ private fun MessagesScreen(
     notice: String
 ) {
     var query by remember { mutableStateOf("") }
+    var showSearch by remember { mutableStateOf(false) }
     var showMessageSearch by remember { mutableStateOf(false) }
     var messageSearchQuery by remember { mutableStateOf("") }
     var messageSearchResults by remember { mutableStateOf(emptyList<MessageSearchResult>()) }
@@ -1429,34 +1466,37 @@ private fun MessagesScreen(
             onOpenFavorites = onOpenFavorites,
             onOpenSettings = onOpenSettings,
             onOpenQrScan = onOpenQrScan,
-            onOpenMyQr = onOpenMyQr
+            onOpenMyQr = onOpenMyQr,
+            onSearch = { showSearch = !showSearch },
+            onNewChat = onNewChat
         )
-        Row(Modifier.fillMaxWidth().background(Color(0xFF1C2B26)).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(6.dp).background(Green, CircleShape))
-            Spacer(Modifier.width(7.dp))
-            Text(notice, color = Color(0xFF8FDDB8), fontSize = 11.sp, maxLines = 1)
-        }
-        Surface(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), color = PanelRaised, shape = RoundedCornerShape(14.dp)) {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("⌕", color = Sub, fontSize = 20.sp)
-                Spacer(Modifier.width(8.dp))
-                androidx.compose.foundation.text.BasicTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(color = Ink, fontSize = 14.sp),
-                    decorationBox = { inner ->
-                        if (query.isEmpty()) Text("搜索会话", color = Sub, fontSize = 14.sp)
-                        inner()
-                    }
-                )
-                Text("搜消息", color = Ink, fontSize = 12.sp, modifier = Modifier.clickable { showMessageSearch = true }.padding(start = 12.dp))
+        if (showSearch) {
+            Surface(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
+                color = PanelRaised,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Row(Modifier.padding(horizontal = 13.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("⌕", color = Sub, fontSize = 20.sp)
+                    Spacer(Modifier.width(8.dp))
+                    androidx.compose.foundation.text.BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(color = Ink, fontSize = 14.sp),
+                        decorationBox = { inner ->
+                            if (query.isEmpty()) Text("搜索联系人或聊天记录", color = Sub, fontSize = 14.sp)
+                            inner()
+                        }
+                    )
+                    Text("搜消息", color = Green, fontSize = 12.sp, modifier = Modifier.clickable { showMessageSearch = true }.padding(start = 12.dp))
+                }
             }
         }
         val filtered = conversations.filter { it.name.contains(query, true) || it.preview.contains(query, true) }
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("最近会话", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text("最近消息", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
             Text("${filtered.size} 个聊天", color = Sub, fontSize = 11.sp)
             Spacer(Modifier.width(12.dp))
@@ -1603,14 +1643,14 @@ private fun ConversationRow(
     var menuExpanded by remember(conversation.id) { mutableStateOf(false) }
     var confirmDelete by remember(conversation.id) { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().background(if (isPinned) Color(0xFF26352F) else White).clickable(onClick = onClick).padding(horizontal = 15.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().background(if (isPinned) Color(0xFF192A23) else AppBg).clickable(onClick = onClick).padding(horizontal = 17.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(conversation.avatar, 50, avatarColor(conversation.id), imageUrl = conversation.avatarUrl, accessToken = accessToken)
+        Avatar(conversation.avatar, 48, avatarColor(conversation.id), imageUrl = conversation.avatarUrl, accessToken = accessToken)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(conversation.name, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(conversation.name, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (isPinned) {
                     Spacer(Modifier.width(6.dp))
                     Text("置顶", color = Green, fontSize = 10.sp)
@@ -1733,10 +1773,7 @@ private fun ContactsScreen(
     }
     Column(Modifier.fillMaxSize()) {
         TopBar("好友", "＋", onRight = { showAdd = true })
-        Row(Modifier.fillMaxWidth().background(Color(0xFF1C2B26)).padding(horizontal = 16.dp, vertical = 7.dp)) {
-            Text("好友列表来自云端账号", color = Color(0xFF8FDDB8), fontSize = 11.sp)
-        }
-        Column(Modifier.fillMaxSize().background(White)) {
+        Column(Modifier.fillMaxSize().background(AppBg)) {
             ContactShortcut("新的朋友", "＋") { showAdd = true }
             ContactShortcut("我的二维码", "▦") { onOpenDetail("我的二维码") }
             ContactShortcut("群聊", "群") { showCreateGroup = true }
@@ -1996,10 +2033,10 @@ private fun ContactsScreen(
 @Composable
 private fun ContactShortcut(title: String, symbol: String, onOpen: (String) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().background(White).clickable { onOpen(title) }.padding(horizontal = 16.dp, vertical = 13.dp),
+        Modifier.fillMaxWidth().background(AppBg).clickable { onOpen(title) }.padding(horizontal = 17.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(30.dp).background(PanelRaised, RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(34.dp).background(PanelRaised, CircleShape), contentAlignment = Alignment.Center) {
             Text(symbol, color = Green, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         }
         Spacer(Modifier.width(13.dp))
@@ -2011,37 +2048,170 @@ private fun ContactShortcut(title: String, symbol: String, onOpen: (String) -> U
 
 @Composable
 private fun DiscoverScreen(
+    session: CloudSession,
+    presenceStatus: String,
+    customPresenceText: String,
+    presenceSymbol: String,
+    onPresenceChange: (String, String, String) -> Unit,
+    onOpen: (String) -> Unit
+) {
+    var showStatusSheet by remember { mutableStateOf(false) }
+    var editingCustom by remember { mutableStateOf(false) }
+    var customDraft by remember(customPresenceText) { mutableStateOf(customPresenceText) }
+    var selectedSymbol by remember(presenceSymbol) { mutableStateOf(presenceSymbol) }
+    val statusLabel = if (presenceStatus == "自定义状态") customPresenceText.ifBlank { "自定义状态" } else presenceStatus
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar("探索")
+        Row(
+            Modifier.fillMaxWidth().padding(start = 19.dp, end = 17.dp, top = 13.dp, bottom = 18.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Avatar(session.displayName, 58, avatarColor(session.userId), imageUrl = session.avatarUrl, accessToken = session.accessToken)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(session.displayName.ifBlank { "夏小集用户" }, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.clip(RoundedCornerShape(20.dp)).clickable { showStatusSheet = true }.padding(vertical = 3.dp, horizontal = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(presenceSymbol, color = if (presenceStatus == "在线") Green else Sub, fontSize = 12.sp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(statusLabel, color = Sub, fontSize = 12.sp)
+                    Spacer(Modifier.width(7.dp))
+                    Text("⌄", color = Sub, fontSize = 13.sp)
+                }
+            }
+            Text("›", color = Sub, fontSize = 25.sp)
+        }
+        HorizontalDivider(color = Line, thickness = 0.7.dp)
+        Column(Modifier.fillMaxWidth().padding(top = 5.dp)) {
+            DiscoverEntry("动态", "好友分享的生活瞬间", "◎") { onOpen("动态") }
+            DividerLine()
+            DiscoverEntry("视频", "记录并分享短视频", "▷") { onOpen("视频") }
+            DividerLine()
+            DiscoverEntry("扫一扫", "扫描二维码，快速添加好友", "⌗") { onOpen("扫一扫") }
+            DividerLine()
+            DiscoverEntry("短剧", "发现有趣的短剧内容", "▤") { onOpen("短剧") }
+            DividerLine()
+            DiscoverEntry("小游戏", "和好友一起轻松玩", "◇") { onOpen("小游戏") }
+        }
+    }
+    if (showStatusSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showStatusSheet = false; editingCustom = false },
+            containerColor = White,
+            contentColor = Ink,
+            dragHandle = {
+                Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(width = 34.dp, height = 4.dp).background(Color(0xFF56616A), CircleShape))
+                }
+            }
+        ) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
+                Text("在线状态", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                Text("选择你希望好友看到的状态", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+                listOf("在线", "隐身", "忙碌", "离开", "请勿打扰").forEach { item ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
+                            onPresenceChange(item, customPresenceText, "●")
+                            showStatusSheet = false
+                        }.padding(horizontal = 4.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("●", color = if (item == "在线") Green else Sub, fontSize = 13.sp)
+                        Spacer(Modifier.width(12.dp))
+                        Text(item, color = Ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        if (presenceStatus == item) Text("✓", color = Green, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    HorizontalDivider(color = Line, thickness = 0.55.dp)
+                }
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { editingCustom = !editingCustom }.padding(horizontal = 4.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("✎", color = Green, fontSize = 16.sp)
+                    Spacer(Modifier.width(12.dp))
+                    Text("自定义状态", color = Ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    if (presenceStatus == "自定义状态") Text("✓", color = Green, fontSize = 18.sp)
+                }
+                if (editingCustom) {
+                    Text("状态图标", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp, bottom = 8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        listOf("●", "◉", "◇", "◆", "○").forEach { symbol ->
+                            Box(
+                                Modifier.size(40.dp).clip(CircleShape)
+                                    .background(if (selectedSymbol == symbol) Color(0xFF244536) else PanelRaised)
+                                    .clickable { selectedSymbol = symbol },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(symbol, color = if (selectedSymbol == symbol) Green else Ink, fontSize = 18.sp)
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customDraft,
+                        onValueChange = { customDraft = it.take(20) },
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                        singleLine = true,
+                        label = { Text("输入简短状态") },
+                        placeholder = { Text("例如：正在开会、稍后回复") }
+                    )
+                    Button(
+                        onClick = {
+                            if (customDraft.isNotBlank()) {
+                                onPresenceChange("自定义状态", customDraft.trim(), selectedSymbol)
+                                showStatusSheet = false
+                                editingCustom = false
+                            }
+                        },
+                        enabled = customDraft.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color(0xFF082116))
+                    ) { Text("保存状态") }
+                }
+                Spacer(Modifier.height(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MomentsScreen(
     moments: List<Moment>,
     session: CloudSession,
     onMomentsChange: (List<Moment>) -> Unit,
-    onOpen: (String) -> Unit
+    onBack: () -> Unit
 ) {
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
     var showPublish by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var commentTarget by remember { mutableStateOf<String?>(null) }
     var commentDraft by remember { mutableStateOf("") }
     var actionError by remember { mutableStateOf("") }
     var actionBusy by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize()) {
-        TopBar("探索", "发表", onRight = { showPublish = true })
-        LocalPreviewNote()
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar("动态", "发表", onRight = { showPublish = true }, showBack = true, onBack = onBack)
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 18.dp)) {
             item {
-                DiscoverEntry("动态", "分享生活中的此刻", "◎") { onOpen("动态") }
-                DividerLine()
-                DiscoverEntry("视频", "记录并分享短视频", "▷") { onOpen("视频") }
-                DividerLine()
-                DiscoverEntry("扫一扫", "扫描二维码，快速添加好友", "▦") { onOpen("扫一扫") }
-                DividerLine()
-                DiscoverEntry("短剧", "发现有趣的短剧内容", "⌖") { onOpen("短剧") }
-                DividerLine()
-                DiscoverEntry("小游戏", "和好友一起轻松玩", "◇") { onOpen("小游戏") }
-                Spacer(Modifier.height(12.dp))
-                Text("好友动态", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-            }
-            item {
-                if (actionError.isNotBlank()) Text(actionError, color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                Box(
+                    Modifier.fillMaxWidth().height(164.dp).background(PanelRaised)
+                ) {
+                    Column(
+                        Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 16.dp),
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Text(session.displayName, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text("分享生活中的此刻", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    Box(Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 55.dp)) {
+                        Avatar(session.displayName, 58, avatarColor(session.userId), imageUrl = session.avatarUrl, accessToken = session.accessToken)
+                    }
+                }
+                Text("好友动态", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 17.dp, vertical = 15.dp))
+                if (actionError.isNotBlank()) {
+                    Text(actionError, color = Color(0xFFE18A83), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 17.dp, vertical = 4.dp))
+                }
             }
             items(moments, key = { it.id }) { moment ->
                 MomentCard(
@@ -2064,6 +2234,9 @@ private fun DiscoverScreen(
                 )
                 DividerLine()
             }
+            if (moments.isEmpty()) {
+                item { EmptyMessage("还没有好友动态") }
+            }
         }
     }
     if (showPublish) {
@@ -2079,25 +2252,30 @@ private fun DiscoverScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (draft.isNotBlank() && !actionBusy) {
-                        val content = draft.trim()
-                        actionBusy = true
-                        scope.launch {
-                            try {
-                                val result = cloudRequest("/v1/moments", session.accessToken, "POST", JSONObject().put("content", content))
-                                val item = result.getJSONObject("moment")
-                                val author = item.optJSONObject("author")
-                                val created = Moment(item.optString("id"), author?.optString("displayName") ?: session.displayName, author?.optString("displayName")?.take(1) ?: "我", item.optString("content"), "刚刚", avatarUrl = author?.optString("avatarUrl")?.takeIf { !it.isNullOrBlank() && it != "null" })
-                                onMomentsChange(listOf(created) + moments)
-                                actionError = ""
-                            } catch (e: Exception) { actionError = e.message ?: "发表失败" }
-                            finally { actionBusy = false }
-                        }
+                TextButton(enabled = draft.isNotBlank() && !actionBusy, onClick = {
+                    val content = draft.trim()
+                    actionBusy = true
+                    scope.launch {
+                        try {
+                            val result = cloudRequest("/v1/moments", session.accessToken, "POST", JSONObject().put("content", content))
+                            val item = result.getJSONObject("moment")
+                            val author = item.optJSONObject("author")
+                            val created = Moment(
+                                item.optString("id"),
+                                author?.optString("displayName") ?: session.displayName,
+                                author?.optString("displayName")?.take(1) ?: "我",
+                                item.optString("content"),
+                                "刚刚",
+                                avatarUrl = author?.optString("avatarUrl")?.takeIf { !it.isNullOrBlank() && it != "null" }
+                            )
+                            onMomentsChange(listOf(created) + moments)
+                            actionError = ""
+                            showPublish = false
+                            draft = ""
+                        } catch (e: Exception) { actionError = e.message ?: "发表失败" }
+                        finally { actionBusy = false }
                     }
-                    draft = ""
-                    showPublish = false
-                }) { Text("发表", color = Green) }
+                }) { Text(if (actionBusy) "正在发表…" else "发表", color = Green) }
             },
             dismissButton = { TextButton(onClick = { showPublish = false }) { Text("取消") } }
         )
@@ -2114,22 +2292,20 @@ private fun DiscoverScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (commentDraft.isNotBlank() && !actionBusy) {
-                        val content = commentDraft.trim()
-                        actionBusy = true
-                        scope.launch {
-                            try {
-                                cloudRequest("/v1/moments/${target.id}/comments", session.accessToken, "POST", JSONObject().put("content", content))
-                                onMomentsChange(moments.map { if (it.id == target.id) it.copy(comments = it.comments + "${session.displayName}：$content") else it })
-                                actionError = ""
-                            } catch (e: Exception) { actionError = e.message ?: "评论失败" }
-                            finally { actionBusy = false }
-                        }
+                TextButton(enabled = commentDraft.isNotBlank() && !actionBusy, onClick = {
+                    val content = commentDraft.trim()
+                    actionBusy = true
+                    scope.launch {
+                        try {
+                            cloudRequest("/v1/moments/${target.id}/comments", session.accessToken, "POST", JSONObject().put("content", content))
+                            onMomentsChange(moments.map { if (it.id == target.id) it.copy(comments = it.comments + "${session.displayName}：$content") else it })
+                            actionError = ""
+                            commentDraft = ""
+                            commentTarget = null
+                        } catch (e: Exception) { actionError = e.message ?: "评论失败" }
+                        finally { actionBusy = false }
                     }
-                    commentDraft = ""
-                    commentTarget = null
-                }) { Text("发送", color = Green) }
+                }) { Text(if (actionBusy) "发送中…" else "发送", color = Green) }
             },
             dismissButton = { TextButton(onClick = { commentTarget = null }) { Text("关闭") } }
         )
@@ -2138,41 +2314,45 @@ private fun DiscoverScreen(
 
 @Composable
 private fun DiscoverEntry(title: String, subtitle: String, symbol: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(White).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(34.dp).background(PanelRaised, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-            Text(symbol, color = Green, fontSize = 19.sp)
-        }
-        Spacer(Modifier.width(12.dp))
+    Row(
+        Modifier.fillMaxWidth().background(AppBg).clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(PanelRaised),
+            contentAlignment = Alignment.Center
+        ) { Text(symbol, color = Green, fontSize = 21.sp, fontWeight = FontWeight.Normal) }
+        Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = Ink, fontSize = 15.sp)
-            Text(subtitle, color = Sub, fontSize = 11.sp)
+            Text(title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
         }
-        Text("›", color = Color.LightGray, fontSize = 22.sp)
+        Text("›", color = Sub, fontSize = 23.sp)
     }
 }
 
 @Composable
 private fun MomentCard(moment: Moment, accessToken: String, onLike: () -> Unit, onComment: () -> Unit) {
-    Column(Modifier.fillMaxWidth().background(White).padding(horizontal = 16.dp, vertical = 14.dp)) {
+    Column(Modifier.fillMaxWidth().background(AppBg).padding(horizontal = 17.dp, vertical = 13.dp)) {
         Row(verticalAlignment = Alignment.Top) {
-            Avatar(moment.avatar, 42, avatarColor(moment.name), imageUrl = moment.avatarUrl, accessToken = accessToken)
+            Avatar(moment.avatar, 42, avatarColor(moment.id), imageUrl = moment.avatarUrl, accessToken = accessToken)
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
-                Text(moment.name, color = Color(0xFF506B91), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(7.dp))
-                Text(moment.text, color = Ink, fontSize = 14.sp, lineHeight = 21.sp)
-                Spacer(Modifier.height(9.dp))
+                Text(moment.name, color = Color(0xFF9BB9D8), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(moment.text, color = Ink, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 6.dp))
+                Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(moment.time, color = Color(0xFFADB1B6), fontSize = 11.sp)
+                    Text(moment.time, color = Sub, fontSize = 10.sp)
                     Spacer(Modifier.weight(1f))
-                    Text(if (moment.liked) "已赞" else "赞", color = if (moment.liked) Green else Sub, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onLike).padding(horizontal = 8.dp, vertical = 4.dp))
-                    Text("评论", color = Sub, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onComment).padding(horizontal = 8.dp, vertical = 4.dp))
+                    Text(if (moment.liked) "已赞" else "赞", color = if (moment.liked) Green else Sub, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onLike).padding(horizontal = 9.dp, vertical = 5.dp))
+                    Text("评论", color = Sub, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onComment).padding(horizontal = 9.dp, vertical = 5.dp))
                 }
                 if (moment.likes > 0 || moment.comments.isNotEmpty()) {
                     Spacer(Modifier.height(7.dp))
-                    Column(Modifier.fillMaxWidth().background(PanelRaised, RoundedCornerShape(8.dp)).padding(9.dp)) {
-                        if (moment.likes > 0) Text("♡  ${moment.likes} 人觉得不错", color = Sub, fontSize = 12.sp)
-                        moment.comments.forEach { Text(it, color = Ink, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
+                    Column(Modifier.fillMaxWidth().background(PanelRaised, RoundedCornerShape(7.dp)).padding(9.dp)) {
+                        if (moment.likes > 0) Text("♡  ${moment.likes} 人觉得不错", color = Sub, fontSize = 11.sp)
+                        moment.comments.forEach { comment -> Text(comment, color = Ink, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
                     }
                 }
             }
@@ -2281,7 +2461,7 @@ private fun AssistantScreen(session: CloudSession) {
                     )
                 }
             }
-            Row(Modifier.fillMaxWidth().background(White).padding(horizontal = 10.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).background(White).padding(horizontal = 10.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("chat" to "问答", "summary" to "总结", "translate" to "翻译", "smart_reply" to "智能回复", "image" to "AI 生图", "video" to "AI 视频").forEach { (mode, label) ->
                     FilterChip(selected = aiMode == mode, onClick = { aiMode = mode }, label = { Text(label, fontSize = 11.sp) })
                 }
@@ -3091,7 +3271,7 @@ private fun ChatScreen(
         }
     }
     Box(Modifier.fillMaxSize().background(AppBg)) {
-    Column(Modifier.fillMaxSize().background(AppBg)) {
+    Column(Modifier.fillMaxSize().background(AppBg).imePadding()) {
         var chatMenuExpanded by remember { mutableStateOf(false) }
         ChatHeader(
             conversation.name,
@@ -4835,7 +5015,7 @@ private fun VoiceRecordingOverlay(
 @Composable
 private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(70.dp).background(Color(0xFF181D22)).padding(horizontal = 5.dp, vertical = 5.dp),
+        Modifier.fillMaxWidth().height(68.dp).background(Color(0xFF151A1E)).padding(horizontal = 5.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -4852,11 +5032,11 @@ private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) 
                     MainTab.Discover -> "◌"
                     MainTab.Assistant -> "✦"
                 }
-                Box(Modifier.size(31.dp).background(if (active) Color(0xFF254537) else Color.Transparent, CircleShape), contentAlignment = Alignment.Center) {
-                    Text(symbol, color = if (active) Color(0xFF82E2B4) else Color(0xFF8B959D), fontSize = 18.sp)
+                Box(Modifier.size(31.dp).background(if (active) Color(0xFF213B2E) else Color.Transparent, CircleShape), contentAlignment = Alignment.Center) {
+                    Text(symbol, color = if (active) Green else Color(0xFF879198), fontSize = 18.sp)
                 }
                 Spacer(Modifier.height(2.dp))
-                Text(tab.title, color = if (active) Color(0xFF82E2B4) else Color(0xFF8B959D), fontSize = 10.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+                Text(tab.title, color = if (active) Green else Color(0xFF879198), fontSize = 10.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
             }
         }
     }
