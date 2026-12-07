@@ -4192,6 +4192,21 @@ private fun ChatScreen(
             dismissButton = { TextButton(onClick = { showLocationDialog = false }) { Text("取消") } }
         )
     }
+    if (showMusicInviteDialog) {
+        AlertDialog(
+            onDismissRequest = { showMusicInviteDialog = false },
+            title = { Text("一起听歌") },
+            text = {
+                Column {
+                    Text("填写歌曲信息后，会向当前聊天发送邀请卡片。实时同步播放房间尚未接入。", color = Sub, fontSize = 12.sp)
+                    OutlinedTextField(value = musicTitleDraft, onValueChange = { musicTitleDraft = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("歌曲名称") }, singleLine = true)
+                    OutlinedTextField(value = musicArtistDraft, onValueChange = { musicArtistDraft = it }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text("歌手") }, singleLine = true)
+                }
+            },
+            confirmButton = { TextButton(onClick = { sendMusicInvite() }) { Text("发送邀请") } },
+            dismissButton = { TextButton(onClick = { showMusicInviteDialog = false }) { Text("取消") } }
+        )
+    }
     if (showAsrModelDialog) {
         AlertDialog(
             onDismissRequest = { showAsrModelDialog = false; pendingInputAsrStart = false },
