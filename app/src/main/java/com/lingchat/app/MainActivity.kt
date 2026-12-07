@@ -150,6 +150,7 @@ private data class ActiveCall(
     val transport: String = "LIVEKIT",
     val signalingUrl: String = "",
     val signalToken: String = "",
+    val iceServersJson: String = "[]",
     val isCaller: Boolean = true
 )
 private data class IncomingCall(
@@ -598,6 +599,7 @@ private fun XiaXiaoJiApp() {
                     callId = call.callId,
                     signalingUrl = call.signalingUrl,
                     signalToken = call.signalToken,
+                    iceServersJson = call.iceServersJson,
                     title = call.title,
                     mediaType = call.mediaType,
                     isCaller = call.isCaller,
@@ -654,6 +656,7 @@ private fun XiaXiaoJiApp() {
                                     transport = result.optString("transport", "LIVEKIT"),
                                     signalingUrl = result.optString("signalingUrl"),
                                     signalToken = result.optString("signalToken"),
+                                    iceServersJson = result.optJSONArray("iceServers")?.toString() ?: "[]",
                                     isCaller = true
                                 )
                                 callNotice = null
@@ -803,6 +806,7 @@ private fun XiaXiaoJiApp() {
                                 transport = result.optString("transport", "LIVEKIT"),
                                 signalingUrl = result.optString("signalingUrl"),
                                 signalToken = result.optString("signalToken"),
+                                iceServersJson = result.optJSONArray("iceServers")?.toString() ?: "[]",
                                 isCaller = false
                             )
                             callNotice = null
