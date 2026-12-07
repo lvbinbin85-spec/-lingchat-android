@@ -410,7 +410,7 @@ private fun XiaXiaoJiApp() {
                 "call.accepted" -> {
                     val acceptedId = event.optString("callId")
                     if (acceptedId == latestActiveCall?.callId) {
-                        activeCall = activeCall?.copy(status = "connected")
+                        activeCall = activeCall?.copy(status = if (latestActiveCall?.transport == "P2P") "accepted" else "connected")
                     } else if (acceptedId.isNotBlank()) {
                         acceptedCallIds = acceptedCallIds + acceptedId
                     }
@@ -650,7 +650,7 @@ private fun XiaXiaoJiApp() {
                                     token = result.optString("token"),
                                     title = targetConversation.name,
                                     mediaType = mediaType,
-                                    status = if (alreadyAccepted) "connected" else "ringing",
+                                    status = if (alreadyAccepted) { if (result.optString("transport") == "P2P") "accepted" else "connected" } else "ringing",
                                     transport = result.optString("transport", "LIVEKIT"),
                                     signalingUrl = result.optString("signalingUrl"),
                                     signalToken = result.optString("signalToken"),
@@ -799,7 +799,7 @@ private fun XiaXiaoJiApp() {
                                 token = result.optString("token"),
                                 title = pendingIncoming.callerName,
                                 mediaType = pendingIncoming.mediaType,
-                                status = "connected",
+                                status = if (result.optString("transport") == "P2P") "accepted" else "connected",
                                 transport = result.optString("transport", "LIVEKIT"),
                                 signalingUrl = result.optString("signalingUrl"),
                                 signalToken = result.optString("signalToken"),
