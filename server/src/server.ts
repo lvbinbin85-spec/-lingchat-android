@@ -230,7 +230,59 @@ async function ensureCloudflareUsageTable() {
   `);
 }
 
+async function sendCloudflareUsagePush(level: number, usedGb: number, monthKey: string, text: string) {
+  const userId = process.env.CLOUDFLARE_USAGE_ALERT_USER_ID;
+  const account = getFirebaseServiceAccount();
+  if (!userId || !account) return false;
+  const devices = await prisma.pushDevice.findMany({
+    where: { userId },
+    select: { id: true, token: true }
+  });
+  if (devices.length === 0) return false;
+  const accessToken = await getFirebaseAccessToken(account);
+  const endpoint = "https://fcm.googleapis.com/v1/projects/" + encodeURIComponent(account.project_id) + "/messages:send";
+  let delivered = 0;
+  await Promise.all(devices.map(async ({ token }) => {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + accessToken,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({
+        message: {
+          token,
+          data: {
+            type: "cloudflare.usage",
+            level: String(level),
+            usedGb: usedGb.toFixed(2),
+            month: monthKey,
+            title: level >= 3 ? "夏小集流量紧急预警" : "夏小集流量提醒",
+            body: text
+          },
+          android: { priority: "HIGH", ttl: "86400s" }
+        }
+      })
+    });
+    if (response.ok) {
+      delivered += 1;
+      return;
+    }
+    const errorBody = await response.json().catch(() => ({})) as {
+      error?: { details?: Array<{ errorCode?: string }> }
+    };
+    const unregistered = errorBody.error?.details?.some((detail) => detail.errorCode === "UNREGISTERED");
+    if (unregistered || response.status === 404) {
+      await prisma.pushDevice.deleteMany({ where: { token, userId } });
+    } else {
+      app.log.warn({ status: response.status, userId }, "FCM Cloudflare usage alert failed");
+    }
+  }));
+  return delivered > 0;
+}
+
 async function sendCloudflareUsageAlert(level: number, usedGb: number, monthKey: string) {
+  const text = `夏小集 Cloudflare TURN 流量预警：本月已使用 ${usedGb.toFixed(2)} GB，等级 ${level}。`;
   const message = {
     source: "xiaxiaoji-cloudflare-usage-guard",
     level,
@@ -242,23 +294,40 @@ async function sendCloudflareUsageAlert(level: number, usedGb: number, monthKey:
       : level === 2
         ? "Cloudflare TURN egress reached the restriction threshold. New relay calls are shortened."
         : "Cloudflare TURN egress usage warning.",
-    text: `夏小集 Cloudflare TURN 流量预警：本月已使用 ${usedGb.toFixed(2)} GB，等级 ${level}。`,
-    content: `夏小集 Cloudflare TURN 流量预警：本月已使用 ${usedGb.toFixed(2)} GB，等级 ${level}。`
+    text,
+    content: text
   };
   app.log.warn(message, "Cloudflare usage threshold alert");
-  const webhook = process.env.CLOUDFLARE_USAGE_ALERT_WEBHOOK_URL;
-  if (!webhook) {
-    app.log.error({ level }, "Usage alert webhook is not configured; alert is visible in Render logs only");
-    return false;
+
+  let delivered = false;
+  try {
+    delivered = await sendCloudflareUsagePush(level, usedGb, monthKey, text) || delivered;
+  } catch (error) {
+    app.log.error({ error, level }, "FCM Cloudflare usage alert delivery failed");
   }
-  const response = await fetch(webhook, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(message),
-    signal: AbortSignal.timeout(10000)
-  });
-  if (!response.ok) throw new Error("USAGE_ALERT_WEBHOOK_HTTP_" + response.status);
-  return true;
+
+  const webhook = process.env.CLOUDFLARE_USAGE_ALERT_WEBHOOK_URL;
+  if (webhook) {
+    try {
+      const response = await fetch(webhook, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(message),
+        signal: AbortSignal.timeout(10000)
+      });
+      if (!response.ok) throw new Error("USAGE_ALERT_WEBHOOK_HTTP_" + response.status);
+      delivered = true;
+    } catch (error) {
+      app.log.error({ error, level }, "Cloudflare usage alert webhook delivery failed");
+    }
+  }
+  if (!delivered) {
+    app.log.error(
+      { level, configuredPushUser: Boolean(process.env.CLOUDFLARE_USAGE_ALERT_USER_ID), configuredFirebase: firebasePushIsConfigured() },
+      "No Cloudflare usage alert channel delivered; alert will retry on the next poll"
+    );
+  }
+  return delivered;
 }
 
 async function pollCloudflareTurnUsage() {
