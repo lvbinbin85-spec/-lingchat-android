@@ -3153,7 +3153,12 @@ private fun ChatScreen(
                 chatError = ""
             }
         } catch (e: Exception) {
-            chatError = e.message ?: "离线语音识别失败"
+            val detail = e.message ?: "离线语音识别失败"
+            if (targetMessage != null) {
+                val targetId = targetMessage.id ?: "local-${targetMessage.hashCode()}"
+                voiceTranscriptionErrors = voiceTranscriptionErrors + (targetId to detail)
+            }
+            chatError = detail
         } finally {
             transcribing = false
             file.delete()
