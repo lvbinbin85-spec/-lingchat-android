@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -83,7 +84,8 @@ internal class P2pCallClient(
     private val isVideo: Boolean,
     private val onState: (String) -> Unit,
     private val onRemoteEnded: () -> Unit,
-    private val onRemoteVideo: (VideoTrack?) -> Unit
+    private val onRemoteVideo: (VideoTrack?) -> Unit,
+    private val onLocalVideo: (VideoTrack?) -> Unit
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -109,6 +111,7 @@ internal class P2pCallClient(
     private var socket: WebSocket? = null
     private var closed = false
     private var started = false
+    private var remoteHangupReceived = false
     private var reconnectAttempt = 0
     private var speakerEnabled = isVideo
     private var microphoneEnabled = true
@@ -180,6 +183,7 @@ internal class P2pCallClient(
         cameraCapturer?.startCapture(640, 480, 24)
         localTrack = factory?.createVideoTrack("xiaxiaoji-video", videoSource)
         localTrack?.setEnabled(true)
+        mainHandler.post { onLocalVideo(localTrack) }
     }
 
     private fun createPeerObserver() = object : PeerConnection.Observer {
@@ -296,7 +300,10 @@ internal class P2pCallClient(
                     else pendingCandidates.add(ice)
                 }
             }
-            "hangup" -> mainHandler.post { onRemoteEnded() }
+            "hangup" -> {
+                remoteHangupReceived = true
+                mainHandler.post { onRemoteEnded() }
+            }
             "peer.disconnected" -> publishState("对方网络暂时断开，等待重新连接…")
         }
     }
@@ -384,7 +391,7 @@ internal class P2pCallClient(
     fun close(sendHangup: Boolean) {
         if (closed) return
         closed = true
-        if (sendHangup) {
+        if (sendHangup && !remoteHangupReceived) {
             runCatching { socket?.send(JSONObject().put("type", "hangup").toString()) }
         }
         runCatching { socket?.close(1000, "Call ended") }
@@ -397,6 +404,7 @@ internal class P2pCallClient(
         runCatching { peerConnection?.close() }
         runCatching { peerConnection?.dispose() }
         peerConnection = null
+        mainHandler.post { onLocalVideo(null) }
         runCatching { localTrack?.dispose() }
         runCatching { audioTrack?.dispose() }
         runCatching { audioSource?.dispose() }
@@ -468,6 +476,7 @@ internal fun P2pCallScreen(
 
     var connectionState by remember(callId) { mutableStateOf("正在初始化点对点通话…") }
     var remoteTrack by remember(callId) { mutableStateOf<VideoTrack?>(null) }
+    var localTrack by remember(callId) { mutableStateOf<VideoTrack?>(null) }
     var micOn by remember(callId) { mutableStateOf(true) }
     var speakerOn by remember(callId) { mutableStateOf(mediaType == "VIDEO") }
     var cameraOn by remember(callId) { mutableStateOf(mediaType == "VIDEO") }
@@ -482,9 +491,11 @@ internal fun P2pCallScreen(
             isVideo = mediaType == "VIDEO",
             onState = { connectionState = it },
             onRemoteEnded = onEnd,
-            onRemoteVideo = { remoteTrack = it }
+            onRemoteVideo = { remoteTrack = it },
+            onLocalVideo = { localTrack = it }
         )
     }
+    BackHandler { onEnd() }
     DisposableEffect(client) {
         client.start()
         onDispose { client.close(sendHangup = true) }
@@ -514,7 +525,7 @@ internal fun P2pCallScreen(
                         Text("等待对方画面…", color = CallSub)
                     }
                 }
-                val local = client.localVideoTrack
+                val local = localTrack
                 if (local != null) {
                     Box(Modifier.align(Alignment.TopEnd).size(width = 112.dp, height = 156.dp).background(Color(0xFF252B31), RoundedCornerShape(14.dp))) {
                         WebRtcVideoSurface(local, client.eglContext, mirror = true, modifier = Modifier.fillMaxSize())
