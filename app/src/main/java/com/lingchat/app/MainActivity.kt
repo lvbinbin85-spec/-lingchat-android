@@ -3645,13 +3645,14 @@ private fun CloudflareCallScreen(
     var connectionMessage by remember(call.callId) {
         mutableStateOf(if (call.status == "ringing") "正在呼叫，等待好友接听…" else "正在连接 Cloudflare 音视频服务…")
     }
+    var retryCounter by remember(call.callId) { mutableIntStateOf(0) }
     var micEnabled by remember(call.callId) { mutableStateOf(true) }
     var cameraEnabled by remember(call.callId) { mutableStateOf(call.mediaType == "VIDEO") }
     var speakerEnabled by remember(call.callId) { mutableStateOf(call.mediaType == "VIDEO") }
     var localVideo by remember(call.callId) { mutableStateOf<VideoTrack?>(null) }
     var remoteVideo by remember(call.callId) { mutableStateOf<VideoTrack?>(null) }
 
-    val client = remember(call.callId) {
+    val client = remember(call.callId, retryCounter) {
         CloudflareSfuCallClient(
             context = context.applicationContext,
             apiBaseUrl = API_BASE_URL,
@@ -3705,7 +3706,10 @@ private fun CloudflareCallScreen(
             Spacer(Modifier.height(18.dp))
             Text(if (call.mediaType == "VIDEO") "好友视频通话" else "好友语音通话", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Text(call.title, color = Sub, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
-            Text(connectionMessage, color = Green, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp))
+            Text(connectionMessage, color = if (connectionMessage.contains("失败") || connectionMessage.contains("超时")) Color(0xFFD97736) else Green, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp))
+            if (connectionMessage.contains("失败") || connectionMessage.contains("超时") || connectionMessage.contains("请检查网络")) {
+                TextButton(onClick = { retryCounter += 1 }) { Text("重新连接") }
+            }
             Spacer(Modifier.height(18.dp))
             if (call.mediaType == "VIDEO") {
                 Box(
