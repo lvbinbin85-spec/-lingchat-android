@@ -260,7 +260,7 @@ jobs:
           avatar_url="http://127.0.0.1:8080/v1/users/$FIRST_ID/avatar?key=users/$FIRST_ID/ci-avatar.jpg"
           curl --fail --silent --show-error -X PATCH http://127.0.0.1:8080/v1/me \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
-            -d "{\\"avatarUrl\\":\\"$avatar_url\\"}" | jq -e --arg avatar "$avatar_url" '.user.avatarUrl == $avatar'
+            -d "{\"avatarUrl\":\"$avatar_url\"}" | jq -e --arg avatar "$avatar_url" '.user.avatarUrl == $avatar'
           curl --fail --silent --show-error http://127.0.0.1:8080/v1/me \
             -H "Authorization: Bearer $FIRST_TOKEN" | jq -e --arg avatar "$avatar_url" '.user.avatarUrl == $avatar'
           avatar_status=$(curl --silent --output /tmp/avatar-response.json --write-out "%{http_code}" \
