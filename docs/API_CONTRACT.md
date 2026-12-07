@@ -46,6 +46,18 @@ Content-Type: application/json
 - \`GET /v1/conversations/{conversationId}/messages?limit=50&before=ISO时间\`
 - \`POST /v1/conversations/{conversationId}/messages\`：\`{"content":"消息内容"}\`
 
+
+## 实时语音/视频通话
+
+仅支持好友单聊的一对一通话。客户端先请求服务端取得 LiveKit 短期 Token，再使用 WebRTC 加入媒体房间；LiveKit API Secret 只能保存在服务端环境中。
+
+- `POST /v1/calls`：请求体 `{"conversationId":"会话ID","mediaType":"AUDIO|VIDEO"}`；返回 `callId`、`roomUrl`、`token`。
+- `POST /v1/calls/{callId}/accept`：接听邀请，返回同一房间的接听方 Token。
+- `POST /v1/calls/{callId}/reject`：拒绝来电。
+- `POST /v1/calls/{callId}/end`：任一通话参与者挂断。
+
+现有 WebSocket 会推送 `call.invite`、`call.accepted`、`call.rejected`、`call.ended` 事件。呼叫邀请 45 秒未接听会自动超时。需要在 Render 服务环境变量设置 `LIVEKIT_URL`、`LIVEKIT_API_KEY`、`LIVEKIT_API_SECRET`；缺少配置时接口返回 `503 RTC_NOT_CONFIGURED`。当前邀请振铃状态保存在 API 单进程内存中，客户端前台在线时接收来电；后台来电推送需后续接入 FCM。
+
 ## WebSocket
 
 连接：\`wss://实际域名/v1/realtime\`，握手请求头带 Bearer token。
