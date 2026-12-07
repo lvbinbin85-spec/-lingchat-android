@@ -3220,8 +3220,9 @@ private fun ChatScreen(
                 }
                 localFile = downloadedVoiceFile
                 transcribeLocalFile(downloadedVoiceFile, appendToDraft = false, targetMessage = message)
-                if (showTranscriptDialog && transcriptText.isNotBlank()) {
+                if (!voiceTranscripts[targetId].isNullOrBlank()) {
                     appPrefs.edit().remove(pendingVoiceKey).apply()
+                    pendingVoiceMessage = null
                 }
                 localFile = null
             } catch (e: Exception) {
