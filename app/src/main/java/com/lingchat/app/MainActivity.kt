@@ -4148,7 +4148,6 @@ private fun ChatScreen(
                     voiceTranscript = voiceTranscripts[messageKey],
                     voiceTranscribing = messageKey in voiceTranscriptionInProgressIds,
                     voiceTranscriptError = voiceTranscriptionErrors[messageKey],
-                    onTranscribeVoice = { transcribeVoiceMessage(message) },
                     onMusicJoin = { chatError = "邀请卡片已打开；一起听歌实时房间尚未接入" },
                     selected = contextMessage?.let { messageStableId(it) == messageKey } == true,
                     multiSelectMode = multiSelectMode,
