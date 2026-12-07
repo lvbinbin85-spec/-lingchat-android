@@ -142,11 +142,15 @@ private data class CloudFriend(val id: String, val identifier: String, val displ
 private data class CloudFriendRequest(val id: String, val sender: CloudFriend)
 private data class ActiveCall(
     val callId: String,
-    val roomUrl: String,
-    val token: String,
+    val roomUrl: String = "",
+    val token: String = "",
     val title: String,
     val mediaType: String,
-    val status: String
+    val status: String,
+    val transport: String = "LIVEKIT",
+    val signalingUrl: String = "",
+    val signalToken: String = "",
+    val isCaller: Boolean = true
 )
 private data class IncomingCall(
     val callId: String,
@@ -577,18 +581,28 @@ private fun XiaXiaoJiApp() {
     LaunchedEffect(mutedConversationIds, storagePrefix) { prefs.edit().putStringSet(storagePrefix + "_muted_conversations", mutedConversationIds.toSet()).apply() }
 
     when {
-        activeCall != null -> LiveCallScreen(
-            call = activeCall!!,
-            onEnd = {
-                val call = activeCall
+        activeCall != null -> {
+            val call = activeCall!!
+            val endCall: () -> Unit = {
                 activeCall = null
-                if (call != null) scope.launch {
-                    runCatching {
-                        cloudRequest("/v1/calls/${call.callId}/end", signedIn.accessToken, "POST", JSONObject())
-                    }
+                scope.launch {
+                    runCatching { cloudRequest("/v1/calls/${call.callId}/end", signedIn.accessToken, "POST", JSONObject()) }
                 }
             }
-        )
+            if (call.transport == "P2P") {
+                P2pCallScreen(
+                    callId = call.callId,
+                    signalingUrl = call.signalingUrl,
+                    signalToken = call.signalToken,
+                    title = call.title,
+                    mediaType = call.mediaType,
+                    isCaller = call.isCaller,
+                    onEnd = endCall
+                )
+            } else {
+                LiveCallScreen(call = call, onEnd = endCall)
+            }
+        }
         activeChat != null && showGroupSettings -> GroupSettingsScreen(
             conversation = activeChat!!,
             session = signedIn,
@@ -624,11 +638,15 @@ private fun XiaXiaoJiApp() {
                                 )
                                 activeCall = ActiveCall(
                                     callId = result.getString("callId"),
-                                    roomUrl = result.getString("roomUrl"),
-                                    token = result.getString("token"),
+                                    roomUrl = result.optString("roomUrl"),
+                                    token = result.optString("token"),
                                     title = targetConversation.name,
                                     mediaType = mediaType,
-                                    status = "ringing"
+                                    status = "ringing",
+                                    transport = result.optString("transport", "LIVEKIT"),
+                                    signalingUrl = result.optString("signalingUrl"),
+                                    signalToken = result.optString("signalToken"),
+                                    isCaller = true
                                 )
                                 callNotice = null
                             } catch (e: Exception) {
@@ -769,11 +787,15 @@ private fun XiaXiaoJiApp() {
                             val result = cloudRequest("/v1/calls/${pendingIncoming.callId}/accept", signedIn.accessToken, "POST", JSONObject())
                             activeCall = ActiveCall(
                                 callId = result.getString("callId"),
-                                roomUrl = result.getString("roomUrl"),
-                                token = result.getString("token"),
+                                roomUrl = result.optString("roomUrl"),
+                                token = result.optString("token"),
                                 title = pendingIncoming.callerName,
                                 mediaType = pendingIncoming.mediaType,
-                                status = "connected"
+                                status = "connected",
+                                transport = result.optString("transport", "LIVEKIT"),
+                                signalingUrl = result.optString("signalingUrl"),
+                                signalToken = result.optString("signalToken"),
+                                isCaller = false
                             )
                             callNotice = null
                         } catch (e: Exception) {
