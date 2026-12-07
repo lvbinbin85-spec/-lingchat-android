@@ -2,7 +2,7 @@ name: Backend validation
 
 on:
   push:
-    branches: ["main", "feature/three-person-cloudflare-sfu"]
+    branches: ["main", "feature/one-to-one-only"]
     paths:
       - "server/**"
       - ".github/workflows/backend.yml"
@@ -141,6 +141,15 @@ jobs:
             -d "{\"participantIds\":[\"$second_id\",\"$third_id\"],\"title\":\"CI 群聊\"}")
           group_id=$(printf '%s' "$group" | jq -r '.conversation.id')
           printf '%s' "$group" | jq -e '.conversation.isGroup == true and ([.conversation.members[].role] | any(. == "ADMIN"))'
+
+          # Regression guard: group conversations must never start audio/video calls.
+          group_call_status=$(curl --silent --show-error -o /tmp/group-call-response.json -w "%{http_code}" \
+            -X POST http://127.0.0.1:8080/v1/calls \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d "{\\"conversationId\\":\\"$group_id\\",\\"mediaType\\":\\"AUDIO\\"}")
+          test "$group_call_status" = "400"
+          jq -e '.error == "DIRECT_FRIEND_CALL_ONLY"' /tmp/group-call-response.json
+
           curl --fail --silent --show-error -X PATCH "http://127.0.0.1:8080/v1/conversations/$group_id" \
             -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d '{"title":"CI 群聊已更新","announcement":"群公告测试"}' | jq -e '.conversation.announcement == "群公告测试"'
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$group_id/messages" \
