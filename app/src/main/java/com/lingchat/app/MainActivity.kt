@@ -3953,7 +3953,7 @@ private fun ChatScreen(
                     }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text(if (uploading) "…" else "＋", color = Green, fontSize = 27.sp, fontWeight = FontWeight.Medium)
+                        Text(if (uploading) "…" else if (showMorePanel) "×" else "＋", color = if (showMorePanel) Color(0xFF64B8FF) else Green, fontSize = 27.sp, fontWeight = FontWeight.Medium)
                     }
                 }
                 if (draft.isNotBlank()) {
@@ -4028,8 +4028,6 @@ private fun ChatScreen(
         }
         else if (showMorePanel && !voiceMode) {
             MoreActionsPanel(
-                page = morePanelPage,
-                onPageChange = { morePanelPage = it },
                 onAction = { action ->
                     showMorePanel = false
                     when (action) {
@@ -4048,15 +4046,15 @@ private fun ChatScreen(
                         }
                         "视频通话" -> onStartCall("VIDEO")
                         "语音通话" -> onStartCall("AUDIO")
-                        "拍摄" -> chatError = "拍摄入口已预留，当前版本尚未接入系统相机"
-                        "位置" -> chatError = "位置分享服务尚未接入"
-                        "红包", "转账" -> chatError = "钱包功能已按当前版本规划关闭，红包与转账暂不可用"
-                        "礼物" -> chatError = "礼物功能暂未开放"
-                        "收藏" -> onOpenFavorites()
-                        "个人名片" -> chatError = "个人名片分享功能正在准备中"
-                        "聊天记录" -> chatError = "可在聊天列表使用「搜消息」查找记录"
-                        "群聊设置" -> if (conversation.group) onGroupSettings() else chatError = "该功能仅适用于群聊"
-                        "置顶会话" -> chatError = "可在聊天列表右侧菜单中设置置顶"
+                        "拍摄" -> {
+                            chatError = "正在打开系统相机；拍摄后可预览"
+                            cameraCaptureLauncher.launch(null)
+                        }
+                        "位置" -> showLocationDialog = true
+                        "文件" -> attachmentPicker.launch("*/*")
+                        "相册" -> attachmentPicker.launch("image/*")
+                        "屏幕共享" -> showScreenShareConsent = true
+                        "一起听歌" -> showMusicInviteDialog = true
                         else -> Unit
                     }
                 }
@@ -5388,75 +5386,43 @@ private fun SimpleDetailScreen(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun MoreActionsPanel(
-    page: Int,
-    onPageChange: (Int) -> Unit,
-    onAction: (String) -> Unit
-) {
-    val pages = listOf(
-        listOf(
-            "▧" to "相册",
-            "📷" to "拍摄",
-            "▣" to "视频通话",
-            "●" to "位置",
-            "✉" to "红包",
-            "🎁" to "礼物",
-            "⇄" to "转账",
-            "◇" to "收藏"
-        ),
-        listOf(
-            "📁" to "文件",
-            "🪪" to "个人名片",
-            "⌕" to "聊天记录",
-            "😊" to "表情包",
-            "♫" to "语音转文字",
-            "♧" to "群聊设置",
-            "★" to "置顶会话",
-            "···" to "更多"
-        )
+private fun MoreActionsPanel(onAction: (String) -> Unit) {
+    val actions = listOf(
+        "语音通话" to "☎",
+        "视频通话" to "▣",
+        "位置" to "⌖",
+        "文件" to "▤",
+        "拍摄" to "◉",
+        "屏幕共享" to "▣",
+        "一起听歌" to "♫",
+        "相册" to "▧"
     )
     Column(
-        Modifier.fillMaxWidth().background(White).padding(horizontal = 10.dp, vertical = 8.dp)
+        Modifier.fillMaxWidth().background(Color(0xFF151A1F)).padding(horizontal = 12.dp, vertical = 13.dp)
     ) {
-        HorizontalDivider(color = Line, thickness = 0.8.dp)
-        pages[page.coerceIn(0, 1)].chunked(4).forEach { rowItems ->
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                rowItems.forEach { item ->
+        actions.chunked(4).forEach { rowItems ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                rowItems.forEach { (title, symbol) ->
                     Column(
-                        Modifier.weight(1f).clickable { onAction(item.second) }.padding(vertical = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        Modifier.weight(1f).height(104.dp).clip(RoundedCornerShape(13.dp))
+                            .clickable { onAction(title) }.padding(vertical = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
                         Box(
-                            Modifier.size(54.dp).background(PanelRaised, RoundedCornerShape(15.dp)),
+                            Modifier.size(54.dp).background(Color(0xFF293139), RoundedCornerShape(14.dp)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(item.first, color = Color(0xFFE6EAED), fontSize = 25.sp, fontWeight = FontWeight.Medium)
+                            Text(symbol, color = Color(0xFFE4E9EC), fontSize = 24.sp, fontWeight = FontWeight.Medium)
                         }
-                        Spacer(Modifier.height(7.dp))
-                        Text(item.second, color = Sub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(8.dp))
+                        Text(title, color = Color(0xFFD1D8DD), fontSize = 11.sp, maxLines = 1)
                     }
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 7.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            repeat(2) { index ->
-                Box(
-                    Modifier.padding(horizontal = 5.dp).size(if (page == index) 8.dp else 6.dp)
-                        .background(if (page == index) Color(0xFFB6BEC5) else Color(0xFF555F68), CircleShape)
-                        .clickable { onPageChange(index) }
-                )
-            }
-        }
     }
 }
-
 @Composable
 private fun VoiceRecordingOverlay(
     gestureMode: String,
