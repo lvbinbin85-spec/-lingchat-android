@@ -3640,18 +3640,20 @@ private fun LiveCallScreen(call: ActiveCall, onEnd: () -> Unit) {
                     Text(connectionMessage, color = Sub, fontSize = 13.sp, modifier = Modifier.padding(top = 18.dp))
                     Spacer(Modifier.weight(1f))
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                    FilledTonalButton(onClick = {
-                        val next = !micEnabled
-                        micEnabled = next
-                        scope.launch { runCatching { room.localParticipant.setMicrophoneEnabled(next) } }
-                    }) { Text(if (micEnabled) "关闭麦克风" else "打开麦克风") }
-                    if (call.mediaType == "VIDEO") {
+                if (call.status != "ringing") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                         FilledTonalButton(onClick = {
-                            val next = !cameraEnabled
-                            cameraEnabled = next
-                            scope.launch { runCatching { room.localParticipant.setCameraEnabled(next) } }
-                        }) { Text(if (cameraEnabled) "关闭摄像头" else "打开摄像头") }
+                            val next = !micEnabled
+                            micEnabled = next
+                            scope.launch { runCatching { room.localParticipant.setMicrophoneEnabled(next) } }
+                        }) { Text(if (micEnabled) "关闭麦克风" else "打开麦克风") }
+                        if (call.mediaType == "VIDEO") {
+                            FilledTonalButton(onClick = {
+                                val next = !cameraEnabled
+                                cameraEnabled = next
+                                scope.launch { runCatching { room.localParticipant.setCameraEnabled(next) } }
+                            }) { Text(if (cameraEnabled) "关闭摄像头" else "打开摄像头") }
+                        }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
