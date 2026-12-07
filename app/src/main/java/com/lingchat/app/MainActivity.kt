@@ -3358,7 +3358,7 @@ private fun ChatScreen(
                     for (i in 0 until arr.length()) {
                         val item = arr.getJSONObject(i)
                         val parsed = parseMessageContent(item.optString("content"), item.optString("type"))
-                        add(ChatMessage(parsed.first, item.optJSONObject("sender")?.optString("id") == session.userId, item.optString("createdAt").take(16).replace("T", " "), item.optString("id"), item.optString("type", "TEXT"), parsed.second, readByCount = item.optInt("readByCount"), readRecipientCount = item.optInt("readRecipientCount")))
+                        add(ChatMessage(parsed.first, item.optJSONObject("sender")?.optString("id") == session.userId, item.optString("createdAt").take(16).replace("T", " "), item.optString("id"), inferChatMessageType(item.optString("content"), item.optString("type", "TEXT")), parsed.second, readByCount = item.optInt("readByCount"), readRecipientCount = item.optInt("readRecipientCount")))
                     }
                 }
                 val pendingLocal = messages.filter { it.id?.startsWith("local-") == true || it.deliveryStatus == "FAILED" }
@@ -3393,7 +3393,7 @@ private fun ChatScreen(
             }
             if (eventType != "message.created") return@collect
             val parsed = parseMessageContent(item.optString("content"), item.optString("type"))
-            val incoming = ChatMessage(parsed.first, item.optString("senderId") == session.userId, item.optString("createdAt").take(16).replace("T", " "), item.optString("id"), item.optString("type", "TEXT"), parsed.second)
+            val incoming = ChatMessage(parsed.first, item.optString("senderId") == session.userId, item.optString("createdAt").take(16).replace("T", " "), item.optString("id"), inferChatMessageType(item.optString("content"), item.optString("type", "TEXT")), parsed.second)
             messages = mergeChatMessages(messages, listOf(incoming))
             onMessagesLoaded(messages)
             if (!incoming.fromMe) cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject())
@@ -3409,7 +3409,7 @@ private fun ChatScreen(
                 for (i in 0 until arr.length()) {
                     val m = arr.getJSONObject(i)
                     val parsedMessage = parseMessageContent(m.optString("content"), m.optString("type"))
-                    add(ChatMessage(parsedMessage.first, m.optJSONObject("sender")?.optString("id") == session.userId, m.optString("createdAt").take(16).replace("T", " "), m.optString("id"), m.optString("type", "TEXT"), parsedMessage.second, readByCount = m.optInt("readByCount"), readRecipientCount = m.optInt("readRecipientCount")))
+                    add(ChatMessage(parsedMessage.first, m.optJSONObject("sender")?.optString("id") == session.userId, m.optString("createdAt").take(16).replace("T", " "), m.optString("id"), inferChatMessageType(m.optString("content"), m.optString("type", "TEXT")), parsedMessage.second, readByCount = m.optInt("readByCount"), readRecipientCount = m.optInt("readRecipientCount")))
                 }
             }
             val pendingLocal = messages.filter { it.id?.startsWith("local-") == true || it.deliveryStatus == "FAILED" }
@@ -5884,6 +5884,15 @@ private fun encodeMessages(items: Map<String, List<ChatMessage>>): String {
     return root.toString()
 }
 
+
+private fun inferChatMessageType(content: String, storedType: String): String {
+    if (storedType != "TEXT") return storedType
+    return when {
+        content.startsWith("位置：") -> "LOCATION"
+        content.startsWith("一起听歌邀请：") -> "MUSIC_INVITE"
+        else -> storedType
+    }
+}
 
 private fun parseMessageContent(content: String, type: String): Pair<String, String?> {
     if (type !in setOf("IMAGE", "VOICE", "FILE") || !content.startsWith("[[media:") || !content.endsWith("]]")) return content to null
