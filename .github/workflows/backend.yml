@@ -382,6 +382,7 @@ jobs:
           CLOUDFLARE_REALTIME_APP_ID: ci-cloudflare-app-id
           CLOUDFLARE_REALTIME_APP_SECRET: ci-only-cloudflare-secret-not-a-real-credential
           CLOUDFLARE_REALTIME_ENABLED: "true"
+          CLOUDFLARE_SFU_USAGE_MONITOR_CONFIRMED: "true"
           NODE_ENV: test
           CLOUDFLARE_USAGE_GUARD_TEST_BYPASS: "true"
           PORT: "8082"
