@@ -819,6 +819,21 @@ const startRtcCallSchema = z.object({
   mediaType: z.enum(["AUDIO", "VIDEO"])
 });
 
+app.get("/v1/calls/incoming", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const calls = [...activeRtcCalls.values()]
+    .filter((call) => call.calleeId === userId && call.status === "RINGING")
+    .map((call) => ({
+      callId: call.callId,
+      conversationId: call.conversationId,
+      callerId: call.callerId,
+      callerName: call.callerName,
+      mediaType: call.mediaType
+    }));
+  return { calls };
+});
+
 app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
