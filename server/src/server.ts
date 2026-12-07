@@ -8,7 +8,7 @@ import bcrypt from "bcryptjs";
 import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, createSign } from "node:crypto";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AccessToken } from "livekit-server-sdk";
@@ -55,6 +55,102 @@ function sendRealtimeEvent(userId: string, event: Record<string, unknown>) {
   for (const socket of sockets) {
     if (socket.readyState === 1) socket.send(payload);
   }
+}
+
+type FirebaseServiceAccount = { project_id: string; client_email: string; private_key: string };
+let firebaseAccessToken: string | null = null;
+let firebaseAccessTokenExpiresAt = 0;
+
+function getFirebaseServiceAccount(): FirebaseServiceAccount | null {
+  const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as Partial<FirebaseServiceAccount>;
+    if (!value.project_id || !value.client_email || !value.private_key) return null;
+    return value as FirebaseServiceAccount;
+  } catch {
+    return null;
+  }
+}
+
+function firebasePushIsConfigured() {
+  return getFirebaseServiceAccount() !== null;
+}
+
+async function getFirebaseAccessToken(account: FirebaseServiceAccount) {
+  if (firebaseAccessToken && Date.now() < firebaseAccessTokenExpiresAt) return firebaseAccessToken;
+  const now = Math.floor(Date.now() / 1000);
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const unsigned = encode({ alg: "RS256", typ: "JWT" }) + "." + encode({
+    iss: account.client_email,
+    scope: "https://www.googleapis.com/auth/firebase.messaging",
+    aud: "https://oauth2.googleapis.com/token",
+    iat: now,
+    exp: now + 3600
+  });
+  const signer = createSign("RSA-SHA256");
+  signer.update(unsigned);
+  const assertion = unsigned + "." + signer.sign(account.private_key.replace(/\\n/g, "\n"), "base64url");
+  const response = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion
+    })
+  });
+  if (!response.ok) throw new Error("FIREBASE_OAUTH_FAILED_" + response.status);
+  const payload = await response.json() as { access_token?: string; expires_in?: number };
+  if (!payload.access_token) throw new Error("FIREBASE_OAUTH_TOKEN_MISSING");
+  firebaseAccessToken = payload.access_token;
+  firebaseAccessTokenExpiresAt = Date.now() + Math.max(60, (payload.expires_in ?? 3600) - 60) * 1000;
+  return firebaseAccessToken;
+}
+
+async function sendIncomingCallPush(call: ActiveRtcCall) {
+  const account = getFirebaseServiceAccount();
+  if (!account) return;
+  const devices = await prisma.pushDevice.findMany({
+    where: { userId: call.calleeId },
+    select: { token: true }
+  });
+  if (devices.length === 0) return;
+  const accessToken = await getFirebaseAccessToken(account);
+  const endpoint = "https://fcm.googleapis.com/v1/projects/" + encodeURIComponent(account.project_id) + "/messages:send";
+  await Promise.all(devices.map(async ({ token }) => {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + accessToken,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({
+        message: {
+          token,
+          data: {
+            type: "call.invite",
+            callId: call.callId,
+            conversationId: call.conversationId,
+            callerId: call.callerId,
+            callerName: call.callerName,
+            mediaType: call.mediaType
+          },
+          android: { priority: "HIGH", ttl: "45s" }
+        }
+      })
+    });
+    if (!response.ok) {
+      const errorBody = await response.json().catch(() => ({})) as {
+        error?: { details?: Array<{ errorCode?: string }> }
+      };
+      const unregistered = errorBody.error?.details?.some((detail) => detail.errorCode === "UNREGISTERED");
+      if (unregistered || response.status === 404) {
+        await prisma.pushDevice.deleteMany({ where: { token, userId: call.calleeId } });
+      } else {
+        app.log.warn({ status: response.status }, "FCM incoming call push failed");
+      }
+    }
+  }));
 }
 
 function liveKitIsConfigured() {
@@ -790,6 +886,10 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
       mediaType: call.mediaType
     });
 
+    void sendIncomingCallPush(call).catch((error) => {
+      request.log.error({ error, callId: call.callId }, "FCM incoming call push failed");
+    });
+
     if (transport === "P2P") {
       return reply.code(201).send({
         callId: call.callId,
@@ -1408,7 +1508,7 @@ app.get("/v1/ai/capabilities", async (request, reply) => {
     aiImage: hasAgnes && hasStorage,
     aiVideo: process.env.AGNES_VIDEO_ENABLED === "true" && hasAgnes && hasStorage,
     payments: false,
-    pushNotifications: false,
+    pushNotifications: firebasePushIsConfigured(),
     voiceVideoCalls: false,
     smsOtp: false
   } };
