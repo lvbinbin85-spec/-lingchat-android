@@ -275,18 +275,19 @@ jobs:
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"prompt":"测试视频生成","duration":5,"aspectRatio":"16:9"}')
           test "$video_status" = "503"
           jq -e '.error == "VIDEO_DISABLED_PENDING_PRICE_CONFIRMATION"' /tmp/video-response.json
-      - name: Smoke test P2P call tickets and acceptance
+      - name: Smoke test LiveKit calls and restart recovery
         working-directory: server
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
           JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
-          RTC_SIGNALING_URL: https://rtc-signal.example.workers.dev
-          RTC_SIGNALING_JWT_SECRET: ci-only-rtc-signing-secret-more-than-thirty-two-characters
+          LIVEKIT_URL: wss://livekit.example.test
+          LIVEKIT_API_KEY: ci-livekit-api-key
+          LIVEKIT_API_SECRET: ci-only-livekit-secret-with-more-than-thirty-two-characters
           PORT: "8081"
           HOST: 0.0.0.0
         run: |
           set -euo pipefail
-          npm start > /tmp/xiaxiaoji-p2p-api.log 2>&1 &
+          npm start > /tmp/xiaxiaoji-livekit-api.log 2>&1 &
           api_pid=$!
           trap "kill $api_pid 2>/dev/null || true" EXIT
           for attempt in $(seq 1 30); do
@@ -306,40 +307,14 @@ jobs:
           conversation=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/conversations -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"participantIds\":[\"$second_id\"]}")
           conversation_id=$(printf "%s" "$conversation" | jq -r .conversation.id)
           call=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/calls -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"conversationId\":\"$conversation_id\",\"mediaType\":\"AUDIO\"}")
-          printf "%s" "$call" | jq -e '.transport == "P2P" and (.signalToken | length > 20) and (.signalingUrl | startswith("https://")) and .iceServers[0].urls[0] == "stun:stun.cloudflare.com:3478"'
-          node - "$call" "$RTC_SIGNALING_JWT_SECRET" "$first_id" "$second_id" <<'NODE'
-          const { createHmac, timingSafeEqual } = require("node:crypto");
-          const [raw, secret, callerId, peerId] = process.argv.slice(2);
-          const call = JSON.parse(raw);
-          const parts = call.signalToken.split(".");
-          if (parts.length !== 3) throw new Error("bad JWT format");
-          const expected = createHmac("sha256", secret).update(parts[0] + "." + parts[1]).digest();
-          const actual = Buffer.from(parts[2], "base64url");
-          if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw new Error("invalid P2P ticket signature");
-          const claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-          if (claims.sub !== callerId || claims.peerId !== peerId || claims.callId !== call.callId || claims.purpose !== "rtc-signal" || claims.exp <= Math.floor(Date.now()/1000)) throw new Error("invalid P2P ticket claims");
-          console.log("Caller P2P ticket signature and claims verified");
-          NODE
+          printf "%s" "$call" | jq -e '.transport == "LIVEKIT" and (.token | length > 20) and (.roomUrl | startswith("wss://"))'
           call_id=$(printf "%s" "$call" | jq -r .callId)
           accepted=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$call_id/accept" -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d "{}")
-          printf "%s" "$accepted" | jq -e '.transport == "P2P" and (.signalToken | length > 20)'
-          node - "$accepted" "$RTC_SIGNALING_JWT_SECRET" "$second_id" "$first_id" "$call_id" <<'NODE'
-          const { createHmac, timingSafeEqual } = require("node:crypto");
-          const [raw, secret, callerId, peerId, callId] = process.argv.slice(2);
-          const accepted = JSON.parse(raw);
-          const parts = accepted.signalToken.split(".");
-          if (parts.length !== 3) throw new Error("bad callee JWT format");
-          const expected = createHmac("sha256", secret).update(parts[0] + "." + parts[1]).digest();
-          const actual = Buffer.from(parts[2], "base64url");
-          if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw new Error("invalid callee ticket signature");
-          const claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-          if (claims.sub !== callerId || claims.peerId !== peerId || claims.callId !== callId || claims.purpose !== "rtc-signal") throw new Error("invalid callee ticket claims");
-          console.log("Callee P2P ticket signature and claims verified");
-          NODE
+          printf "%s" "$accepted" | jq -e '.transport == "LIVEKIT" and (.token | length > 20) and .participantCount == 2'
           # Restart the API process to prove active call state survives a server restart.
           kill "$api_pid"
           wait "$api_pid" 2>/dev/null || true
-          npm start > /tmp/xiaxiaoji-p2p-api-restarted.log 2>&1 &
+          npm start > /tmp/xiaxiaoji-livekit-api-restarted.log 2>&1 &
           api_pid=$!
           for attempt in $(seq 1 30); do
             if curl --fail --silent http://127.0.0.1:8081/healthz > /dev/null; then break; fi
@@ -349,10 +324,10 @@ jobs:
           active=$(curl --fail --silent --show-error http://127.0.0.1:8081/v1/calls/active -H "Authorization: Bearer $second_token")
           printf "%s" "$active" | jq -e --arg call_id "$call_id" '.call.callId == $call_id and .call.status == "ACCEPTED" and ([.call.participants[] | select(.status == "ACCEPTED")] | length) == 2'
           reconnect=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$call_id/reconnect" -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d "{}")
-          printf "%s" "$reconnect" | jq -e '.transport == "P2P" and (.signalToken | length > 20)'
+          printf "%s" "$reconnect" | jq -e '.transport == "LIVEKIT" and (.token | length > 20) and (.roomUrl | startswith("wss://"))'
           status=$(curl --silent --output /tmp/rtc-end.json --write-out "%{http_code}" -X POST "http://127.0.0.1:8081/v1/calls/$call_id/end" -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{}")
           test "$status" = "200"
-          echo "Active call restored after API restart and reconnect credentials issued."
+          echo "LiveKit call restored after API restart and reconnect credentials issued."
       - name: Build deployment Docker image
         run: docker build -t xiaxiaoji-api:ci .
       - name: Report API log on failure
