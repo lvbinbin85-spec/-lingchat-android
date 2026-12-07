@@ -3468,6 +3468,27 @@ private fun ChatScreen(
         contextMessage = null
         contextMoreExpanded = false
     }
+    fun captureChatScreenshot() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) { chatError = "此 Android 版本暂不支持应用内保存截图"; return }
+        try {
+            val activity = context as? ComponentActivity
+            val view = activity?.window?.decorView ?: throw IllegalStateException("无法访问聊天画面")
+            val bitmap = Bitmap.createBitmap(view.width.coerceAtLeast(1), view.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            view.draw(android.graphics.Canvas(bitmap))
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "xiaxiaoji_chat_" + System.currentTimeMillis() + ".png")
+                put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/XiaXiaoJi")
+            }
+            val uri = context.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("无法创建截图文件")
+            context.contentResolver.openOutputStream(uri)?.use { output ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IllegalStateException("截图保存失败")
+            } ?: throw IllegalStateException("无法写入截图")
+            bitmap.recycle()
+            chatError = "截图已保存到相册 Pictures/XiaXiaoJi"
+        } catch (e: Exception) { chatError = e.message ?: "截图保存失败" }
+    }
     fun runMessageMenuAction(action: String, message: ChatMessage) {
         closeMessageMenu()
         when (action) {
@@ -3552,9 +3573,10 @@ private fun ChatScreen(
                     "chat_reminder_${session.userId}_${conversation.id}_${messageStableId(message)}",
                     message.text.take(400)
                 ).apply()
-                chatError = "已加入本机提醒列表"
+                reminderMessage = message
+                chatError = "提醒内容已保存到本机"
             }
-            "screenshot" -> chatError = "已触发聊天截图请求"
+            "screenshot" -> captureChatScreenshot()
             "view" -> chatError = "点击消息卡片可打开附件"
         }
     }
@@ -4202,6 +4224,14 @@ private fun ChatScreen(
             onConvertToText = { finishVoiceRecording(convertToText = true) }
         )
     }
+    }
+    if (reminderMessage != null) {
+        AlertDialog(
+            onDismissRequest = { reminderMessage = null },
+            title = { Text("消息提醒") },
+            text = { Text("此消息已保存到本机提醒列表：" + reminderMessage?.text.orEmpty().take(80)) },
+            confirmButton = { TextButton(onClick = { reminderMessage = null; chatError = "提醒已保存到本机" }) { Text("知道了") } }
+        )
     }
     if (showLocationDialog) {
         AlertDialog(
