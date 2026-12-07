@@ -705,9 +705,9 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
   );
   if (alreadyCalling) return reply.code(409).send({ error: "CALL_BUSY", message: "你或好友正在另一通电话中。" });
 
-  const transport: ActiveRtcCall["transport"] = rtcSignalingIsConfigured()
+  const transport: ActiveRtcCall["transport"] | null = rtcSignalingIsConfigured()
     ? "P2P"
-    : liveKitIsConfigured() ? "LIVEKIT" : null as unknown as ActiveRtcCall["transport"];
+    : liveKitIsConfigured() ? "LIVEKIT" : null;
   if (!transport) {
     return reply.code(503).send({
       error: "RTC_NOT_CONFIGURED",
