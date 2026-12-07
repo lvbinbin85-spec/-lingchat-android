@@ -2957,6 +2957,7 @@ private fun ChatScreen(
     var pendingFileName by remember(conversation.id) { mutableStateOf("") }
     var pendingFileMime by remember(conversation.id) { mutableStateOf("") }
     var pendingFileSize by remember(conversation.id) { mutableLongStateOf(0L) }
+    var pendingMediaPreviewBitmap by remember(conversation.id) { mutableStateOf<Bitmap?>(null) }
     var musicTitleDraft by remember(conversation.id) { mutableStateOf("") }
     var musicArtistDraft by remember(conversation.id) { mutableStateOf("") }
     var showScreenShareConsent by remember(conversation.id) { mutableStateOf(false) }
@@ -3242,6 +3243,21 @@ private fun ChatScreen(
             pendingFileName = displayName.take(120)
             pendingFileMime = context.contentResolver.getType(uri) ?: "application/octet-stream"
             pendingFileSize = byteCount
+        }
+    }
+    LaunchedEffect(pendingFileUri, pendingFileMime) {
+        val uri = pendingFileUri
+        pendingMediaPreviewBitmap = if (uri == null) null else withContext(Dispatchers.IO) {
+            runCatching {
+                when {
+                    pendingFileMime.startsWith("image/") -> context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) }
+                    pendingFileMime.startsWith("video/") -> {
+                        val retriever = android.media.MediaMetadataRetriever()
+                        try { retriever.setDataSource(context, uri); retriever.getFrameAtTime(0) } finally { retriever.release() }
+                    }
+                    else -> null
+                }
+            }.getOrNull()
         }
     }
     val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -4445,6 +4461,14 @@ private fun ChatScreen(
             title = { Text("确认发送文件") },
             text = {
                 Column {
+                    if (pendingMediaPreviewBitmap != null) {
+                        Image(
+                            bitmap = pendingMediaPreviewBitmap!!.asImageBitmap(),
+                            contentDescription = "待发送媒体预览",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth().height(150.dp).padding(bottom = 8.dp)
+                        )
+                    }
                     Text(pendingFileName, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text("$extension · $sizeText", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
                     Text("文件将发送给当前聊天对象。", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
