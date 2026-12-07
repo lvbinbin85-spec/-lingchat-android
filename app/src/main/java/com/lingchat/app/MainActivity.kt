@@ -4496,6 +4496,21 @@ private fun ChatScreen(
             }
         )
     }
+    if (showCameraActionDialog) {
+        AlertDialog(
+            onDismissRequest = { showCameraActionDialog = false },
+            title = { Text("拍摄") },
+            text = { Text("选择拍照或录像。系统相机负责申请相机/麦克风权限及前后摄像头切换；录像完成后会返回文件确认页。应用内长按录制进度尚未集成。", color = Sub) },
+            confirmButton = {
+                TextButton(onClick = { showCameraActionDialog = false; cameraCaptureLauncher.launch(null) }) { Text("拍照") }
+                TextButton(onClick = {
+                    showCameraActionDialog = false
+                    videoCaptureLauncher.launch(Intent(android.provider.MediaStore.ACTION_VIDEO_CAPTURE))
+                }) { Text("录制视频") }
+            },
+            dismissButton = { TextButton(onClick = { showCameraActionDialog = false }) { Text("取消") } }
+        )
+    }
     if (showCapturePreview && capturedPhoto != null) {
         AlertDialog(
             onDismissRequest = { showCapturePreview = false; capturedPhoto = null },
