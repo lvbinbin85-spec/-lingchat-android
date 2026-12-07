@@ -3590,8 +3590,10 @@ private fun LiveCallScreen(call: ActiveCall, onEnd: () -> Unit) {
         RoomScope(
             url = call.roomUrl,
             token = call.token,
-            audio = true,
-            video = call.mediaType == "VIDEO",
+            // Do not activate microphone/camera while the caller is still ringing.
+            // Media capture begins only after the server confirms at least one participant accepted.
+            audio = call.status != "ringing",
+            video = call.mediaType == "VIDEO" && call.status != "ringing",
             connect = true,
             onConnected = { connectionMessage = if (call.status == "ringing") "已连接，等待对方加入…" else "通话已接通" },
             onDisconnected = { connectionMessage = "连接已断开" },
