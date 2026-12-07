@@ -16,6 +16,7 @@ enum FriendRequestStatus {
 enum MessageType {
   TEXT
   IMAGE
+  VIDEO
   VOICE
   FILE
   SYSTEM
