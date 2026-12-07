@@ -2572,7 +2572,10 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
                 items(messages) { message ->
                     MessageBubble(
                         message = message,
-                        onOpenAttachment = if (!message.attachmentKey.isNullOrBlank()) ({
+                        onOpenAttachment = if (message.type == "LOCATION") ({
+                        val address = message.text.substringAfter("：", message.text)
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(address)))) }
+                    }) else if (!message.attachmentKey.isNullOrBlank()) ({
                             scope.launch {
                                 try {
                                     val result = cloudRequest("/v1/media/download-url?key=" + java.net.URLEncoder.encode(message.attachmentKey, "UTF-8"), session.accessToken)
@@ -3840,6 +3843,7 @@ private fun ChatScreen(
                         }
                     }) else null,
                     translatedText = translatedMessageIds[messageKey],
+                    onMusicJoin = { chatError = "邀请卡片已打开；一起听歌实时房间尚未接入" },
                     selected = contextMessage?.let { messageStableId(it) == messageKey } == true,
                     multiSelectMode = multiSelectMode,
                     checked = messageKey in selectedMessageIds,
