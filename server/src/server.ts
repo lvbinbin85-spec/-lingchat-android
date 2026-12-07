@@ -42,6 +42,7 @@ type ActiveRtcCall = {
   calleeName: string;
   mediaType: "AUDIO" | "VIDEO";
   roomName: string;
+  transport: "P2P" | "LIVEKIT";
   status: "RINGING" | "ACCEPTED";
 };
 const activeRtcCalls = new Map<string, ActiveRtcCall>();
@@ -58,6 +59,24 @@ function sendRealtimeEvent(userId: string, event: Record<string, unknown>) {
 
 function liveKitIsConfigured() {
   return Boolean(process.env.LIVEKIT_URL && process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API_SECRET);
+}
+
+function rtcSignalingIsConfigured() {
+  const value = process.env.RTC_SIGNALING_URL;
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && Boolean(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function createP2pSignalTicket(call: ActiveRtcCall, userId: string, peerId: string) {
+  return app.jwt.sign(
+    { sub: userId, peerId, callId: call.callId, purpose: "rtc-signal" },
+    { expiresIn: "15m" }
+  );
 }
 
 async function createLiveKitParticipantToken(call: ActiveRtcCall, userId: string, displayName: string) {
