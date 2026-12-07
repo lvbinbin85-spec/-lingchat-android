@@ -1037,6 +1037,21 @@ app.post("/v1/calls/:callId/sfu/session", async (request, reply) => {
   }
 });
 
+app.get("/v1/calls/:callId/sfu/remote-publication", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const callId = (request.params as { callId: string }).callId;
+  const call = activeRtcCalls.get(callId);
+  if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND" });
+  const participant = call.participants.find((entry) => entry.userId === userId);
+  const peer = call.participants.find((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
+  if (!participant || participant.status !== "ACCEPTED") return reply.code(403).send({ error: "NOT_ACCEPTED_PARTICIPANT" });
+  if (!peer?.cloudflarePublishSessionId || !peer.cloudflareAudioTrackName) return reply.code(409).send({ error: "REMOTE_AUDIO_PUBLICATION_NOT_READY" });
+  return {
+    sessionId: peer.cloudflarePublishSessionId,
+    tracks: [peer.cloudflareAudioTrackName, ...(peer.cloudflareVideoTrackName ? [peer.cloudflareVideoTrackName] : [])]
+  };
+});
 const cloudflarePublishSchema = z.object({
   sessionId: z.string().min(1).max(256),
   sessionDescription: z.object({ type: z.literal("offer"), sdp: z.string().min(1).max(60000) }),
