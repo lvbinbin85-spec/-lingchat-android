@@ -3938,7 +3938,13 @@ private fun ChatScreen(
                                             .build()
                                     )
                                     player.setDataSource(voiceFile.absolutePath)
-                                    player.setOnPreparedListener { it.setVolume(1f, 1f); it.start() }
+                                    player.setOnPreparedListener {
+                                        it.setVolume(1f, 1f)
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                            runCatching { it.playbackParams = android.media.PlaybackParams().setSpeed(voiceSpeed) }
+                                        }
+                                        it.start()
+                                    }
                                     player.setOnCompletionListener {
                                         it.release()
                                         voiceFile.delete()
