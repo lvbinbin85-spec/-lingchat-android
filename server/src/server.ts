@@ -1410,7 +1410,7 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
     rtcSignalingIsConfigured() ? "P2P" : null;
   if (transport === "CLOUDFLARE") {
     const activeCloudflareCalls = [...activeRtcCalls.values()].filter((call) =>
-      call.transport === "CLOUDFLARE" && call.status !== "ENDED"
+      call.transport === "CLOUDFLARE"
     ).length;
     if (activeCloudflareCalls >= cloudflareMaxConcurrentCalls()) {
       return reply.code(429).send({
