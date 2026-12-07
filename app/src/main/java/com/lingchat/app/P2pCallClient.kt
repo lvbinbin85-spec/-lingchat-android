@@ -112,6 +112,9 @@ internal class P2pCallClient(
     private var started = false
     private var remoteHangupReceived = false
     private var reconnectAttempt = 0
+    private var iceRestartCount = 0
+    private var restartScheduled = false
+    private var restartRequested = false
     private var speakerEnabled = isVideo
     private var microphoneEnabled = true
     private var cameraEnabled = isVideo
@@ -190,9 +193,20 @@ internal class P2pCallClient(
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
             when (state) {
                 PeerConnection.IceConnectionState.CONNECTED,
-                PeerConnection.IceConnectionState.COMPLETED -> publishState("通话已接通")
-                PeerConnection.IceConnectionState.DISCONNECTED -> publishState("网络波动，正在尝试恢复连接…")
-                PeerConnection.IceConnectionState.FAILED -> publishState("无法建立直连；当前未配置 TURN 中继")
+                PeerConnection.IceConnectionState.COMPLETED -> {
+                    iceRestartCount = 0
+                    restartScheduled = false
+                    restartRequested = false
+                    publishState("通话已接通")
+                }
+                PeerConnection.IceConnectionState.DISCONNECTED -> {
+                    publishState("网络波动，正在尝试恢复连接…")
+                    requestIceRestart()
+                }
+                PeerConnection.IceConnectionState.FAILED -> {
+                    publishState("连接失败，正在尝试重新协商…")
+                    requestIceRestart()
+                }
                 PeerConnection.IceConnectionState.CLOSED -> publishState("通话连接已关闭")
                 else -> Unit
             }
@@ -299,6 +313,9 @@ internal class P2pCallClient(
                     else pendingCandidates.add(ice)
                 }
             }
+            "restart" -> {
+                if (isCaller) scheduleIceRestart()
+            }
             "hangup" -> {
                 remoteHangupReceived = true
                 mainHandler.post { onRemoteEnded() }
@@ -323,9 +340,32 @@ internal class P2pCallClient(
         }, description)
     }
 
-    private fun createOffer() {
+    private fun createOffer(iceRestart: Boolean = false) {
         val pc = peerConnection ?: return
-        pc.createOffer(createSdpObserver(), MediaConstraints())
+        val constraints = MediaConstraints()
+        if (iceRestart) constraints.mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+        pc.createOffer(createSdpObserver(), constraints)
+    }
+
+    private fun requestIceRestart() {
+        if (closed || restartRequested) return
+        if (isCaller) {
+            scheduleIceRestart()
+        } else {
+            restartRequested = true
+            sendSignal(JSONObject().put("type", "restart"))
+        }
+    }
+
+    private fun scheduleIceRestart() {
+        if (closed || restartScheduled || iceRestartCount >= 2) return
+        restartScheduled = true
+        mainHandler.postDelayed({
+            restartScheduled = false
+            if (closed || peerConnection == null) return@postDelayed
+            iceRestartCount += 1
+            createOffer(iceRestart = true)
+        }, 1800L)
     }
 
     private fun createAnswer() {
