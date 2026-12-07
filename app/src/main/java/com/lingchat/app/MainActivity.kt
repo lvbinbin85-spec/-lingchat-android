@@ -3871,7 +3871,7 @@ private fun ProfileEditorScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(enabled = !loading && !uploadingAvatar && !saving, onClick = {
                             notice = "正在打开相册…"
-                            avatarPicker.launch(arrayOf("image/*"))
+                            avatarPicker.launch("image/*")
                         }) {
                             Text(if (uploadingAvatar) "上传中…" else "更换头像")
                         }
