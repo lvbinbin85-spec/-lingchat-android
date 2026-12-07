@@ -189,8 +189,179 @@ function cloudflareMaxConcurrentCalls() {
 
 function cloudflareMaxCallMinutes() {
   const configured = Number.parseInt(process.env.CLOUDFLARE_MAX_CALL_MINUTES ?? "15", 10);
-  return Number.isFinite(configured) ? Math.min(60, Math.max(1, configured)) : 15;
+  const normalLimit = Number.isFinite(configured) ? Math.min(60, Math.max(1, configured)) : 15;
+  return cloudflareUsageRestrictionLevel >= 2 ? Math.min(5, normalLimit) : normalLimit;
 }
+
+function cloudflareUsageThresholdGb(name: string, fallback: number) {
+  const configured = Number.parseFloat(process.env[name] ?? String(fallback));
+  return Number.isFinite(configured) ? Math.max(1, Math.min(999, configured)) : fallback;
+}
+
+const cloudflareUsageThresholds = {
+  warning: cloudflareUsageThresholdGb("CLOUDFLARE_USAGE_WARNING_GB", 700),
+  restrict: cloudflareUsageThresholdGb("CLOUDFLARE_USAGE_RESTRICT_GB", 800),
+  stop: cloudflareUsageThresholdGb("CLOUDFLARE_USAGE_STOP_GB", 900),
+  emergency: cloudflareUsageThresholdGb("CLOUDFLARE_USAGE_EMERGENCY_GB", 950)
+};
+let cloudflareUsageRestrictionLevel = 0;
+let cloudflareUsagePollRunning = false;
+
+function currentUtcMonthKey() {
+  return new Date().toISOString().slice(0, 7);
+}
+
+async function ensureCloudflareUsageTable() {
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS cloudflare_usage_guard (
+      month_key TEXT PRIMARY KEY,
+      turn_egress_bytes BIGINT NOT NULL DEFAULT 0,
+      monitor_ok BOOLEAN NOT NULL DEFAULT FALSE,
+      blocked BOOLEAN NOT NULL DEFAULT FALSE,
+      alert_level INTEGER NOT NULL DEFAULT 0,
+      monitor_error TEXT,
+      last_checked_at TIMESTAMPTZ,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+}
+
+async function sendCloudflareUsageAlert(level: number, usedGb: number, monthKey: string) {
+  const message = {
+    source: "xiaxiaoji-cloudflare-usage-guard",
+    level,
+    month: monthKey,
+    usedGb: Number(usedGb.toFixed(2)),
+    thresholdsGb: cloudflareUsageThresholds,
+    message: level >= 3
+      ? "Cloudflare TURN egress reached the stop threshold. New Cloudflare relay calls are blocked."
+      : level === 2
+        ? "Cloudflare TURN egress reached the restriction threshold. New relay calls are shortened."
+        : "Cloudflare TURN egress usage warning."
+  };
+  app.log.warn(message, "Cloudflare usage threshold alert");
+  const webhook = process.env.CLOUDFLARE_USAGE_ALERT_WEBHOOK_URL;
+  if (!webhook) {
+    app.log.error({ level }, "Usage alert webhook is not configured; alert is visible in Render logs only");
+    return;
+  }
+  const response = await fetch(webhook, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(message),
+    signal: AbortSignal.timeout(10000)
+  });
+  if (!response.ok) throw new Error("USAGE_ALERT_WEBHOOK_HTTP_" + response.status);
+}
+
+async function pollCloudflareTurnUsage() {
+  if (cloudflareUsagePollRunning) return;
+  cloudflareUsagePollRunning = true;
+  const monthKey = currentUtcMonthKey();
+  try {
+    const token = process.env.CLOUDFLARE_ANALYTICS_API_TOKEN;
+    const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+    if (!token || !accountId) {
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO cloudflare_usage_guard (month_key, monitor_ok, monitor_error, last_checked_at)
+         VALUES ($1, FALSE, 'Cloudflare Analytics token/account ID missing', NOW())
+         ON CONFLICT (month_key) DO UPDATE SET monitor_ok = FALSE,
+         monitor_error = EXCLUDED.monitor_error, last_checked_at = NOW(), updated_at = NOW()`,
+        monthKey
+      );
+      cloudflareUsageRestrictionLevel = 3;
+      app.log.error("Cloudflare usage monitoring is not configured; relay calls will fail closed");
+      return;
+    }
+    const monthStart = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString();
+    const now = new Date().toISOString();
+    const query = `query {
+      viewer {
+        accounts(filter: { accountTag: "${accountId}" }) {
+          callsTurnUsageAdaptiveGroups(
+            limit: 10000
+            filter: { date_geq: "${monthStart}", date_leq: "${now}" }
+          ) {
+            sum { egressBytes }
+          }
+        }
+      }
+    }`;
+    const response = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ query }),
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!response.ok) throw new Error("CLOUDFLARE_ANALYTICS_HTTP_" + response.status);
+    const payload = await response.json() as {
+      errors?: Array<{ message?: string }>;
+      data?: { viewer?: { accounts?: Array<{ callsTurnUsageAdaptiveGroups?: Array<{ sum?: { egressBytes?: number | string } }> }> } };
+    };
+    if (payload.errors?.length) throw new Error("CLOUDFLARE_ANALYTICS_QUERY_FAILED");
+    const groups = payload.data?.viewer?.accounts?.[0]?.callsTurnUsageAdaptiveGroups;
+    if (!groups) throw new Error("CLOUDFLARE_ANALYTICS_DATA_MISSING");
+    const bytes = groups.reduce((total, group) => total + Number(group.sum?.egressBytes ?? 0), 0);
+    if (!Number.isFinite(bytes) || bytes < 0) throw new Error("CLOUDFLARE_ANALYTICS_INVALID_BYTES");
+    const usedGb = bytes / 1_000_000_000;
+    const level = usedGb >= cloudflareUsageThresholds.emergency ? 4
+      : usedGb >= cloudflareUsageThresholds.stop ? 3
+      : usedGb >= cloudflareUsageThresholds.restrict ? 2
+      : usedGb >= cloudflareUsageThresholds.warning ? 1 : 0;
+    const rows = await prisma.$queryRawUnsafe<Array<{ alert_level: number }>>(
+      "SELECT alert_level FROM cloudflare_usage_guard WHERE month_key = $1",
+      monthKey
+    );
+    const previousLevel = rows[0]?.alert_level ?? 0;
+    const blocked = level >= 3;
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO cloudflare_usage_guard
+       (month_key, turn_egress_bytes, monitor_ok, blocked, alert_level, monitor_error, last_checked_at)
+       VALUES ($1, $2, TRUE, $3, $4, NULL, NOW())
+       ON CONFLICT (month_key) DO UPDATE SET
+       turn_egress_bytes = EXCLUDED.turn_egress_bytes,
+       monitor_ok = TRUE, blocked = EXCLUDED.blocked,
+       alert_level = GREATEST(cloudflare_usage_guard.alert_level, EXCLUDED.alert_level),
+       monitor_error = NULL, last_checked_at = NOW(), updated_at = NOW()`,
+      monthKey, BigInt(Math.floor(bytes)), blocked, level
+    );
+    cloudflareUsageRestrictionLevel = level;
+    if (level > previousLevel) {
+      try { await sendCloudflareUsageAlert(level, usedGb, monthKey); }
+      catch (error) { app.log.error({ error, level }, "Cloudflare usage alert delivery failed"); }
+    }
+    app.log.info({ monthKey, turnEgressGb: Number(usedGb.toFixed(3)), level, blocked }, "Cloudflare TURN monthly usage refreshed");
+  } catch (error) {
+    cloudflareUsageRestrictionLevel = 3;
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO cloudflare_usage_guard (month_key, monitor_ok, monitor_error, last_checked_at)
+       VALUES ($1, FALSE, $2, NOW())
+       ON CONFLICT (month_key) DO UPDATE SET monitor_ok = FALSE,
+       monitor_error = EXCLUDED.monitor_error, last_checked_at = NOW(), updated_at = NOW()`,
+      monthKey, error instanceof Error ? error.message.slice(0, 240) : "unknown"
+    ).catch((writeError) => app.log.error({ error: writeError }, "Failed to persist usage monitor failure"));
+    app.log.error({ error }, "Cloudflare TURN usage monitor failed; relay calls will fail closed");
+  } finally {
+    cloudflareUsagePollRunning = false;
+  }
+}
+
+async function cloudflareUsageGuardAllowsCalls() {
+  try {
+    const rows = await prisma.$queryRawUnsafe<Array<{ monitor_ok: boolean; blocked: boolean; last_checked_at: Date | null }>>(
+      "SELECT monitor_ok, blocked, last_checked_at FROM cloudflare_usage_guard WHERE month_key = $1",
+      currentUtcMonthKey()
+    );
+    const state = rows[0];
+    return Boolean(state?.monitor_ok && !state.blocked && state.last_checked_at &&
+      Date.now() - new Date(state.last_checked_at).getTime() <= 10 * 60 * 1000);
+  } catch (error) {
+    app.log.error({ error }, "Cloudflare usage guard could not be checked");
+    return false;
+  }
+}
+
+
 
 function scheduleCloudflareCallTimeout(call: ActiveRtcCall) {
   if (call.transport !== "CLOUDFLARE" || call.status !== "ACCEPTED" || !call.expiresAt) return;
@@ -1409,6 +1580,12 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
     cloudflareRealtimeIsConfigured() ? "CLOUDFLARE" :
     rtcSignalingIsConfigured() ? "P2P" : null;
   if (transport === "CLOUDFLARE") {
+    if (!(await cloudflareUsageGuardAllowsCalls())) {
+      return reply.code(503).send({
+        error: "CLOUDFLARE_USAGE_GUARD_BLOCKED",
+        message: "中继流量监控未就绪或已达到安全阈值，暂时不能发起中继通话。"
+      });
+    }
     const activeCloudflareCalls = [...activeRtcCalls.values()].filter((call) =>
       call.transport === "CLOUDFLARE"
     ).length;
@@ -2396,6 +2573,10 @@ process.on("SIGTERM", () => void shutdown().finally(() => process.exit(0)));
 try {
   await prisma.$connect();
   await restoreRtcCalls();
+  await ensureCloudflareUsageTable();
+  await pollCloudflareTurnUsage();
+  const usagePollTimer = setInterval(() => { void pollCloudflareTurnUsage(); }, 5 * 60 * 1000);
+  usagePollTimer.unref?.();
   await app.listen({ port, host });
 } catch (error) {
   app.log.error(error);
