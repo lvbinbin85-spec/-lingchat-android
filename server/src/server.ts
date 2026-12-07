@@ -1926,20 +1926,23 @@ app.get("/ws/:callId", { websocket: true }, (socket, request) => {
   const authorization = request.headers.authorization ?? "";
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
   const parts = token.split(".");
-  if (!/^[0-9a-f-]{36}$/i.test(callId) || parts.length !== 3 || parts[0].length > 2048 || parts[1].length > 8192) {
+  const headerPart = parts[0] ?? "";
+  const payloadPart = parts[1] ?? "";
+  const signaturePart = parts[2] ?? "";
+  if (!/^[0-9a-f-]{36}$/i.test(callId) || parts.length !== 3 || headerPart.length > 2048 || payloadPart.length > 8192 || !signaturePart) {
     socket.close(1008, "Invalid signaling ticket");
     return;
   }
 
   let claims: { sub?: string; peerId?: string; callId?: string; purpose?: string; exp?: number; iat?: number };
   try {
-    const header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8")) as { alg?: string };
-    claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    const header = JSON.parse(Buffer.from(headerPart, "base64url").toString("utf8")) as { alg?: string };
+    claims = JSON.parse(Buffer.from(payloadPart, "base64url").toString("utf8"));
     const expected = createHmac("sha256", process.env.RTC_SIGNALING_JWT_SECRET ?? "")
-      .update(parts[0] + "." + parts[1]).digest("base64url");
+      .update(headerPart + "." + payloadPart).digest("base64url");
     if (
       header.alg !== "HS256" ||
-      expected !== parts[2] ||
+      expected !== signaturePart ||
       claims.purpose !== "rtc-signal" ||
       claims.callId !== callId ||
       typeof claims.sub !== "string" ||
@@ -1958,7 +1961,11 @@ app.get("/ws/:callId", { websocket: true }, (socket, request) => {
   }
 
   const call = activeRtcCalls.get(callId);
-  const isValidPair = call?.transport === "P2P" &&
+  if (!call) {
+    socket.close(1008, "Call is unavailable");
+    return;
+  }
+  const isValidPair = call.transport === "P2P" &&
     call.status === "ACCEPTED" &&
     call.participants.length === 2 &&
     call.participants.some((participant) => participant.userId === claims.sub && participant.status === "ACCEPTED") &&
