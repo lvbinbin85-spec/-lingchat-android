@@ -114,6 +114,7 @@ internal class P2pCallClient(
     private var started = false
     private var remoteHangupReceived = false
     private var reconnectAttempt = 0
+    private var reconnectScheduled = false
     private var iceRestartCount = 0
     private var restartScheduled = false
     private var restartRequested = false
@@ -278,6 +279,7 @@ internal class P2pCallClient(
         socket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 reconnectAttempt = 0
+                reconnectScheduled = false
                 publishState("信令已连接，正在协商音视频…")
                 if (isCaller && peerConnection?.localDescription == null) createOffer()
             }
@@ -301,10 +303,12 @@ internal class P2pCallClient(
     }
 
     private fun scheduleReconnect() {
-        if (closed || reconnectAttempt >= 5) return
-        val delay = (1000L shl reconnectAttempt.coerceAtMost(4)).coerceAtMost(16_000L)
-        reconnectAttempt += 1
+        if (closed || reconnectScheduled) return
+        reconnectScheduled = true
+        val delay = (1000L shl reconnectAttempt.coerceAtMost(5)).coerceAtMost(30_000L)
+        reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(5)
         mainHandler.postDelayed({
+            reconnectScheduled = false
             if (!closed) connectSignaling()
         }, delay)
     }
