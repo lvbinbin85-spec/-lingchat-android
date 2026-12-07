@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.geometry.Rect
@@ -2965,6 +2966,7 @@ private fun ChatScreen(
     var showCapturePreview by remember(conversation.id) { mutableStateOf(false) }
     var capturedPhoto by remember(conversation.id) { mutableStateOf<Bitmap?>(null) }
     var chatRootSize by remember { mutableStateOf(IntSize.Zero) }
+    var chatRootOriginInRoot by remember { mutableStateOf(IntOffset.Zero) }
     var voiceSpeed by remember(conversation.id) { mutableFloatStateOf(1f) }
     var speakerMode by remember(conversation.id) { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
@@ -3853,6 +3855,10 @@ private fun ChatScreen(
     Box(
         Modifier.fillMaxSize().background(AppBg)
             .onSizeChanged { chatRootSize = it }
+            .onGloballyPositioned {
+                val origin = it.positionInRoot()
+                chatRootOriginInRoot = IntOffset(origin.x.toInt(), origin.y.toInt())
+            }
     ) {
     if (chatBackgroundBitmap != null) {
         Image(
@@ -4064,7 +4070,12 @@ private fun ChatScreen(
                             selectedMessageIds = selectedMessageIds + messageKey
                         } else {
                             contextMessage = message
-                            contextRect = bounds
+                            contextRect = Rect(
+                                bounds.left - chatRootOriginInRoot.x,
+                                bounds.top - chatRootOriginInRoot.y,
+                                bounds.right - chatRootOriginInRoot.x,
+                                bounds.bottom - chatRootOriginInRoot.y
+                            )
                             contextMoreExpanded = false
                             (context as? ComponentActivity)?.window?.decorView?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                         }
