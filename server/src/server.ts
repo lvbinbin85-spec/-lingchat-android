@@ -1473,7 +1473,8 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
         signalToken,
         iceServers: getRtcIceServers(),
         mediaType: call.mediaType,
-        status: call.status
+        status: call.status,
+        participantCount: call.participants.filter((entry) => entry.status === "ACCEPTED").length
       };
     }
 
