@@ -2931,7 +2931,7 @@ private fun ChatScreen(
     var chatRootSize by remember { mutableStateOf(IntSize.Zero) }
     var chatWindowOffset by remember { mutableStateOf(IntOffset.Zero) }
     var voiceSpeed by remember(conversation.id) { mutableFloatStateOf(1f) }
-    var speakerMode by remember(conversation.id) { mutableStateOf(true) }
+    var speakerMode by remember(conversation.id) { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
     val hapticFeedback = LocalHapticFeedback.current
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -4647,6 +4647,8 @@ private fun ChatFloatingMenu(
     message: ChatMessage,
     expanded: Boolean,
     pointerAtTop: Boolean,
+    speakerMode: Boolean,
+    voiceSpeed: Float,
     onExpand: () -> Unit,
     onAction: (String) -> Unit
 ) {
