@@ -4207,6 +4207,23 @@ private fun ChatScreen(
             dismissButton = { TextButton(onClick = { showMusicInviteDialog = false }) { Text("取消") } }
         )
     }
+    if (showCapturePreview && capturedPhoto != null) {
+        AlertDialog(
+            onDismissRequest = { showCapturePreview = false; capturedPhoto = null },
+            title = { Text("拍摄预览") },
+            text = {
+                Column {
+                    Image(bitmap = capturedPhoto!!.asImageBitmap(), contentDescription = "拍摄照片预览", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(190.dp))
+                    Text("当前使用系统相机拍摄预览图；应用内连续拍摄和视频长按录制尚未接入。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !uploading, onClick = { capturedPhoto?.let { sendCapturedPhoto(it) } }) { Text(if (uploading) "发送中…" else "发送") }
+                TextButton(onClick = { showCapturePreview = false; capturedPhoto = null; cameraCaptureLauncher.launch(null) }) { Text("重拍") }
+            },
+            dismissButton = { TextButton(onClick = { showCapturePreview = false; capturedPhoto = null }) { Text("取消") } }
+        )
+    }
     if (showAsrModelDialog) {
         AlertDialog(
             onDismissRequest = { showAsrModelDialog = false; pendingInputAsrStart = false },
