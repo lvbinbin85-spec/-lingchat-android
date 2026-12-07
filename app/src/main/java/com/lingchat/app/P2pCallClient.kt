@@ -54,6 +54,8 @@ import livekit.org.webrtc.PeerConnection
 import livekit.org.webrtc.PeerConnectionFactory
 import livekit.org.webrtc.RtpReceiver
 import livekit.org.webrtc.RtpTransceiver
+import livekit.org.webrtc.StatsObserver
+import livekit.org.webrtc.StatsReport
 import livekit.org.webrtc.SdpObserver
 import livekit.org.webrtc.SessionDescription
 import livekit.org.webrtc.SurfaceViewRenderer
@@ -120,6 +122,51 @@ internal class P2pCallClient(
     private var restartRequested = false
     private var speakerEnabled = isVideo
     private var microphoneEnabled = true
+    private var audioStatsMonitoring = false
+    private var audioStatsStartedAt = 0L
+    private var audioStatsReported = false
+    private val audioStatsPoll = object : Runnable {
+        override fun run() {
+            if (closed || !audioStatsMonitoring) return
+            val pc = peerConnection ?: return
+            pc.getStats(object : StatsObserver {
+                override fun onComplete(reports: Array<StatsReport>) {
+                    var receivedAudioPackets = 0L
+                    var receivedAudioBytes = 0L
+                    reports.filter { it.type == "ssrc" || it.type == "inbound-rtp" }.forEach { report ->
+                        var isAudio = false
+                        var packets = 0L
+                        var bytes = 0L
+                        report.values.forEach { value ->
+                            when (value.name) {
+                                "mediaType", "kind" -> isAudio = value.value.toString().equals("audio", ignoreCase = true)
+                                "packetsReceived" -> packets = value.value.toString().toLongOrNull() ?: 0L
+                                "bytesReceived" -> bytes = value.value.toString().toLongOrNull() ?: 0L
+                            }
+                        }
+                        if (isAudio) {
+                            receivedAudioPackets += packets
+                            receivedAudioBytes += bytes
+                        }
+                    }
+                    mainHandler.post {
+                        if (closed || !audioStatsMonitoring) return@post
+                        if (receivedAudioPackets > 0L || receivedAudioBytes > 0L) {
+                            if (!audioStatsReported) {
+                                audioStatsReported = true
+                                publishState("通话已连接，已检测到对方音频数据")
+                            }
+                        } else if (!audioStatsReported &&
+                            android.os.SystemClock.elapsedRealtime() - audioStatsStartedAt >= 15_000L
+                        ) {
+                            publishState("连接已建立，但暂未检测到对方音频数据；请检查麦克风和网络")
+                        }
+                        mainHandler.postDelayed(this@Runnable, 3_000L)
+                    }
+                }
+            }, null)
+        }
+    }
     private var cameraEnabled = isVideo
 
     val eglContext: EglBase.Context get() = egl.eglBaseContext
@@ -221,12 +268,15 @@ internal class P2pCallClient(
                     restartScheduled = false
                     restartRequested = false
                     publishState("通话已接通")
+                    startAudioStatsMonitoring()
                 }
                 PeerConnection.IceConnectionState.DISCONNECTED -> {
+                    stopAudioStatsMonitoring()
                     publishState("网络波动，正在尝试恢复连接…")
                     requestIceRestart()
                 }
                 PeerConnection.IceConnectionState.FAILED -> {
+                    stopAudioStatsMonitoring()
                     publishState("连接失败，正在尝试重新协商…")
                     requestIceRestart()
                 }
@@ -461,6 +511,20 @@ internal class P2pCallClient(
         }
     }
 
+    private fun startAudioStatsMonitoring() {
+        if (closed || audioStatsMonitoring) return
+        audioStatsMonitoring = true
+        audioStatsStartedAt = android.os.SystemClock.elapsedRealtime()
+        audioStatsReported = false
+        mainHandler.removeCallbacks(audioStatsPoll)
+        mainHandler.post(audioStatsPoll)
+    }
+
+    private fun stopAudioStatsMonitoring() {
+        audioStatsMonitoring = false
+        mainHandler.removeCallbacks(audioStatsPoll)
+    }
+
     private fun publishState(message: String) {
         mainHandler.post { if (!closed) onState(message) }
     }
@@ -473,6 +537,8 @@ internal class P2pCallClient(
         }
         runCatching { socket?.close(1000, "Call ended") }
         socket = null
+        audioStatsMonitoring = false
+        mainHandler.removeCallbacks(audioStatsPoll)
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { cameraCapturer?.stopCapture() }
         runCatching { cameraCapturer?.dispose() }
