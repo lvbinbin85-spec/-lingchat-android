@@ -3670,7 +3670,8 @@ private fun LiveCallScreen(call: ActiveCall, onEnd: () -> Unit) {
             // Media capture begins only after the server confirms at least one participant accepted.
             audio = call.status != "ringing",
             video = call.mediaType == "VIDEO" && call.status != "ringing",
-            connect = true,
+            // Do not join the SFU room until the recipient has accepted the invitation.
+            connect = call.status != "ringing",
             onConnected = { connectionMessage = if (call.status == "ringing") "已连接，等待对方加入…" else "通话已接通" },
             onDisconnected = { connectionMessage = "连接已断开" },
             onError = { _, error -> connectionMessage = error?.message ?: "音视频连接失败" }
