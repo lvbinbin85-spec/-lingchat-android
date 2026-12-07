@@ -753,6 +753,23 @@ private fun XiaXiaoJiApp() {
             val call = activeCall!!
             val endCall: () -> Unit = {
                 activeCall = null
+                val conversationId = call.conversationId.ifBlank { activeChat?.id.orEmpty() }
+                if (conversationId.isNotBlank()) {
+                    val connected = call.status == "connected" || call.status == "accepted"
+                    val durationSeconds = if (connected) ((System.currentTimeMillis() - call.startedAt) / 1000L).coerceAtLeast(0) else 0L
+                    val callText = if (connected) {
+                        val hh = durationSeconds / 3600
+                        val mm = (durationSeconds % 3600) / 60
+                        val ss = durationSeconds % 60
+                        "通话时长 " + String.format("%02d:%02d:%02d", hh, mm, ss)
+                    } else if (call.isCaller) "已取消" else "未接听"
+                    val logMessage = ChatMessage(callText, call.isCaller, "刚刚", "local-call-${call.callId}", if (call.mediaType == "VIDEO") "CALL_VIDEO" else "CALL_AUDIO")
+                    val nextMessages = (messagesByChat[conversationId] ?: emptyList()) + logMessage
+                    messagesByChat = messagesByChat + (conversationId to nextMessages)
+                    conversations = conversations.map { item ->
+                        if (item.id == conversationId) item.copy(preview = if (call.mediaType == "VIDEO") "视频通话" else "语音通话", time = "刚刚") else item
+                    }
+                }
                 scope.launch {
                     runCatching { cloudRequest("/v1/calls/${call.callId}/end", signedIn.accessToken, "POST", JSONObject()) }
                 }
