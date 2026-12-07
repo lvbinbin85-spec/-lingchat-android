@@ -2046,6 +2046,7 @@ private fun ContactShortcut(title: String, symbol: String, onOpen: (String) -> U
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DiscoverScreen(
     session: CloudSession,
