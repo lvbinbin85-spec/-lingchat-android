@@ -2961,6 +2961,7 @@ private fun ChatScreen(
     var musicTitleDraft by remember(conversation.id) { mutableStateOf("") }
     var musicArtistDraft by remember(conversation.id) { mutableStateOf("") }
     var showScreenShareConsent by remember(conversation.id) { mutableStateOf(false) }
+    var showCameraActionDialog by remember(conversation.id) { mutableStateOf(false) }
     var showCapturePreview by remember(conversation.id) { mutableStateOf(false) }
     var capturedPhoto by remember(conversation.id) { mutableStateOf<Bitmap?>(null) }
     var chatRootSize by remember { mutableStateOf(IntSize.Zero) }
@@ -2979,6 +2980,20 @@ private fun ChatScreen(
             showCapturePreview = true
             chatError = ""
         } else chatError = "已取消拍摄"
+    }
+    val videoCaptureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data
+        if (result.resultCode == android.app.Activity.RESULT_OK && uri != null) {
+            pendingFileUri = uri
+            pendingFileName = "video_" + System.currentTimeMillis() + ".mp4"
+            pendingFileMime = context.contentResolver.getType(uri) ?: "video/mp4"
+            pendingFileSize = runCatching {
+                context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                    val index = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (cursor.moveToFirst() && index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else 0L
+                } ?: 0L
+            }.getOrDefault(0L)
+        } else chatError = "已取消录像"
     }
     val screenCaptureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
