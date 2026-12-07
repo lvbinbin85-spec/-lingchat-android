@@ -525,13 +525,25 @@ private fun XiaXiaoJiApp() {
         }
     }
 
-    // Initial catch-up plus a low-frequency safety refresh; live updates arrive over WebSocket.
+    // Initial catch-up plus a low-frequency conversation refresh; live updates arrive over WebSocket.
     LaunchedEffect(signedIn.accessToken, appLifecycle) {
         refreshCloudConversations()
         while (true) {
             kotlinx.coroutines.delay(120000)
             if (appLifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false) {
                 refreshCloudConversations()
+            }
+        }
+    }
+
+    // Recover missed call invitations or active-call state if mobile networking drops WebSocket events.
+    LaunchedEffect(signedIn.accessToken, appLifecycle, activeCall?.callId, incomingCall?.callId) {
+        while (true) {
+            kotlinx.coroutines.delay(30000)
+            if (activeCall == null && incomingCall == null &&
+                appLifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
+            ) {
+                refreshIncomingCalls()
             }
         }
     }
