@@ -2993,6 +2993,7 @@ private fun ChatScreen(
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordingFile by remember { mutableStateOf<java.io.File?>(null) }
     var activeVoicePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var activeVoiceMessageId by remember(conversation.id) { mutableStateOf<String?>(null) }
     var showAsrModelDialog by remember { mutableStateOf(false) }
     var showTranscriptDialog by remember { mutableStateOf(false) }
     var transcriptText by remember { mutableStateOf("") }
@@ -3897,6 +3898,7 @@ private fun ChatScreen(
                                         } finally { connection.disconnect() }
                                     }
                                     try { activeVoicePlayer?.release() } catch (_: Exception) { }
+                                    activeVoiceMessageId = messageKey
                                     val player = MediaPlayer()
                                     activeVoicePlayer = player
                                     player.setAudioAttributes(
@@ -3910,12 +3912,16 @@ private fun ChatScreen(
                                     player.setOnCompletionListener {
                                         it.release()
                                         voiceFile.delete()
-                                        if (activeVoicePlayer === it) activeVoicePlayer = null
+                                        if (activeVoicePlayer === it) {
+                                            activeVoicePlayer = null
+                                            activeVoiceMessageId = null
+                                        }
                                     }
                                     player.setOnErrorListener { mp, what, extra ->
                                         mp.release()
                                         voiceFile.delete()
                                         activeVoicePlayer = null
+                                        activeVoiceMessageId = null
                                         chatError = "语音播放失败（" + what + "/" + extra + "）"
                                         true
                                     }
@@ -3961,6 +3967,7 @@ private fun ChatScreen(
                         }
                     }) else null,
                     translatedText = translatedMessageIds[messageKey],
+                    voicePlaying = activeVoiceMessageId == messageKey,
                     onMusicJoin = { chatError = "邀请卡片已打开；一起听歌实时房间尚未接入" },
                     selected = contextMessage?.let { messageStableId(it) == messageKey } == true,
                     multiSelectMode = multiSelectMode,
@@ -4942,6 +4949,7 @@ private fun MessageBubble(
     checked: Boolean = false,
     selectableText: Boolean = false,
     translatedText: String? = null,
+    voicePlaying: Boolean = false,
     onMusicJoin: () -> Unit = {},
     onToggleSelected: () -> Unit = {},
     onLongPress: (Rect) -> Unit = {},
@@ -4994,9 +5002,9 @@ private fun MessageBubble(
                     isVoice -> {
                         val seconds = Regex("(\\d+)").find(message.text)?.groupValues?.getOrNull(1) ?: "?"
                         Row(Modifier.padding(horizontal = 13.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("▶", color = Color(0xFFE8EEF1), fontSize = 15.sp)
+                            Text(if (voicePlaying) "Ⅱ" else "▶", color = Color(0xFFE8EEF1), fontSize = 15.sp)
                             Spacer(Modifier.width(10.dp))
-                            Text("▂ ▅ ▃ ▆ ▄ ▇ ▃", color = Color(0xFFB9D5C8), fontSize = 13.sp)
+                            Text(if (voicePlaying) "▅ ▃ ▇ ▄ ▆ ▂ ▅" else "▂ ▅ ▃ ▆ ▄ ▇ ▃", color = if (voicePlaying) Color(0xFF7CE0B2) else Color(0xFFB9D5C8), fontSize = 13.sp)
                             Spacer(Modifier.width(10.dp))
                             Text("${seconds}″", color = Ink, fontSize = 12.sp)
                         }
