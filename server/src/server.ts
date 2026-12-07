@@ -327,6 +327,14 @@ async function pollCloudflareTurnUsage() {
       monthKey, BigInt(Math.floor(bytes)), blocked, level
     );
     cloudflareUsageRestrictionLevel = level;
+    if (blocked) {
+      for (const call of [...activeRtcCalls.values()]) {
+        if (call.transport !== "CLOUDFLARE") continue;
+        notifyRtcCallEnded(call, "usage_limit");
+        await clearRtcCall(call.callId);
+        app.log.warn({ callId: call.callId, usedGb: Number(usedGb.toFixed(2)) }, "Active Cloudflare call terminated by monthly usage guard");
+      }
+    }
     if (level > previousLevel) {
       try {
         const delivered = await sendCloudflareUsageAlert(level, usedGb, monthKey);
