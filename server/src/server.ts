@@ -861,6 +861,8 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
   const caller = conversation.members.find((member) => member.userId === userId);
   if (!caller) return reply.code(403).send({ error: "NOT_A_MEMBER" });
   const invitees = conversation.members.filter((member) => member.userId !== userId);
+  const primaryInvitee = invitees[0];
+  if (!primaryInvitee) return reply.code(400).send({ error: "NO_CALL_RECIPIENT" });
   const participantIds = [userId, ...invitees.map((member) => member.userId)];
   const alreadyCalling = [...activeRtcCalls.values()].some((call) =>
     call.participants.some((participant) =>
@@ -887,8 +889,8 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
     conversationId: conversation.id,
     callerId: userId,
     callerName: caller.user.displayName,
-    calleeId: invitees[0].userId,
-    calleeName: invitees[0].user.displayName,
+    calleeId: primaryInvitee.userId,
+    calleeName: primaryInvitee.user.displayName,
     participants: [
       { userId, displayName: caller.user.displayName, status: "ACCEPTED" },
       ...invitees.map((member) => ({ userId: member.userId, displayName: member.user.displayName, status: "RINGING" as const }))
@@ -930,7 +932,7 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
         callId: call.callId,
         transport,
         signalingUrl: process.env.RTC_SIGNALING_URL,
-        signalToken: createP2pSignalTicket(call, caller.userId, invitees[0].userId),
+        signalToken: createP2pSignalTicket(call, caller.userId, primaryInvitee.userId),
         iceServers: getRtcIceServers(),
         mediaType: call.mediaType,
         status: call.status
