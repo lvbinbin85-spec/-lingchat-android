@@ -88,11 +88,11 @@ jobs:
           second_id=$(printf '%s' "$second" | jq -r '.user.id')
 
           push_token="ci-fcm-registration-token-for-first-device-123456"
-          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/push/devices \
-            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
-            -d "{\"token\":\"$push_token\",\"platform\":\"ANDROID\"}" -o /dev/null -w "%{http_code}" | grep -q '^204            -H "Authorization: Bearer $first_token" \
-            -H "Content-Type: application/json" \
-            -d "{\"receiverId\":\"$second_id\"}" > /dev/null
+          register_status=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/push/devices -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"token\":\"$push_token\",\"platform\":\"ANDROID\"}")
+          test "$register_status" = "204"
+          delete_status=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X DELETE http://127.0.0.1:8080/v1/push/devices -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"token\":\"$push_token\"}")
+          test "$delete_status" = "204"
+
           request_id=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/friends/requests \
             -H "Authorization: Bearer $second_token" | jq -r '.requests[0].id')
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/friends/requests/$request_id/accept" \
