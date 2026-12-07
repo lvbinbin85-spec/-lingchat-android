@@ -1009,6 +1009,7 @@ private fun XiaXiaoJiApp() {
     if (pendingIncoming != null) {
         AlertDialog(
             onDismissRequest = {
+                appendIncomingCallRecord(pendingIncoming, "rejected")
                 incomingCall = null
                 scope.launch {
                     runCatching { cloudRequest("/v1/calls/${pendingIncoming.callId}/reject", signedIn.accessToken, "POST", JSONObject()) }
@@ -1045,6 +1046,7 @@ private fun XiaXiaoJiApp() {
             },
             dismissButton = {
                 TextButton(onClick = {
+                    appendIncomingCallRecord(pendingIncoming, "rejected")
                     incomingCall = null
                     scope.launch {
                         runCatching { cloudRequest("/v1/calls/${pendingIncoming.callId}/reject", signedIn.accessToken, "POST", JSONObject()) }
