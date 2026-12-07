@@ -231,9 +231,15 @@ async function ensureCloudflareUsageTable() {
 }
 
 async function sendCloudflareUsagePush(level: number, usedGb: number, monthKey: string, text: string) {
-  const userId = process.env.CLOUDFLARE_USAGE_ALERT_USER_ID;
+  const configuredUserId = process.env.CLOUDFLARE_USAGE_ALERT_USER_ID;
+  const userIdentifier = process.env.CLOUDFLARE_USAGE_ALERT_USER_IDENTIFIER;
   const account = getFirebaseServiceAccount();
-  if (!userId || !account) return false;
+  if (!account || (!configuredUserId && !userIdentifier)) return false;
+  const alertUser = configuredUserId
+    ? { id: configuredUserId }
+    : await prisma.user.findUnique({ where: { identifier: userIdentifier! }, select: { id: true } });
+  if (!alertUser) return false;
+  const userId = alertUser.id;
   const devices = await prisma.pushDevice.findMany({
     where: { userId },
     select: { id: true, token: true }
@@ -323,7 +329,7 @@ async function sendCloudflareUsageAlert(level: number, usedGb: number, monthKey:
   }
   if (!delivered) {
     app.log.error(
-      { level, configuredPushUser: Boolean(process.env.CLOUDFLARE_USAGE_ALERT_USER_ID), configuredFirebase: firebasePushIsConfigured() },
+      { level, configuredPushUser: Boolean(process.env.CLOUDFLARE_USAGE_ALERT_USER_ID || process.env.CLOUDFLARE_USAGE_ALERT_USER_IDENTIFIER), configuredFirebase: firebasePushIsConfigured() },
       "No Cloudflare usage alert channel delivered; alert will retry on the next poll"
     );
   }
