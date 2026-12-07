@@ -2936,6 +2936,101 @@ private fun ChatScreen(
             showMorePanel -> showMorePanel = false
         }
     }
+    fun messageStableId(message: ChatMessage): String = message.id ?: "local-${message.hashCode()}"
+    fun closeMessageMenu() {
+        contextMessage = null
+        contextMoreExpanded = false
+    }
+    fun runMessageMenuAction(action: String, message: ChatMessage) {
+        closeMessageMenu()
+        when (action) {
+            "copy" -> {
+                clipboardManager.setText(AnnotatedString(message.text))
+                chatError = "已复制"
+            }
+            "forward" -> forwardingMessage = message
+            "partial" -> {
+                selectableMessageId = messageStableId(message)
+                chatError = "已进入文字选择模式，可拖动两端选择柄选中内容并复制"
+            }
+            "delete" -> {
+                val remaining = messages.filterNot { messageStableId(it) == messageStableId(message) }
+                messages = remaining
+                onMessagesLoaded(remaining)
+                chatError = "已删除这条消息"
+            }
+            "multi" -> {
+                multiSelectMode = true
+                selectedMessageIds = selectedMessageIds + messageStableId(message)
+            }
+            "quote" -> {
+                quotedMessage = message
+                chatError = "已引用这条消息"
+            }
+            "favorite" -> scope.launch {
+                try {
+                    cloudRequest("/v1/favorites", session.accessToken, "POST", JSONObject()
+                        .put("kind", "MESSAGE").put("content", message.text).put("sourceId", message.id ?: ""))
+                    chatError = "已收藏"
+                } catch (e: Exception) { chatError = e.message ?: "收藏失败" }
+            }
+            "translate" -> scope.launch {
+                val id = messageStableId(message)
+                chatError = "正在翻译…"
+                try {
+                    val result = cloudRequest("/v1/ai/chat", session.accessToken, "POST",
+                        JSONObject().put("prompt", "请将下面内容翻译成简体中文，只给出译文：\n${message.text}").put("mode", "translate"))
+                    translatedMessageIds = translatedMessageIds + (id to result.optString("answer", ""))
+                    chatError = if (translatedMessageIds[id].isNullOrBlank()) "未返回翻译内容，请重试" else "翻译完成"
+                } catch (e: Exception) { chatError = e.message ?: "翻译失败，请稍后重试" }
+            }
+            "ask_ai" -> onAskAI("请帮我理解这条聊天消息，并给出合适的回复建议：\n${message.text}")
+            "transcribe" -> {
+                if (transcribing) chatError = "正在识别上一条语音，请稍候"
+                else if (OfflineAsr.isModelReady(context)) transcribeVoiceMessage(message)
+                else {
+                    pendingVoiceMessage = message
+                    appPrefs.edit().putString(pendingVoiceKey, JSONObject()
+                        .put("text", message.text).put("fromMe", message.fromMe).put("time", message.time)
+                        .put("id", message.id).put("attachmentKey", message.attachmentKey).toString()).apply()
+                    pendingInputAsrStart = false
+                    showAsrModelDialog = true
+                }
+            }
+            "speaker" -> {
+                runCatching {
+                    val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                    audio.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+                    audio.isSpeakerphoneOn = true
+                    speakerMode = true
+                }
+                chatError = "已切换为免提播放"
+            }
+            "handset" -> {
+                runCatching {
+                    val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                    audio.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+                    audio.isSpeakerphoneOn = false
+                    speakerMode = false
+                }
+                chatError = "已切换为听筒播放"
+            }
+            "speed" -> {
+                voiceSpeed = when (voiceSpeed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }
+                runCatching { activeVoicePlayer?.playbackParams = android.media.PlaybackParams().setSpeed(voiceSpeed) }
+                chatError = "语音播放速度：${voiceSpeed}X"
+            }
+            "remind" -> {
+                appPrefs.edit().putString(
+                    "chat_reminder_${session.userId}_${conversation.id}_${messageStableId(message)}",
+                    message.text.take(400)
+                ).apply()
+                chatError = "已加入本机提醒列表"
+            }
+            "screenshot" -> chatError = "已触发聊天截图请求"
+            "view" -> chatError = "点击消息卡片可打开附件"
+        }
+    }
     var sending by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
     var chatError by remember { mutableStateOf("") }
