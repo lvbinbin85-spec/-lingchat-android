@@ -81,6 +81,7 @@ jobs:
             -H "Content-Type: application/json" \
             -d '{"identifier":"first@example.test","displayName":"测试用户甲","password":"test-password-123"}')
           first_token=$(printf '%s' "$first" | jq -r '.accessToken')
+          first_id=$(printf '%s' "$first" | jq -r '.user.id')
           second=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
             -H "Content-Type: application/json" \
             -d '{"identifier":"second@example.test","displayName":"测试用户乙","password":"test-password-456"}')
@@ -123,6 +124,7 @@ jobs:
             -H "Authorization: Bearer $second_token" | jq --arg id "$conversation_id" -e 'any(.conversations[]; .id == $id and .unreadCount == 0)'
 
           echo "FIRST_TOKEN=$first_token" >> "$GITHUB_ENV"
+          echo "FIRST_ID=$first_id" >> "$GITHUB_ENV"
           echo "SECOND_TOKEN=$second_token" >> "$GITHUB_ENV"
           echo "SECOND_ID=$second_id" >> "$GITHUB_ENV"
           echo "CONVERSATION_ID=$conversation_id" >> "$GITHUB_ENV"
@@ -252,6 +254,20 @@ jobs:
           jq -e '.error == "DIRECT_MESSAGE_BLOCKED"' /tmp/blocked-message.json
           curl --fail --silent --show-error -X PATCH "http://127.0.0.1:8080/v1/friends/$SECOND_ID/profile" \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"blocked":false}' > /dev/null
+      - name: Smoke test profile avatar metadata and protected avatar route
+        run: |
+          set -euo pipefail
+          avatar_url="http://127.0.0.1:8080/v1/users/$FIRST_ID/avatar?key=users/$FIRST_ID/ci-avatar.jpg"
+          curl --fail --silent --show-error -X PATCH http://127.0.0.1:8080/v1/me \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d "{\\"avatarUrl\\":\\"$avatar_url\\"}" | jq -e --arg avatar "$avatar_url" '.user.avatarUrl == $avatar'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/me \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e --arg avatar "$avatar_url" '.user.avatarUrl == $avatar'
+          avatar_status=$(curl --silent --output /tmp/avatar-response.json --write-out "%{http_code}" \
+            "http://127.0.0.1:8080/v1/users/$FIRST_ID/avatar?key=users/$FIRST_ID/ci-avatar.jpg" \
+            -H "Authorization: Bearer $FIRST_TOKEN")
+          test "$avatar_status" = "503"
+          jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/avatar-response.json
       - name: Verify service capability flags reflect missing credentials
         run: |
           set -euo pipefail
@@ -347,6 +363,17 @@ jobs:
           printf "%s" "$group_active" | jq -e --arg call_id "$group_call_id" '.call.callId == $call_id and ([.call.participants[] | select(.status == "ACCEPTED")] | length) == 3'
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$group_call_id/end" -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{}" > /dev/null
           echo "Two-person recovery and three-person LiveKit call smoke tests passed."
+      - name: Smoke test delete conversation only for requesting account
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error -X DELETE "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID" \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.success == true and .deletedForMe == true'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq --arg id "$CONVERSATION_ID" -e 'all(.conversations[]; .id != $id)'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
+            -H "Authorization: Bearer $SECOND_TOKEN" | jq --arg id "$CONVERSATION_ID" -e 'any(.conversations[]; .id == $id)'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
+            -H "Authorization: Bearer $SECOND_TOKEN" | jq -e '.messages | length > 0'
       - name: Build deployment Docker image
         run: docker build -t xiaxiaoji-api:ci .
       - name: Report API log on failure
