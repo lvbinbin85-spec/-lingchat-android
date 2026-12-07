@@ -680,40 +680,36 @@ private fun XiaXiaoJiApp() {
                 onGroupSettings = { if (activeChat?.group == true) showGroupSettings = true },
                 onOpenFavorites = { activeChat = null; detailTitle = "收藏" },
                 onStartCall = { mediaType ->
-                    if (activeChat!!.group) {
-                        callNotice = "当前版本暂支持好友一对一语音和视频通话"
-                    } else {
-                        val targetConversation = activeChat!!
-                        scope.launch {
-                            try {
-                                val result = cloudRequest(
-                                    "/v1/calls",
-                                    signedIn.accessToken,
-                                    "POST",
-                                    JSONObject()
-                                        .put("conversationId", targetConversation.id)
-                                        .put("mediaType", mediaType)
-                                )
-                                val newCallId = result.getString("callId")
-                                val alreadyAccepted = newCallId in acceptedCallIds
-                                acceptedCallIds = acceptedCallIds - newCallId
-                                activeCall = ActiveCall(
-                                    callId = newCallId,
-                                    roomUrl = result.optString("roomUrl"),
-                                    token = result.optString("token"),
-                                    title = targetConversation.name,
-                                    mediaType = mediaType,
-                                    status = if (alreadyAccepted) { if (result.optString("transport") == "P2P") "accepted" else "connected" } else "ringing",
-                                    transport = result.optString("transport", "LIVEKIT"),
-                                    signalingUrl = result.optString("signalingUrl"),
-                                    signalToken = result.optString("signalToken"),
-                                    iceServersJson = result.optJSONArray("iceServers")?.toString() ?: "[]",
-                                    isCaller = true
-                                )
-                                callNotice = null
-                            } catch (e: Exception) {
-                                callNotice = e.message ?: "无法发起通话"
-                            }
+                    val targetConversation = activeChat!!
+                    scope.launch {
+                        try {
+                            val result = cloudRequest(
+                                "/v1/calls",
+                                signedIn.accessToken,
+                                "POST",
+                                JSONObject()
+                                    .put("conversationId", targetConversation.id)
+                                    .put("mediaType", mediaType)
+                            )
+                            val newCallId = result.getString("callId")
+                            val alreadyAccepted = newCallId in acceptedCallIds
+                            acceptedCallIds = acceptedCallIds - newCallId
+                            activeCall = ActiveCall(
+                                callId = newCallId,
+                                roomUrl = result.optString("roomUrl"),
+                                token = result.optString("token"),
+                                title = targetConversation.name,
+                                mediaType = mediaType,
+                                status = if (alreadyAccepted) { if (result.optString("transport") == "P2P") "accepted" else "connected" } else "ringing",
+                                transport = result.optString("transport", "LIVEKIT"),
+                                signalingUrl = result.optString("signalingUrl"),
+                                signalToken = result.optString("signalToken"),
+                                iceServersJson = result.optJSONArray("iceServers")?.toString() ?: "[]",
+                                isCaller = true
+                            )
+                            callNotice = null
+                        } catch (e: Exception) {
+                            callNotice = e.message ?: "无法发起通话"
                         }
                     }
                 },
@@ -3382,8 +3378,8 @@ private fun ChatScreen(
                             if (OfflineAsr.isModelReady(context)) startInputAsrRecording()
                             else { pendingInputAsrStart = true; showAsrModelDialog = true }
                         }
-                        "视频通话" -> if (conversation.group) chatError = "当前版本暂支持好友一对一视频通话" else onStartCall("VIDEO")
-                        "语音通话" -> if (conversation.group) chatError = "当前版本暂支持好友一对一语音通话" else onStartCall("AUDIO")
+                        "视频通话" -> onStartCall("VIDEO")
+                        "语音通话" -> onStartCall("AUDIO")
                         "拍摄" -> chatError = "拍摄入口已预留，当前版本尚未接入系统相机"
                         "位置" -> chatError = "位置分享服务尚未接入"
                         "红包", "转账" -> chatError = "钱包功能已按当前版本规划关闭，红包与转账暂不可用"
