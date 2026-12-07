@@ -476,6 +476,7 @@ private fun XiaXiaoJiApp() {
                         callNotice = when (event.optString("reason")) {
                             "no_answer" -> "对方暂时没有接听"
                             "rejected" -> "对方拒绝了通话"
+                            "service_disabled" -> "通话服务已临时关闭，请稍后再试"
                             else -> "通话已结束"
                         }
                     }
