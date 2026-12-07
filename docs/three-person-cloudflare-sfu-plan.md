@@ -1,90 +1,72 @@
-# Three-person Cloudflare Realtime SFU migration plan
+# Cloudflare Realtime SFU migration plan
 
-## Product requirement
+## Product priority
 
-- One shared room for exactly three participants.
-- Participants may be in different cities or provinces in mainland China.
-- Microphones are on by default for a continuous voice room; cameras are off by default and can be enabled occasionally.
-- The existing one-to-one friend call must remain supported and must be tested independently; the three-person room must not regress direct calls.
-- For one-to-one calls, verify the complete incoming-call path: caller starts a call, callee receives a timely incoming-call event/UI, can answer or decline, and both sides see the correct call state. Also test missed, cancelled, busy, and unreachable cases.
-- The app must not configure a payment method or deploy a billable media service until a provider-enforced hard spending cap / hard stop is verified.
-- Keep the existing one-to-one P2P implementation available until the SFU path passes device tests.
+The primary goal is a dependable, familiar one-to-one voice/video call between friends, like WeChat or QQ:
+- A caller can start an audio or video call from a friend conversation.
+- The recipient reliably sees an incoming-call prompt and can answer or decline.
+- Both sides hear each other; video is optional and can be switched on/off during the call.
+- Mute, camera toggle, speaker/earpiece route, hang-up, call states, and cleanup must reflect the real device/connection state.
+- Temporary network loss should produce a clear reconnecting state and bounded recovery.
+- Group calls are a later extension. Do not let group-call complexity delay or destabilize one-to-one calling.
 
-## Important connectivity qualification
+## Cloudflare Realtime SFU and the 1,000 GB allowance
 
-This architecture cannot promise that every network in mainland China can connect under every condition. Cloudflare documents that mainland-China visitors may be served from outside mainland China and that traffic crossing China's network boundaries can have higher latency and lower reliability. Cloudflare Realtime TURN explicitly does not run on the Cloudflare China Network; TURN traffic from China connects to Cloudflare locations outside China.
+Cloudflare Realtime SFU is the intended media relay. It is not a mobile-data provider and does not give each app user 1,000 GB of free phone data.
 
-Therefore:
-- Treat mainland-China connectivity as a test requirement, not a guarantee.
-- Test all four mainland mobile operators: China Mobile, China Unicom, China Telecom, and China Broadcasting Network (CBN / 中国广电), where available, plus Wi-Fi and mobile data.
-- Include CBN SIMs as a distinct operator test even though CBN shares parts of its 5G radio access network with China Mobile; its core network, subscriber routing, APN/IMS configuration, and service path are not identical to a China Mobile subscription.
-- Record the actual serving network / RAT / band when the handset exposes it; verify CBN 700 MHz (n28) handset compatibility and do not assume every handset supports it.
-- Test UDP-restricted networks and the documented TURN transports (UDP/TCP/TLS) where supported.
-- Report connection failures clearly; never imply a call is connected until media is flowing.
-- Do not claim "any distance / anywhere in China" until real-device tests establish an acceptable success rate.
+Cloudflare's published allowance is 1,000 GB per account per month of outbound data from Cloudflare to clients, shared by Realtime SFU and TURN. Traffic sent by clients into Cloudflare is not charged as SFU egress. Usage above the allowance is published at $0.05/GB. The allowance reduces the operator's media-relay bill; users still use their own Wi-Fi or mobile-data plan.
 
-## Proposed topology
+The app must not assume the allowance is unlimited, per-user, or a provider-enforced hard spending cap. Track usage, set conservative application-side warnings/limits, and do not activate billable production usage until account billing controls and overage behavior have been verified.
 
-Three Android clients connect independently to one Cloudflare Realtime SFU room:
-- Each client publishes one Opus audio track.
-- Each client subscribes to the other two participants' audio tracks.
-- Camera tracks are absent by default; enabling video adds a video publication and subscriptions only for authorized room members.
-- The backend owns room membership, authorization, Cloudflare SFU App Secret, session creation, and publication/track discovery.
-- Android clients receive only short-lived, room-scoped connection data; never expose the Cloudflare App Secret in the APK.
+## Current implementation status (do not misrepresent)
 
-## Existing repository components to adapt
+- `workers/rtc-signal` is a pairwise WebRTC signaling relay. It forwards offer/answer/ICE messages; it does not carry media and is not a Cloudflare Realtime SFU integration.
+- Android's current call screen uses LiveKit `RoomScope` and the `io.livekit:livekit-android` SDK for media.
+- The backend currently issues LiveKit room URLs/tokens for the active SFU media path.
+- Therefore, Cloudflare Realtime SFU media is **not yet integrated**. A Cloudflare signaling Worker alone does not route voice/video through the 1,000 GB Realtime SFU allowance.
 
-- Android: `app/src/main/java/com/lingchat/app/P2pCallClient.kt` currently creates a single PeerConnection and uses Cloudflare STUN only. It is not a three-person mesh/SFU client and has no TURN configuration.
-- Signaling Worker: `workers/rtc-signal/src/index.js` currently authorizes a pair of users (`sub` and `peerId`) and forwards signals to that peer. It needs room membership and participant fan-out semantics, or a separately designed room signaling endpoint.
-- API: `server/src/server.ts` currently has call transport selection and P2P ticket logic. SFU session creation must be server-side and authenticated.
-- Android currently bundles LiveKit's WebRTC classes. This does not by itself make the client compatible with Cloudflare SFU; implement against Cloudflare's documented standard WebRTC + Connection API flow and verify the bundled WebRTC API/version.
+## Target architecture
+
+- Android owns native WebRTC PeerConnections, microphone/camera capture, audio routing, remote-track rendering, ICE state, and reconnect behavior.
+- The existing application backend authenticates users, checks friend/call membership, creates Cloudflare SFU sessions, performs authorized Connection API operations, tracks published tracks, and returns only session-scoped connection data to Android.
+- The Cloudflare Realtime App Secret remains server-side and must never be placed in the APK, client config, logs, or chat.
+- Endpoints publish audio/video tracks to Cloudflare Realtime SFU and subscribe to the other authorized participant's tracks. The app backend remains responsible for participant discovery and permissions.
+- Keep call invitations, ringing/accept/decline, call history, and user presence in the existing app backend/WebSocket/FCM path; do not overload media signaling with business state.
 
 ## Implementation sequence
 
-1. Confirm Cloudflare SFU API request/response shapes and Android WebRTC compatibility using official docs and a local compile-only prototype.
-2. Add room-level backend contracts: create/join/leave, exactly-three participant cap, membership checks, short-lived endpoint credentials, session lifecycle, and track discovery.
-3. Add Worker room signaling with authenticated room membership and fan-out; preserve the current P2P endpoints.
-4. Implement Android SFU client lifecycle: create session, offer/answer exchange, publish audio, subscribe to remote audio, mute/unmute, optional camera publication, leave/cleanup, bounded reconnect.
-5. Add metering and protective application thresholds. These are secondary safeguards only and must never be represented as a provider-enforced billing cap.
-6. Add automated tests and build APKs through GitHub Actions.
-7. Test the one-to-one friend call flow separately, then run a 24-hour three-device voice test; test occasional video and poor-network recovery across China Mobile, China Unicom, China Telecom, and China Broadcasting Network (CBN / 中国广电).
-8. Only after the user explicitly approves and a hard billing stop is verified, consider deployment.
+1. Confirm the Cloudflare Connection API request/response flow and choose a maintained Android WebRTC implementation. Build a small compile-only native WebRTC proof before replacing the current LiveKit call screen.
+2. Add server-side Cloudflare SFU app credentials and session/track lifecycle APIs. Store App ID and App Secret only as backend secrets. Never expose the App Secret to Android.
+3. Implement one-to-one media first: create endpoint session, publish microphone, subscribe to the friend's audio, negotiate SDP, and verify actual two-way audio.
+4. Add optional camera publication/subscription and remote video rendering. Camera remains off for audio-only calls.
+5. Add speaker/earpiece/Bluetooth routing, mute/camera state synchronization, connection-state reporting, and safe resource cleanup.
+6. Add bounded reconnect: create a replacement session after a failed/closed PeerConnection, re-publish local tracks, rediscover and resubscribe to the other participant's tracks, and update backend state idempotently.
+7. Keep existing call invite/answer/decline/cancel/timeout behavior, and test the entire one-to-one incoming-call path separately from media.
+8. After one-to-one calls pass automated checks and real-device tests, extend the same room/session model to group calls without making group calls a release prerequisite.
+9. Test Wi-Fi/mobile handoff, UDP-restricted networks, temporary packet loss, background/lock-screen behavior, and real devices on China Mobile, China Unicom, China Telecom, and China Broadcasting Network (中国广电), where available. Record actual results; do not claim universal coverage without measurements.
+10. Generate the release APK only after the user confirms all development work is complete.
 
-## Non-negotiable cost safety
+## Mainland China connectivity qualification
 
-Cloudflare Realtime SFU and TURN share a 1,000 GB/month free egress allowance; traffic sent from Cloudflare to clients is the billable direction. Published pricing states $0.05/GB after the free allowance. Application-side counters can lag or differ from provider billing and cannot guarantee zero overage.
+Cloudflare Realtime SFU uses WebRTC and ICE. STUN helps discover network paths; TURN may be needed where direct UDP connectivity fails. Cloudflare's global edge does not guarantee every mainland-China carrier/network path will connect reliably. Treat China Mobile, China Unicom, China Telecom, China Broadcasting Network, Wi-Fi, and restrictive networks as real-device test cases, not guaranteed coverage.
 
-Until a provider-enforced cap is confirmed:
-- Do not add a payment method.
-- Do not deploy or activate the SFU app for real users.
-- Do not configure automatic paid overages.
-- Keep test traffic minimal and stop tests well below the free allowance.
-- If hard-stop controls cannot be verified, this provider does not satisfy the user's zero-bill requirement.
+## Cost and release safeguards
 
-## Acceptance criteria
+- The 1,000 GB allowance is shared account-level Cloudflare Realtime egress, not per user and not mobile data supplied to app users.
+- Do not place the Cloudflare App Secret in the Android app.
+- Do not assume an application-side byte counter is a hard billing cap.
+- Do not enable paid overages or deploy production media traffic until account-side billing controls and spending behavior have been verified.
+- Automated compile/API tests are not proof of real media connectivity, carrier compatibility, or billing enforcement.
 
-### One-to-one friend calls
+## Acceptance criteria: one-to-one first
 
-- Two friends on separate devices and networks can place and receive calls in both directions.
-- The callee receives the incoming-call notification/UI while the app is foregrounded, backgrounded, screen-locked, and after process recreation where Android permits; document platform restrictions rather than claiming unsupported delivery.
-- Answer and decline work reliably; caller sees ringing, connected, declined, cancelled, missed, busy, and failed states accurately.
-- Measure call invitation delivery latency and time-to-first-audio; do not show "connected" until audio is actually flowing.
-- Both sides can hear each other with no persistent one-way audio, severe echo, or unexplained drop.
-- Test Wi-Fi-to-mobile handoff, mobile-to-Wi-Fi handoff, temporary network loss, app backgrounding, screen off, Bluetooth/headset route changes, and reconnect.
-- Verify hang-up releases microphone/audio resources and leaves no stale ringing or phantom active-call state.
-- Test all four operators (China Mobile, China Unicom, China Telecom, China Broadcasting Network) where available, plus Wi-Fi; record device, Android version, region, access network, call delivery result, connection time, audio stability, and reconnect result.
-
-### Three-person room calls
-
-- Exactly three participants can join the same room from separate networks.
-- Each participant hears both other participants without echo/feedback under normal conditions.
-- Audio continues with screen off/background operation subject to Android foreground-service and battery policy requirements.
-- Camera is off by default and can be enabled/disabled without dropping audio.
-- A participant leaving does not terminate the other two participants' room.
-- Network loss produces a visible reconnecting state and a bounded timeout/failure state.
-- Test results include carrier, access network, region, device/Android version, join success, time-to-first-audio, packet loss/jitter where measurable, reconnect result, and egress consumption.
-
-### Cost and release gate
-
-- No billing-capable production deployment occurs without a verified provider-side hard stop.
-- Passing automated tests or compiling an APK is not evidence that real-device call delivery or carrier interoperability has passed.
+- Two friends on separate Android devices can call each other in both directions.
+- Incoming-call delivery, answer, decline, cancel, busy, missed, and unreachable states are accurate.
+- Both directions of audio work with no persistent one-way audio.
+- Audio-only calls do not activate the camera.
+- Video can be enabled/disabled without dropping audio.
+- Mute, speaker/earpiece, Bluetooth, and hang-up work and reflect actual device state.
+- Temporary network loss shows reconnecting, recovers within a bounded interval when possible, or reports a clear failure.
+- Backgrounding, screen lock, process recreation, and notification behavior are tested within Android platform restrictions.
+- Hang-up releases microphone/camera and removes stale call state.
+- Automated tests and successful compilation are reported separately from real-device/carrier tests.
