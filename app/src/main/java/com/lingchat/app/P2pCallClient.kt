@@ -65,6 +65,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -79,6 +80,7 @@ internal class P2pCallClient(
     private val callId: String,
     private val signalingUrl: String,
     private val signalToken: String,
+    private val iceServersJson: String,
     private val isCaller: Boolean,
     private val isVideo: Boolean,
     private val onState: (String) -> Unit,
@@ -160,8 +162,28 @@ internal class P2pCallClient(
 
         if (isVideo) createCameraTrack()
 
-        val iceServer = PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
-        val configuration = PeerConnection.RTCConfiguration(listOf(iceServer)).apply {
+        val parsedIceServers = runCatching { JSONArray(iceServersJson) }.getOrElse { JSONArray() }
+        val configuredIceServers = buildList {
+            for (index in 0 until parsedIceServers.length()) {
+                val item = parsedIceServers.optJSONObject(index) ?: continue
+                val urlsValue = item.opt("urls")
+                val urls = when (urlsValue) {
+                    is String -> listOf(urlsValue)
+                    is JSONArray -> (0 until urlsValue.length()).mapNotNull { urlsValue.optString(it).takeIf(String::isNotBlank) }
+                    else -> emptyList()
+                }
+                val username = item.optString("username").takeIf { it.isNotBlank() && it != "null" }
+                val credential = item.optString("credential").takeIf { it.isNotBlank() && it != "null" }
+                urls.forEach { url ->
+                    val builder = PeerConnection.IceServer.builder(url)
+                    if (username != null) builder.setUsername(username)
+                    if (credential != null) builder.setPassword(credential)
+                    add(builder.createIceServer())
+                }
+            }
+        }
+        val iceServers = configuredIceServers.ifEmpty { listOf(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()) }
+        val configuration = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
@@ -476,6 +498,7 @@ internal fun P2pCallScreen(
     callId: String,
     signalingUrl: String,
     signalToken: String,
+    iceServersJson: String,
     title: String,
     mediaType: String,
     isCaller: Boolean,
@@ -522,6 +545,7 @@ internal fun P2pCallScreen(
                 callId = callId,
                 signalingUrl = signalingUrl,
                 signalToken = signalToken,
+                iceServersJson = iceServersJson,
                 isCaller = isCaller,
                 isVideo = mediaType == "VIDEO",
                 onState = { connectionState = it },
