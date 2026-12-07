@@ -3697,16 +3697,21 @@ private fun ChatScreen(
                     bytes.size < 1024 * 1024 -> String.format("%.1f KB", bytes.size / 1024f)
                     else -> String.format("%.1f MB", bytes.size / (1024f * 1024f))
                 }
-                val messageText = "文件：$fileName · $sizeLabel"
+                val kind = when {
+                    mime.startsWith("image/") -> "IMAGE"
+                    mime.startsWith("video/") -> "VIDEO"
+                    else -> "FILE"
+                }
+                val messageText = (when (kind) { "IMAGE" -> "图片"; "VIDEO" -> "视频"; else -> "文件" }) + "：$fileName · $sizeLabel"
                 localId = "local-file-" + java.util.UUID.randomUUID().toString()
-                val optimistic = messages + ChatMessage(messageText, true, "刚刚", localId, "FILE", key, "SENDING")
+                val optimistic = messages + ChatMessage(messageText, true, "刚刚", localId, kind, key, "SENDING")
                 messages = optimistic
                 onSend(messageText, optimistic)
                 val response = cloudRequest(
                     "/v1/conversations/${conversation.id}/messages",
                     session.accessToken,
                     "POST",
-                    JSONObject().put("content", "[[media:$key|$fileName]]").put("type", "FILE")
+                    JSONObject().put("content", "[[media:$key|$fileName]]").put("type", kind)
                 )
                 val item = response.optJSONObject("message")
                 val serverId = item?.optString("id")?.takeIf { it.isNotBlank() && it != "null" }
@@ -4270,7 +4275,7 @@ private fun ChatScreen(
                         }
                         "位置" -> showLocationDialog = true
                         "文件" -> filePicker.launch(arrayOf("*/*"))
-                        "相册" -> attachmentPicker.launch("image/*")
+                        "相册" -> filePicker.launch(arrayOf("image/*", "video/*"))
                         "屏幕共享" -> showScreenShareConsent = true
                         "一起听歌" -> showMusicInviteDialog = true
                         else -> Unit
@@ -6091,7 +6096,7 @@ private fun inferChatMessageType(content: String, storedType: String): String {
 }
 
 private fun parseMessageContent(content: String, type: String): Pair<String, String?> {
-    if (type !in setOf("IMAGE", "VOICE", "FILE") || !content.startsWith("[[media:") || !content.endsWith("]]")) return content to null
+    if (type !in setOf("IMAGE", "VIDEO", "VOICE", "FILE") || !content.startsWith("[[media:") || !content.endsWith("]]")) return content to null
     val body = content.removePrefix("[[media:").removeSuffix("]]")
     val separator = body.indexOf("|")
     if (separator <= 0) return content to null
