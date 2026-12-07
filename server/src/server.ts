@@ -57,6 +57,7 @@ type ActiveRtcCall = {
 };
 const activeRtcCalls = new Map<string, ActiveRtcCall>();
 const rtcCallTimeouts = new Map<string, NodeJS.Timeout>();
+const cloudflareCallTimeouts = new Map<string, NodeJS.Timeout>();
 
 function sendRealtimeEvent(userId: string, event: Record<string, unknown>) {
   const sockets = connectedSockets.get(userId);
@@ -177,6 +178,35 @@ function cloudflareRealtimeIsConfigured() {
 
 function cloudflareTurnIsConfigured() {
   return Boolean(process.env.CLOUDFLARE_TURN_KEY_ID && process.env.CLOUDFLARE_TURN_KEY_SECRET);
+}
+
+// Conservative application-side safeguards. These reduce exposure but are not
+// a Cloudflare billing hard cap; provider egress accounting remains authoritative.
+function cloudflareMaxConcurrentCalls() {
+  const configured = Number.parseInt(process.env.CLOUDFLARE_MAX_ACTIVE_CALLS ?? "1", 10);
+  return Number.isFinite(configured) ? Math.min(10, Math.max(1, configured)) : 1;
+}
+
+function cloudflareMaxCallMinutes() {
+  const configured = Number.parseInt(process.env.CLOUDFLARE_MAX_CALL_MINUTES ?? "15", 10);
+  return Number.isFinite(configured) ? Math.min(60, Math.max(1, configured)) : 15;
+}
+
+function scheduleCloudflareCallTimeout(call: ActiveRtcCall) {
+  if (call.transport !== "CLOUDFLARE" || call.status !== "ACCEPTED" || !call.expiresAt) return;
+  const previous = cloudflareCallTimeouts.get(call.callId);
+  if (previous) clearTimeout(previous);
+  const timeout = setTimeout(() => {
+    void (async () => {
+      const current = activeRtcCalls.get(call.callId);
+      if (!current || current.transport !== "CLOUDFLARE" || current.status !== "ACCEPTED") return;
+      notifyRtcCallEnded(current, "max_duration");
+      await clearRtcCall(current.callId);
+      app.log.warn({ callId: current.callId, maxMinutes: cloudflareMaxCallMinutes() }, "Cloudflare call ended by maximum-duration safeguard");
+    })().catch((error) => app.log.error({ error, callId: call.callId }, "Cloudflare maximum-duration safeguard failed"));
+  }, Math.max(0, call.expiresAt.getTime() - Date.now()));
+  timeout.unref?.();
+  cloudflareCallTimeouts.set(call.callId, timeout);
 }
 
 async function cloudflareTurnIceServers(userId: string) {
@@ -347,8 +377,16 @@ async function restoreRtcCalls() {
           typeof entry.displayName === "string" &&
           ["RINGING", "ACCEPTED", "REJECTED"].includes(entry.status));
       const expired = row.status === "RINGING" && (!row.expiresAt || row.expiresAt.getTime() <= now);
+      const cloudflareDeadline = row.status === "ACCEPTED" && row.transport === "CLOUDFLARE"
+        ? (row.expiresAt ?? new Date(row.updatedAt.getTime() + cloudflareMaxCallMinutes() * 60 * 1000))
+        : null;
+      const cloudflareExpired = Boolean(cloudflareDeadline && cloudflareDeadline.getTime() <= now);
       const stale = row.status === "ACCEPTED" && row.updatedAt.getTime() < now - 12 * 60 * 60 * 1000;
       if (!valid || expired || stale) {
+        await prisma.rtcCall.update({ where: { callId: row.callId }, data: { status: "ENDED", expiresAt: null, endedAt: new Date() } });
+        continue;
+      }
+      if (!valid || expired || cloudflareExpired || stale) {
         await prisma.rtcCall.update({ where: { callId: row.callId }, data: { status: "ENDED", expiresAt: null, endedAt: new Date() } });
         continue;
       }
@@ -358,10 +396,17 @@ async function restoreRtcCalls() {
         calleeId: row.calleeId, calleeName: row.calleeName,
         participants, mediaType: row.mediaType as ActiveRtcCall["mediaType"],
         roomName: row.roomName, transport: row.transport as ActiveRtcCall["transport"],
-        status: row.status as ActiveRtcCall["status"], expiresAt: row.expiresAt
+        status: row.status as ActiveRtcCall["status"],
+        expiresAt: row.transport === "CLOUDFLARE" && row.status === "ACCEPTED"
+          ? (row.expiresAt ?? new Date(row.updatedAt.getTime() + cloudflareMaxCallMinutes() * 60 * 1000))
+          : row.expiresAt
       };
       activeRtcCalls.set(call.callId, call);
       if (call.status === "RINGING" && call.expiresAt) scheduleRtcCallTimeout(call);
+      if (call.status === "ACCEPTED" && call.transport === "CLOUDFLARE" && call.expiresAt) {
+        if (!row.expiresAt) await prisma.rtcCall.update({ where: { callId: call.callId }, data: { expiresAt: call.expiresAt } });
+        scheduleCloudflareCallTimeout(call);
+      }
     } catch (error) {
       app.log.error({ error, callId: row.callId }, "Failed to restore persisted RTC call");
       await prisma.rtcCall.update({ where: { callId: row.callId }, data: { status: "ENDED", expiresAt: null, endedAt: new Date() } });
@@ -374,6 +419,9 @@ async function clearRtcCall(callId: string) {
   const timeout = rtcCallTimeouts.get(callId);
   if (timeout) clearTimeout(timeout);
   rtcCallTimeouts.delete(callId);
+  const cloudflareTimeout = cloudflareCallTimeouts.get(callId);
+  if (cloudflareTimeout) clearTimeout(cloudflareTimeout);
+  cloudflareCallTimeouts.delete(callId);
   activeRtcCalls.delete(callId);
   await prisma.rtcCall.updateMany({
     where: { callId, status: { in: ["RINGING", "ACCEPTED"] } },
@@ -1364,6 +1412,17 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
   const transport: ActiveRtcCall["transport"] | null =
     cloudflareRealtimeIsConfigured() ? "CLOUDFLARE" :
     rtcSignalingIsConfigured() ? "P2P" : null;
+  if (transport === "CLOUDFLARE") {
+    const activeCloudflareCalls = [...activeRtcCalls.values()].filter((call) =>
+      call.transport === "CLOUDFLARE" && call.status !== "ENDED"
+    ).length;
+    if (activeCloudflareCalls >= cloudflareMaxConcurrentCalls()) {
+      return reply.code(429).send({
+        error: "CLOUDFLARE_CALL_CAPACITY_REACHED",
+        message: "当前中继通话数量已达到安全限制，请稍后再试。"
+      });
+    }
+  }
   if (!transport) {
     return reply.code(503).send({
       error: "RTC_NOT_CONFIGURED",
@@ -1481,12 +1540,15 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
     participant.status = "ACCEPTED";
     call.status = "ACCEPTED";
     if (call.participants.every((entry) => entry.status !== "RINGING")) {
-      call.expiresAt = null;
+      call.expiresAt = call.transport === "CLOUDFLARE"
+        ? new Date(Date.now() + cloudflareMaxCallMinutes() * 60 * 1000)
+        : null;
       const timeout = rtcCallTimeouts.get(callId);
       if (timeout) clearTimeout(timeout);
       rtcCallTimeouts.delete(callId);
     }
     await persistRtcCall(call);
+    if (call.transport === "CLOUDFLARE" && call.expiresAt) scheduleCloudflareCallTimeout(call);
     notifyRtcCallParticipants(call, { type: "call.participant_joined", callId, userId, displayName: participant.displayName }, userId);
     if (call.transport === "CLOUDFLARE") {
       return {
