@@ -601,7 +601,7 @@ private fun XiaXiaoJiApp() {
                             onOpenChat = { activeChat = it },
                             onSearchResult = { activeChat = it },
                             onNewChat = { selectedTab = MainTab.Contacts },
-                            onOpenProfile = { detailTitle = "个人中心" },
+                            onOpenProfile = { detailTitle = "个人资料" },
                             notice = syncMessage
                         )
                         MainTab.Contacts -> ContactsScreen(
@@ -3406,7 +3406,7 @@ private fun ProfileEditorScreen(
     var notice by remember { mutableStateOf("") }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) {
-            if (!uploadingAvatar && !saving) notice = "未选择图片"
+            if (!uploadingAvatar && !saving) notice = "已取消选择图片"
         } else if (!uploadingAvatar && !saving) {
             scope.launch {
                 uploadingAvatar = true
@@ -3489,7 +3489,7 @@ private fun ProfileEditorScreen(
                     Modifier.size(84.dp).clip(CircleShape)
                         .clickable(enabled = !loading && !uploadingAvatar && !saving) {
                             notice = "正在打开相册…"
-                            avatarPicker.launch(arrayOf("image/*"))
+                            avatarPicker.launch("image/*")
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -3509,7 +3509,7 @@ private fun ProfileEditorScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(enabled = !loading && !uploadingAvatar && !saving, onClick = {
                             notice = "正在打开相册…"
-                            avatarPicker.launch(arrayOf("image/*"))
+                            avatarPicker.launch("image/*")
                         }) {
                             Text(if (uploadingAvatar) "上传中…" else "更换头像")
                         }
