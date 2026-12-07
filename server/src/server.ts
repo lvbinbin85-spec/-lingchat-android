@@ -2127,10 +2127,20 @@ app.get("/ws/:callId", { websocket: true }, (socket, request) => {
 
     if (input.type === "hangup") {
       rtcSignalPending.delete(callId);
+      const currentCall = activeRtcCalls.get(callId);
+      if (currentCall) {
+        notifyRtcCallEnded(currentCall, "hangup");
+      }
       for (const entry of [...(rtcSignalSockets.get(callId) ?? [])]) {
         try { entry.socket.close(1000, "Call ended"); } catch {}
       }
       rtcSignalSockets.delete(callId);
+      // The signaling hangup is itself an authoritative end-of-call signal.
+      // Do not depend only on a second HTTP request from a client that may be
+      // backgrounded, killed, or disconnected immediately after sending it.
+      void clearRtcCall(callId).catch((error) => {
+        app.log.error({ error, callId }, "Failed to persist P2P signaling hangup");
+      });
     }
   });
 
