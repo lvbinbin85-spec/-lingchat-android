@@ -325,8 +325,8 @@ private fun XiaXiaoJiApp() {
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (!granted && activeCall != null) {
-            callNotice = "通知权限未开启，通话期间可能看不到常驻通知"
+        if (!granted) {
+            callNotice = "通知权限未开启，后台来电提醒可能无法显示"
         }
     }
     var showGroupSettings by remember { mutableStateOf(false) }
@@ -352,6 +352,14 @@ private fun XiaXiaoJiApp() {
             }
         )
         return
+    }
+
+    LaunchedEffect(signedIn.userId) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, "android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch("android.permission.POST_NOTIFICATIONS")
+        }
     }
 
     LaunchedEffect(signedIn.accessToken) {
@@ -407,11 +415,6 @@ private fun XiaXiaoJiApp() {
     val latestActiveCall by rememberUpdatedState(activeCall)
     val latestIncomingCall by rememberUpdatedState(incomingCall)
     LaunchedEffect(activeCall?.callId) {
-        if (activeCall != null && Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, "android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch("android.permission.POST_NOTIFICATIONS")
-        }
         if (activeCall == null) {
             context.stopService(Intent(context, CallForegroundService::class.java))
         }
