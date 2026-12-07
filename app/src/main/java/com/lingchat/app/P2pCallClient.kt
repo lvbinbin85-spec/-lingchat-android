@@ -483,7 +483,7 @@ internal fun P2pCallScreen(
     onEnd: () -> Unit
 ) {
     val context = LocalContext.current
-    val callAccepted = !isCaller || callStatus == "connected"
+    val callAccepted = !isCaller || callStatus in setOf("accepted", "connecting", "connected")
     val requiredPermissions = remember(mediaType) {
         if (mediaType == "VIDEO") arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
         else arrayOf(Manifest.permission.RECORD_AUDIO)
