@@ -1248,7 +1248,7 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
       participant.status !== "REJECTED" && participantIds.includes(participant.userId)
     )
   );
-  if (alreadyCalling) return reply.code(409).send({ error: "CALL_BUSY", message: "你或群成员正在另一通电话中。" });
+  if (alreadyCalling) return reply.code(409).send({ error: "CALL_BUSY", message: "你或好友正在另一通电话中。" });
 
   // Prefer Cloudflare Realtime SFU when its backend-only credentials are configured.
   // Fall back to the existing LiveKit room path until the Cloudflare secrets are provisioned.
@@ -1966,7 +1966,7 @@ app.get("/v1/ai/capabilities", async (request, reply) => {
     aiVideo: process.env.AGNES_VIDEO_ENABLED === "true" && hasAgnes && hasStorage,
     payments: false,
     pushNotifications: firebasePushIsConfigured(),
-    voiceVideoCalls: liveKitIsConfigured(),
+    voiceVideoCalls: cloudflareRealtimeIsConfigured() || liveKitIsConfigured(),
     smsOtp: false
   } };
 });
