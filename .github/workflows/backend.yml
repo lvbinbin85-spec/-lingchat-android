@@ -275,3 +275,21 @@ jobs:
       - name: Report API log on failure
         if: failure()
         run: cat /tmp/xiaxiaoji-api.log || true
+  validate-rtc-worker:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: workers/rtc-signal
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Worker tooling
+        run: npm install
+      - name: Check Worker JavaScript syntax
+        run: node --check src/index.js
+      - name: Validate Cloudflare Worker deployment bundle
+        run: npx wrangler deploy --dry-run
