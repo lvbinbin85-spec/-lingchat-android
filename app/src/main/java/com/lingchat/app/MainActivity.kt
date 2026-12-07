@@ -3420,8 +3420,24 @@ private fun ChatScreen(
             voiceGestureMode = "SEND"
         }
     }
-    Box(Modifier.fillMaxSize().background(AppBg)) {
-    Column(Modifier.fillMaxSize().background(AppBg).imePadding()) {
+    Box(
+        Modifier.fillMaxSize().background(AppBg)
+            .onSizeChanged { chatRootSize = it }
+            .onGloballyPositioned {
+                val offset = it.positionInWindow()
+                chatWindowOffset = IntOffset(offset.x.toInt(), offset.y.toInt())
+            }
+    ) {
+    if (chatBackgroundBitmap != null) {
+        Image(
+            bitmap = chatBackgroundBitmap!!.asImageBitmap(),
+            contentDescription = "聊天背景",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(Modifier.fillMaxSize().background(Color(0xB0101316)))
+    }
+    Column(Modifier.fillMaxSize().background(if (chatBackgroundBitmap == null) AppBg else Color.Transparent).imePadding()) {
         var chatMenuExpanded by remember { mutableStateOf(false) }
         ChatHeader(
             title = conversation.name,
@@ -3434,8 +3450,32 @@ private fun ChatScreen(
         DropdownMenu(expanded = chatMenuExpanded, onDismissRequest = { chatMenuExpanded = false }) {
             if (conversation.group) DropdownMenuItem(text = { Text("群聊设置") }, onClick = { chatMenuExpanded = false; onGroupSettings() })
             else DropdownMenuItem(text = { Text("聊天信息") }, onClick = { chatMenuExpanded = false })
+            DropdownMenuItem(text = { Text("自定义聊天背景") }, onClick = { chatMenuExpanded = false; backgroundPicker.launch(arrayOf("image/*")) })
+            DropdownMenuItem(text = { Text("恢复纯色背景") }, onClick = {
+                chatMenuExpanded = false
+                chatBackgroundUri = null
+                chatBackgroundBitmap = null
+                appPrefs.edit().remove("chat_background_${session.userId}_${conversation.id}").apply()
+            })
         }
         DividerLine()
+        if (multiSelectMode) {
+            Row(
+                Modifier.fillMaxWidth().background(Color(0xFF1D252B)).padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("已选择 ${selectedMessageIds.size} 条", color = Ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    val kept = messages.filterNot { (it.id ?: it.hashCode().toString()) in selectedMessageIds }
+                    messages = kept
+                    onMessagesLoaded(kept)
+                    selectedMessageIds = emptySet()
+                    multiSelectMode = false
+                    chatError = "已删除所选消息"
+                }) { Text("删除", color = Color(0xFFFF8D8D)) }
+                TextButton(onClick = { selectedMessageIds = emptySet(); multiSelectMode = false }) { Text("取消") }
+            }
+        }
         LazyColumn(
             state = messageListState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
