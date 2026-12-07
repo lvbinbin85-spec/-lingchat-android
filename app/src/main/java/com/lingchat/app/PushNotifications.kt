@@ -77,12 +77,51 @@ class XiaXiaoJiMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         val data = message.data
-        if (data["type"] != "call.invite") return
-        val callId = data["callId"].orEmpty()
-        val conversationId = data["conversationId"].orEmpty()
-        if (callId.isBlank() || conversationId.isBlank()) return
-        val validatedCall = fetchValidatedIncomingCall(callId, conversationId) ?: return
-        showIncomingCall(validatedCall)
+        when (data["type"]) {
+            "call.invite" -> {
+                val callId = data["callId"].orEmpty()
+                val conversationId = data["conversationId"].orEmpty()
+                if (callId.isBlank() || conversationId.isBlank()) return
+                val validatedCall = fetchValidatedIncomingCall(callId, conversationId) ?: return
+                showIncomingCall(validatedCall)
+            }
+            "cloudflare.usage" -> showCloudflareUsageAlert(data)
+        }
+    }
+
+    private fun showCloudflareUsageAlert(data: Map<String, String>) {
+        val level = data["level"]?.toIntOrNull() ?: return
+        val usedGb = data["usedGb"]?.toBigDecimalOrNull()?.toPlainString() ?: return
+        val title = data["title"].orEmpty().ifBlank { "夏小集流量提醒" }
+        val body = data["body"].orEmpty().ifBlank { "本月 Cloudflare TURN 出站流量已达到预警线：$usedGb GB" }
+        val channelId = "cloudflare_usage_alerts"
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(channelId, "流量安全预警", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "夏小集 Cloudflare 月度流量和费用安全提醒"
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                }
+            )
+        }
+        val openApp = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this, 730000 + level, openApp,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        runCatching { NotificationManagerCompat.from(this).notify(730000 + level, notification) }
     }
 
     // FCM payloads are only wake-up hints. Confirm the invitation against the
