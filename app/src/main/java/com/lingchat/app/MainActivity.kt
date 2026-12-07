@@ -597,7 +597,7 @@ private fun XiaXiaoJiApp() {
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     foreground = true
-                    scope.launch { refreshCloudConversations() }
+                    scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
                     connect()
                 }
                 Lifecycle.Event.ON_STOP -> {
