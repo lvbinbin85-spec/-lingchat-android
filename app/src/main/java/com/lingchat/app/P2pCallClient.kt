@@ -161,7 +161,7 @@ internal class P2pCallClient(
                         ) {
                             publishState("连接已建立，但暂未检测到对方音频数据；请检查麦克风和网络")
                         }
-                        mainHandler.postDelayed(this@Runnable, 3_000L)
+                        mainHandler.postDelayed(audioStatsPoll, 3_000L)
                     }
                 }
             }, null)
