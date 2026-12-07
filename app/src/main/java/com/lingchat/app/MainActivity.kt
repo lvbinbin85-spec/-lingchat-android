@@ -536,7 +536,57 @@ private fun XiaXiaoJiApp() {
         }
     }
 
+    var callRecoveryInProgress by remember(signedIn.userId) { mutableStateOf(false) }
+
+    suspend fun restoreActiveCall(): Boolean {
+        if (activeCall != null || callRecoveryInProgress) return activeCall != null
+        callRecoveryInProgress = true
+        return try {
+            val activeResult = cloudRequest("/v1/calls/active", signedIn.accessToken)
+            val call = activeResult.optJSONObject("call") ?: return false
+            val callId = call.optString("callId")
+            val conversationId = call.optString("conversationId")
+            if (callId.isBlank() || conversationId.isBlank()) return false
+
+            val reconnect = cloudRequest(
+                "/v1/calls/$callId/reconnect",
+                signedIn.accessToken,
+                "POST",
+                JSONObject()
+            )
+            val transport = reconnect.optString("transport", call.optString("transport", "LIVEKIT"))
+            val participants = call.optJSONArray("participants") ?: JSONArray()
+            val acceptedCount = (0 until participants.length()).count { index ->
+                participants.optJSONObject(index)?.optString("status") == "ACCEPTED"
+            }.coerceAtLeast(1)
+            val conversationTitle = conversations.firstOrNull { it.id == conversationId }?.name
+            activeCall = ActiveCall(
+                callId = callId,
+                roomUrl = reconnect.optString("roomUrl"),
+                token = reconnect.optString("token"),
+                title = conversationTitle ?: call.optString("callerName").takeIf { it.isNotBlank() } ?: "通话中",
+                mediaType = reconnect.optString("mediaType", call.optString("mediaType", "AUDIO")),
+                status = if (transport == "P2P") "accepted" else "connected",
+                transport = transport,
+                signalingUrl = reconnect.optString("signalingUrl"),
+                signalToken = reconnect.optString("signalToken"),
+                iceServersJson = reconnect.optJSONArray("iceServers")?.toString() ?: "[]",
+                isCaller = call.optString("callerId") == signedIn.userId,
+                connectedParticipants = acceptedCount
+            )
+            callNotice = "已恢复通话，正在重新连接…"
+            true
+        } catch (error: Exception) {
+            // A missing active call is normal; the next foreground/socket reconnect retries.
+            false
+        } finally {
+            callRecoveryInProgress = false
+        }
+    }
+
     suspend fun refreshIncomingCalls() {
+        if (activeCall != null || incomingCall != null) return
+        if (restoreActiveCall()) return
         if (activeCall != null || incomingCall != null) return
         try {
             val result = cloudRequest("/v1/calls/incoming", signedIn.accessToken)
