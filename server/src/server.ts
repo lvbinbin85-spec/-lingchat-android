@@ -8,7 +8,7 @@ import bcrypt from "bcryptjs";
 import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
-import { createHash, createHmac, createSign } from "node:crypto";
+import { createHash, createHmac, createSign, createPrivateKey } from "node:crypto";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AccessToken } from "livekit-server-sdk";
@@ -76,12 +76,34 @@ let firebaseAccessToken: string | null = null;
 let firebaseAccessTokenExpiresAt = 0;
 
 function getFirebaseServiceAccount(): FirebaseServiceAccount | null {
-  const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-  if (!raw) return null;
+  const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON ??
+    (process.env.FIREBASE_SERVICE_ACCOUNT_JSON_BASE64
+      ? Buffer.from(process.env.FIREBASE_SERVICE_ACCOUNT_JSON_BASE64, "base64").toString("utf8")
+      : "");
+  if (!raw.trim()) return null;
   try {
-    const value = JSON.parse(raw) as Partial<FirebaseServiceAccount>;
+    const value = JSON.parse(raw.trim()) as Partial<FirebaseServiceAccount>;
     if (!value.project_id || !value.client_email || !value.private_key) return null;
-    return value as FirebaseServiceAccount;
+
+    // Render secrets are commonly pasted either as the original JSON or as a
+    // one-line JSON string. Normalize double-escaped newlines and Windows
+    // line endings before asking OpenSSL to parse the key.
+    let privateKey = value.private_key.trim();
+    if (privateKey.startsWith('"') && privateKey.endsWith('"')) {
+      privateKey = privateKey.slice(1, -1);
+    }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      privateKey = privateKey.replace(/\\\\r?\\\\n/g, "\\n").replace(/\\r?\\n/g, "\\n");
+    }
+    privateKey = privateKey.replace(/\\r\\n/g, "\\n").replace(/\\r/g, "\\n");
+    if (!privateKey.includes("-----BEGIN")) {
+      const decoded = Buffer.from(privateKey, "base64").toString("utf8").trim();
+      if (decoded.startsWith("-----BEGIN")) privateKey = decoded;
+    }
+
+    const parsedKey = createPrivateKey(privateKey);
+    if (parsedKey.asymmetricKeyType !== "rsa") return null;
+    return { ...value, private_key: privateKey } as FirebaseServiceAccount;
   } catch {
     return null;
   }
@@ -102,9 +124,17 @@ async function getFirebaseAccessToken(account: FirebaseServiceAccount) {
     iat: now,
     exp: now + 3600
   });
+  // Parse the normalized service-account PEM once per token refresh. Using
+  // a KeyObject also makes malformed/unsupported credentials fail here rather
+  // than later in the HTTP request path, without ever logging key material.
+  const privateKey = createPrivateKey(account.private_key);
+  if (privateKey.asymmetricKeyType !== "rsa") {
+    throw new Error("FIREBASE_SERVICE_ACCOUNT_KEY_MUST_BE_RSA");
+  }
   const signer = createSign("RSA-SHA256");
   signer.update(unsigned);
-  const assertion = unsigned + "." + signer.sign(account.private_key.replace(/\\n/g, "\n"), "base64url");
+  signer.end();
+  const assertion = unsigned + "." + signer.sign(privateKey, "base64url");
   const response = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -1368,7 +1398,7 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
   const conversationId = (request.params as { conversationId: string }).conversationId;
   const parsed = z.object({
     content: z.string().trim().min(1).max(10000),
-    type: z.enum(["TEXT", "IMAGE", "VOICE", "FILE"]).default("TEXT")
+    type: z.enum(["TEXT", "IMAGE", "VIDEO", "VOICE", "FILE"]).default("TEXT")
   }).safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
   const member = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId } } });
