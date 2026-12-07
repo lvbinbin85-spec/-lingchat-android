@@ -2946,6 +2946,7 @@ private fun ChatScreen(
         mutableStateOf(appPrefs.getString("chat_background_${session.userId}_${conversation.id}", null))
     }
     var chatBackgroundBitmap by remember(conversation.id) { mutableStateOf<Bitmap?>(null) }
+    var chatError by remember { mutableStateOf("") }
     val cameraCaptureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
         if (bitmap != null) {
             capturedPhoto = bitmap
@@ -2985,7 +2986,6 @@ private fun ChatScreen(
     }
     var sending by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
-    var chatError by remember { mutableStateOf("") }
     var isRecording by remember { mutableStateOf(false) }
     var voiceMode by remember { mutableStateOf(false) }
     var recordingStartedAt by remember { mutableLongStateOf(0L) }
@@ -4933,6 +4933,7 @@ private fun MessageBubble(
     onFavorite: (() -> Unit)? = null,
     onRecall: (() -> Unit)? = null,
     onOpenAttachment: (() -> Unit)? = null,
+    onTranscribeVoice: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     ownName: String = "我",
     ownAvatarUrl: String? = null,
