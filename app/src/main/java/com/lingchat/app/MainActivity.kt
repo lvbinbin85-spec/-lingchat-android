@@ -6108,6 +6108,7 @@ private fun parseMessageContent(content: String, type: String): Pair<String, Str
             val seconds = Regex("voice_(\\d+)s", RegexOption.IGNORE_CASE).find(name)?.groupValues?.getOrNull(1)
             if (seconds != null) "语音消息 · ${seconds}″" else "语音：$name"
         }
+        "VIDEO" -> "视频：$name"
         else -> "文件：$name"
     }
     return label to key
