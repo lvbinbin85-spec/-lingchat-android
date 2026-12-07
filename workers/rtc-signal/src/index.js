@@ -155,12 +155,17 @@ export class CallRoom {
       const fresh = current.filter((item) => Date.now() - item.at < 60_000);
       fresh.push(envelope);
       await this.state.storage.put(recipientKey, fresh.slice(-32));
+      await this.state.storage.setAlarm(Date.now() + 60_000);
     }
 
     if (input.type === "hangup") {
+      await this.state.storage.put("ended", Date.now());
       await this.state.storage.delete("pending:" + attachment.userId);
       await this.state.storage.delete(recipientKey);
-      await this.state.storage.setAlarm(Date.now() + 5 * 60_000);
+      await this.state.storage.setAlarm(Date.now() + 16 * 60_000);
+      for (const activeSocket of this.state.getWebSockets()) {
+        try { activeSocket.close(1000, "Call ended"); } catch {}
+      }
     }
   }
 
