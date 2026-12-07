@@ -1,5 +1,5 @@
 const MAX_SIGNAL_BYTES = 48 * 1024;
-const ALLOWED_TYPES = new Set(["offer", "answer", "ice", "hangup", "ping"]);
+const ALLOWED_TYPES = new Set(["offer", "answer", "ice", "restart", "hangup", "ping"]);
 
 function decodeBase64Url(value) {
   const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
