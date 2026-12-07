@@ -53,3 +53,19 @@ Required project-side items:
 - Do not enable a paid messaging or media service without explicit approval.
 - Do not put Firebase Admin service-account JSON, TURN passwords, or signing secrets in the repository.
 - FCM push delivery does not carry audio/video. Media still requires the separately configured LiveKit SFU.
+
+
+## Cloudflare usage alerts to the owner's phone
+
+The Android push handler also supports private Cloudflare TURN usage notifications. These are sent only to the configured owner account's registered Android devices, not to all app users.
+
+Required production setup:
+
+1. Create/own a Firebase project and add Android package `com.lingchat.app`; enable Firebase Cloud Messaging.
+2. Add the matching `google-services.json` as a GitHub Actions repository secret named `FIREBASE_GOOGLE_SERVICES_JSON`. The Android workflow writes it into `app/google-services.json` during CI/release builds. Do not commit the file.
+3. Create a Firebase Admin service-account JSON and store the complete JSON as the Render secret `FIREBASE_SERVICE_ACCOUNT_JSON`.
+4. Set exactly one Render variable to identify the owner account: `CLOUDFLARE_USAGE_ALERT_USER_IDENTIFIER` (the account's login identifier) or `CLOUDFLARE_USAGE_ALERT_USER_ID` (the internal user ID).
+5. Sign in to 夏小集 on the owner's Android phone, allow notifications, and keep the app installed so its FCM token can register with the API.
+6. Confirm delivery with a real-device test before relying on these alerts.
+
+The push channel is optional alongside `CLOUDFLARE_USAGE_ALERT_WEBHOOK_URL`. If neither channel successfully delivers, the alert level is not acknowledged and the server retries on the next usage poll. FCM delivery depends on Firebase configuration, network availability, Android notification permission, and device/vendor background restrictions; it is not an absolute delivery guarantee.
