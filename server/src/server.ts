@@ -51,7 +51,7 @@ type ActiveRtcCall = {
   }>;
   mediaType: "AUDIO" | "VIDEO";
   roomName: string;
-  transport: "P2P" | "LIVEKIT";
+  transport: "P2P" | "LIVEKIT" | "CLOUDFLARE";
   status: "RINGING" | "ACCEPTED";
   expiresAt: Date | null;
 };
@@ -1189,6 +1189,16 @@ app.post("/v1/calls/:callId/reconnect", async (request, reply) => {
         status: call.status
       };
     }
+    if (call.transport === "CLOUDFLARE") {
+      return {
+        callId,
+        transport: "CLOUDFLARE",
+        mediaType: call.mediaType,
+        status: call.status,
+        participantCount: call.participants.filter((entry) => entry.status === "ACCEPTED").length,
+        participants: call.participants.filter((entry) => entry.status === "ACCEPTED").map((entry) => entry.userId)
+      };
+    }
     return {
       callId,
       transport: "LIVEKIT",
@@ -1241,14 +1251,14 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
   );
   if (alreadyCalling) return reply.code(409).send({ error: "CALL_BUSY", message: "你或群成员正在另一通电话中。" });
 
-  // Use the same LiveKit SFU media path for 1:1 and group calls.
-  // The Android client currently uses LiveKit's Room API; do not issue P2P tickets
-  // until a native WebRTC peer-connection UI is shipped and verified.
-  const transport: ActiveRtcCall["transport"] | null = liveKitIsConfigured() ? "LIVEKIT" : null;
+  // Prefer Cloudflare Realtime SFU when its backend-only credentials are configured.
+  // Fall back to the existing LiveKit room path until the Cloudflare secrets are provisioned.
+  const transport: ActiveRtcCall["transport"] | null =
+    cloudflareRealtimeIsConfigured() ? "CLOUDFLARE" : liveKitIsConfigured() ? "LIVEKIT" : null;
   if (!transport) {
     return reply.code(503).send({
       error: "RTC_NOT_CONFIGURED",
-      message: "通话服务尚未配置。双人和多人通话均需要配置 LiveKit SFU。"
+      message: "通话服务尚未配置，请先配置 Cloudflare Realtime SFU 服务端凭据。"
     });
   }
 
@@ -1289,6 +1299,15 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
       });
     }
 
+    if (transport === "CLOUDFLARE") {
+      return reply.code(201).send({
+        callId: call.callId,
+        transport,
+        mediaType: call.mediaType,
+        status: call.status,
+        participantCount: call.participants.filter((entry) => entry.status === "ACCEPTED").length
+      });
+    }
     const token = await createLiveKitParticipantToken(call, caller.userId, caller.user.displayName);
     return reply.code(201).send({
       callId: call.callId,
@@ -1339,7 +1358,6 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
       };
     }
 
-    const token = await createLiveKitParticipantToken(call, userId, participant.displayName);
     participant.status = "ACCEPTED";
     call.status = "ACCEPTED";
     if (call.participants.every((entry) => entry.status !== "RINGING")) {
@@ -1350,6 +1368,17 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
     }
     await persistRtcCall(call);
     notifyRtcCallParticipants(call, { type: "call.participant_joined", callId, userId, displayName: participant.displayName }, userId);
+    if (call.transport === "CLOUDFLARE") {
+      return {
+        callId,
+        transport: "CLOUDFLARE",
+        mediaType: call.mediaType,
+        status: call.status,
+        participantCount: call.participants.filter((entry) => entry.status === "ACCEPTED").length,
+        participants: call.participants.filter((entry) => entry.status === "ACCEPTED").map((entry) => entry.userId)
+      };
+    }
+    const token = await createLiveKitParticipantToken(call, userId, participant.displayName);
     return {
       callId,
       transport: "LIVEKIT",
