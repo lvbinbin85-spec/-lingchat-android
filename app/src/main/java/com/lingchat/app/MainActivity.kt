@@ -3746,6 +3746,18 @@ private fun ChatScreen(
             Text("离线语音模型下载未完成：${asrDownloadStatus.error}。再次点击麦克风可继续下载。", color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp))
         }
         if (chatError.isNotBlank()) Text(chatError, color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
+        if (quotedMessage != null) {
+            Row(
+                Modifier.fillMaxWidth().background(Color(0xFF202930)).padding(horizontal = 13.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("引用 ${if (quotedMessage!!.fromMe) "我" else conversation.name}", color = Color(0xFF8EC9FF), fontSize = 10.sp)
+                    Text(quotedMessage!!.text, color = Sub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text("×", color = Sub, fontSize = 19.sp, modifier = Modifier.clickable { quotedMessage = null }.padding(horizontal = 7.dp))
+            }
+        }
         Row(
             Modifier.fillMaxWidth()
                 .background(Color(0xFF171C22))
@@ -3910,13 +3922,15 @@ private fun ChatScreen(
                     Button(
                         onClick = {
                             if (!sending) {
-                                val text = draft.trim()
+                                val bodyText = draft.trim()
+                                val text = quotedMessage?.let { "【引用 ${if (it.fromMe) "我" else conversation.name}：${it.text.take(160)}】\n$bodyText" } ?: bodyText
                                 val localId = "local-" + System.currentTimeMillis().toString()
                                 val pending = ChatMessage(text, true, "刚刚", localId, deliveryStatus = "SENDING")
                                 val optimistic = messages + pending
                                 messages = optimistic
                                 onSend(text, optimistic)
                                 draft = ""
+                                quotedMessage = null
                                 sending = true
                                 scope.launch {
                                     try {
