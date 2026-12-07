@@ -361,6 +361,12 @@ jobs:
           printf "%s" "$third_join" | jq -e '.transport == "LIVEKIT" and .participantCount == 3'
           group_active=$(curl --fail --silent --show-error http://127.0.0.1:8081/v1/calls/active -H "Authorization: Bearer $third_token")
           printf "%s" "$group_active" | jq -e --arg call_id "$group_call_id" '.call.callId == $call_id and ([.call.participants[] | select(.status == "ACCEPTED")] | length) == 3'
+          # A non-caller leaving must remove only that member and keep the remaining pair connected.
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$group_call_id/end" -H "Authorization: Bearer $third_token" -H "Content-Type: application/json" -d "{}" | jq -e '.ok == true'
+          third_active=$(curl --fail --silent --show-error http://127.0.0.1:8081/v1/calls/active -H "Authorization: Bearer $third_token")
+          printf "%s" "$third_active" | jq -e '.call == null'
+          second_active=$(curl --fail --silent --show-error http://127.0.0.1:8081/v1/calls/active -H "Authorization: Bearer $second_token")
+          printf "%s" "$second_active" | jq -e --arg call_id "$group_call_id" '.call.callId == $call_id and ([.call.participants[] | select(.status == "ACCEPTED")] | length) == 2'
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$group_call_id/end" -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{}" > /dev/null
           echo "Two-person recovery and three-person LiveKit call smoke tests passed."
       - name: Smoke test delete conversation only for requesting account
