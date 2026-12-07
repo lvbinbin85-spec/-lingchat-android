@@ -355,14 +355,16 @@ async function pollCloudflareTurnUsage() {
       app.log.error("Cloudflare usage monitoring is not configured; relay calls will fail closed");
       return;
     }
-    const monthStart = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString();
-    const now = new Date().toISOString();
+    // Cloudflare TURN Analytics date_geq/date_leq filters use the Date scalar,
+    // not a timestamp. Send YYYY-MM-DD to avoid GraphQL input coercion failures.
+    const monthStart = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString().slice(0, 10);
+    const today = new Date().toISOString().slice(0, 10);
     const query = `query {
       viewer {
         accounts(filter: { accountTag: "${accountId}" }) {
           callsTurnUsageAdaptiveGroups(
             limit: 10000
-            filter: { date_geq: "${monthStart}", date_leq: "${now}" }
+            filter: { date_geq: "${monthStart}", date_leq: "${today}" }
           ) {
             sum { egressBytes }
           }
@@ -380,7 +382,13 @@ async function pollCloudflareTurnUsage() {
       errors?: Array<{ message?: string }>;
       data?: { viewer?: { accounts?: Array<{ callsTurnUsageAdaptiveGroups?: Array<{ sum?: { egressBytes?: number | string } }> }> } };
     };
-    if (payload.errors?.length) throw new Error("CLOUDFLARE_ANALYTICS_QUERY_FAILED");
+    if (payload.errors?.length) {
+      const details = payload.errors
+        .map((entry) => entry.message ?? "Unknown GraphQL error")
+        .join("; ")
+        .slice(0, 180);
+      throw new Error("CLOUDFLARE_ANALYTICS_QUERY_FAILED: " + details);
+    }
     const groups = payload.data?.viewer?.accounts?.[0]?.callsTurnUsageAdaptiveGroups;
     if (!groups) throw new Error("CLOUDFLARE_ANALYTICS_DATA_MISSING");
     const bytes = groups.reduce((total, group) => total + Number(group.sum?.egressBytes ?? 0), 0);
