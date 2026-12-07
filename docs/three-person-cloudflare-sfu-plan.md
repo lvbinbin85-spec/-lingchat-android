@@ -41,7 +41,7 @@ Android's active direct-call UI now routes Cloudflare calls to `CloudflareSfuCal
 
 ## Remaining work
 
-1. Complete bounded reconnect and network handoff handling; serialize all SDP/session mutations and replace expired TURN credentials when necessary.
+1. Android now waits briefly for transient ICE disconnections, then makes up to three fresh-session recovery attempts with increasing delays; a manual reconnect action is available after those attempts fail. Remaining work: network-change callbacks, session/track observability, and TURN credential refresh for calls longer than the credential TTL.
 2. Ensure the call is not marked connected until both PeerConnections are connected and remote audio is actually received.
 3. Implement safe cleanup on hang-up, decline, cancellation, process death, and failed negotiation.
 4. Verify remote audio, video, mute, camera toggle, speaker/earpiece, Bluetooth, background, lock screen, and notification behavior.
@@ -57,6 +57,7 @@ Android's active direct-call UI now routes Cloudflare calls to `CloudflareSfuCal
 
 - Geographic distance itself is not a call restriction; actual connectivity depends on routing, firewall/NAT behavior, and available ICE/TURN paths.
 - Cloudflare's global SFU does not guarantee every mainland-China carrier path. Validate on physical devices and actual networks.
+- Cloudflare TURN credentials are short-lived (currently requested with a 24-hour TTL) and the TURN key remains backend-only.
 - The 1,000 GB Realtime allowance is shared account egress, not free mobile data for users.
 - Do not enable paid overages or production media traffic until billing controls are verified.
 - Do not deploy the feature branch to production or generate the release APK until development and device testing are complete and the user confirms release.
