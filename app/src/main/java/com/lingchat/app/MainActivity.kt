@@ -154,9 +154,7 @@ private data class ActiveCall(
     val signalingUrl: String = "",
     val signalToken: String = "",
     val iceServersJson: String = "[]",
-    val isCaller: Boolean = true,
-    val connectedParticipants: Int = 1,
-    val connectedParticipantIds: Set<String> = emptySet()
+    val isCaller: Boolean = true
 )
 private data class IncomingCall(
     val callId: String,
@@ -443,42 +441,26 @@ private fun XiaXiaoJiApp() {
                     val acceptedId = event.optString("callId")
                     if (acceptedId == latestActiveCall?.callId) {
                         activeCall = activeCall?.copy(
-                            status = if (latestActiveCall?.transport == "P2P") "accepted" else "connected",
-                            connectedParticipants = maxOf(latestActiveCall?.connectedParticipants ?: 1, 2)
+                            status = if (latestActiveCall?.transport == "P2P") "accepted" else "connected"
                         )
                     } else if (acceptedId.isNotBlank()) {
                         acceptedCallIds = acceptedCallIds + acceptedId
                     }
                 }
                 "call.participant_joined" -> {
-                    val current = latestActiveCall
-                    val participantId = event.optString("userId")
-                    if (event.optString("callId") == current?.callId && participantId.isNotBlank()) {
-                        val updatedIds = current.connectedParticipantIds + participantId
-                        activeCall = current.copy(
-                            status = "connected",
-                            connectedParticipantIds = updatedIds,
-                            connectedParticipants = maxOf(current.connectedParticipants, updatedIds.size)
-                        )
+                    if (event.optString("callId") == latestActiveCall?.callId) {
+                        activeCall = activeCall?.copy(status = "connected")
                     }
                 }
                 "call.participant_left" -> {
-                    val current = latestActiveCall
-                    val participantId = event.optString("userId")
-                    if (event.optString("callId") == current?.callId && participantId.isNotBlank() &&
-                        participantId in current.connectedParticipantIds
-                    ) {
-                        val updatedIds = current.connectedParticipantIds - participantId
-                        activeCall = current.copy(
-                            connectedParticipantIds = updatedIds,
-                            connectedParticipants = updatedIds.size.coerceAtLeast(1)
-                        )
-                        callNotice = "有成员离开了通话"
+                    if (event.optString("callId") == latestActiveCall?.callId) {
+                        activeCall = null
+                        callNotice = "好友已离开通话"
                     }
                 }
                 "call.participant_rejected", "call.participant_timeout" -> {
                     if (event.optString("callId") == latestActiveCall?.callId) {
-                        callNotice = if (event.optString("type") == "call.participant_timeout") "有成员未接听，其他成员仍可继续通话" else "有成员拒绝了通话，其他成员仍可继续"
+                        callNotice = if (event.optString("type") == "call.participant_timeout") "对方暂时没有接听" else "对方拒绝了通话"
                     }
                 }
                 "call.rejected" -> {
@@ -567,10 +549,6 @@ private fun XiaXiaoJiApp() {
                 JSONObject()
             )
             val transport = reconnect.optString("transport", call.optString("transport", "LIVEKIT"))
-            val participants = call.optJSONArray("participants") ?: JSONArray()
-            val acceptedCount = (0 until participants.length()).count { index ->
-                participants.optJSONObject(index)?.optString("status") == "ACCEPTED"
-            }.coerceAtLeast(1)
             val conversationTitle = conversations.firstOrNull { it.id == conversationId }?.name
             activeCall = ActiveCall(
                 callId = callId,
@@ -583,17 +561,7 @@ private fun XiaXiaoJiApp() {
                 signalingUrl = reconnect.optString("signalingUrl"),
                 signalToken = reconnect.optString("signalToken"),
                 iceServersJson = reconnect.optJSONArray("iceServers")?.toString() ?: "[]",
-                isCaller = call.optString("callerId") == signedIn.userId,
-                connectedParticipants = acceptedCount,
-                connectedParticipantIds = buildSet {
-                    for (index in 0 until participants.length()) {
-                        val item = participants.optJSONObject(index) ?: continue
-                        if (item.optString("status") == "ACCEPTED") {
-                            item.optString("userId").takeIf { it.isNotBlank() }?.let { add(it) }
-                        }
-                    }
-                    add(signedIn.userId)
-                }
+                isCaller = call.optString("callerId") == signedIn.userId
             )
             callNotice = "已恢复通话，正在重新连接…"
             true
@@ -820,9 +788,7 @@ private fun XiaXiaoJiApp() {
                                 signalingUrl = result.optString("signalingUrl"),
                                 signalToken = result.optString("signalToken"),
                                 iceServersJson = result.optJSONArray("iceServers")?.toString() ?: "[]",
-                                isCaller = true,
-                                connectedParticipants = 1,
-                                connectedParticipantIds = setOf(signedIn.userId)
+                                isCaller = true
                             )
                             callNotice = null
                         } catch (e: Exception) {
@@ -976,9 +942,7 @@ private fun XiaXiaoJiApp() {
                                 signalingUrl = result.optString("signalingUrl"),
                                 signalToken = result.optString("signalToken"),
                                 iceServersJson = result.optJSONArray("iceServers")?.toString() ?: "[]",
-                                isCaller = false,
-                                connectedParticipants = result.optInt("participantCount", 2).coerceAtLeast(2),
-                                connectedParticipantIds = setOf(signedIn.userId, pendingIncoming.callerId).filter { it.isNotBlank() }.toSet()
+                                isCaller = false
                             )
                             callNotice = null
                         } catch (e: Exception) {
@@ -3879,9 +3843,6 @@ private fun LiveCallScreen(call: ActiveCall, onEnd: () -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 Text(if (call.mediaType == "VIDEO") "视频通话" else "语音通话", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                 Text(call.title, color = Sub, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
-                if (call.connectedParticipants > 1) {
-                    Text("${call.connectedParticipants} 人已加入", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                }
                 Text(connectionMessage, color = Green, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 Spacer(Modifier.height(18.dp))
                 if (call.mediaType == "VIDEO") {
