@@ -56,6 +56,9 @@ type ActiveRtcCall = {
   expiresAt: Date | null;
 };
 const activeRtcCalls = new Map<string, ActiveRtcCall>();
+// P2P signaling is hosted by this API process as a fallback transport, so Cloudflare Worker/GitHub linking is optional.
+const rtcSignalSockets = new Map<string, Set<{ socket: any; userId: string; peerId: string }>>();
+const rtcSignalPending = new Map<string, Array<{ targetUserId: string; event: Record<string, unknown>; at: number }>>();
 const rtcCallTimeouts = new Map<string, NodeJS.Timeout>();
 const cloudflareCallTimeouts = new Map<string, NodeJS.Timeout>();
 
@@ -1914,6 +1917,163 @@ app.post("/v1/calls/:callId/end", async (request, reply) => {
     }
   }
   return { ok: true };
+});
+
+
+
+app.get("/ws/:callId", { websocket: true }, (socket, request) => {
+  const callId = (request.params as { callId: string }).callId;
+  const authorization = request.headers.authorization ?? "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  const parts = token.split(".");
+  if (!/^[0-9a-f-]{36}$/i.test(callId) || parts.length !== 3 || parts[0].length > 2048 || parts[1].length > 8192) {
+    socket.close(1008, "Invalid signaling ticket");
+    return;
+  }
+
+  let claims: { sub?: string; peerId?: string; callId?: string; purpose?: string; exp?: number; iat?: number };
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8")) as { alg?: string };
+    claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    const expected = createHmac("sha256", process.env.RTC_SIGNALING_JWT_SECRET ?? "")
+      .update(parts[0] + "." + parts[1]).digest("base64url");
+    if (
+      header.alg !== "HS256" ||
+      expected !== parts[2] ||
+      claims.purpose !== "rtc-signal" ||
+      claims.callId !== callId ||
+      typeof claims.sub !== "string" ||
+      typeof claims.peerId !== "string" ||
+      claims.sub === claims.peerId ||
+      typeof claims.exp !== "number" ||
+      claims.exp <= Math.floor(Date.now() / 1000) ||
+      (typeof claims.iat === "number" && claims.iat > Math.floor(Date.now() / 1000) + 60)
+    ) {
+      socket.close(1008, "Invalid signaling ticket");
+      return;
+    }
+  } catch {
+    socket.close(1008, "Invalid signaling ticket");
+    return;
+  }
+
+  const call = activeRtcCalls.get(callId);
+  const isValidPair = call?.transport === "P2P" &&
+    call.status === "ACCEPTED" &&
+    call.participants.length === 2 &&
+    call.participants.some((participant) => participant.userId === claims.sub && participant.status === "ACCEPTED") &&
+    call.participants.some((participant) => participant.userId === claims.peerId && participant.status === "ACCEPTED") &&
+    call.callerId !== call.calleeId;
+  if (!isValidPair) {
+    socket.close(1008, "Call is unavailable");
+    return;
+  }
+
+  const userId = claims.sub!;
+  const peerId = claims.peerId!;
+  const room = rtcSignalSockets.get(callId) ?? new Set<{ socket: any; userId: string; peerId: string }>();
+  const client = { socket, userId, peerId };
+  room.add(client);
+  rtcSignalSockets.set(callId, room);
+
+  const now = Date.now();
+  const pending = (rtcSignalPending.get(callId) ?? [])
+    .filter((item) => item.targetUserId === userId && now - item.at < 60_000);
+  for (const item of pending) {
+    try { socket.send(JSON.stringify(item.event)); } catch { break; }
+  }
+  const remaining = (rtcSignalPending.get(callId) ?? []).filter((item) => item.targetUserId !== userId && now - item.at < 60_000);
+  if (remaining.length > 0) rtcSignalPending.set(callId, remaining);
+  else rtcSignalPending.delete(callId);
+
+  let rateWindowStart = Date.now();
+  let messageCount = 0;
+  socket.on("message", (raw: Buffer | string) => {
+    if (socket.readyState !== 1) return;
+    const text = raw.toString();
+    if (Buffer.byteLength(text, "utf8") > 48 * 1024) {
+      socket.close(1008, "Signaling message too large");
+      return;
+    }
+    const timestamp = Date.now();
+    if (timestamp - rateWindowStart >= 60_000) {
+      rateWindowStart = timestamp;
+      messageCount = 0;
+    }
+    messageCount += 1;
+    if (messageCount > 180) {
+      socket.close(1008, "Signaling rate limit exceeded");
+      return;
+    }
+
+    let input: { type?: string; sdp?: unknown; candidate?: unknown; sdpMid?: unknown; sdpMLineIndex?: unknown };
+    try { input = JSON.parse(text); } catch {
+      socket.close(1008, "Malformed signaling JSON");
+      return;
+    }
+    const allowed = new Set(["offer", "answer", "ice", "restart", "hangup", "ping"]);
+    if (!input || typeof input !== "object" || !allowed.has(input.type ?? "")) {
+      socket.close(1008, "Unsupported signaling event");
+      return;
+    }
+    if (input.type === "ping") {
+      try { socket.send(JSON.stringify({ type: "pong", at: Date.now() })); } catch {}
+      return;
+    }
+
+    const payload: Record<string, unknown> = {};
+    if (input.type === "offer" || input.type === "answer") {
+      if (typeof input.sdp !== "string" || !input.sdp || input.sdp.length > 24_000) {
+        socket.close(1008, "Invalid session description");
+        return;
+      }
+      payload.sdp = input.sdp;
+    } else if (input.type === "ice") {
+      if (typeof input.candidate !== "string" || !input.candidate || input.candidate.length > 4096) {
+        socket.close(1008, "Invalid ICE candidate");
+        return;
+      }
+      payload.candidate = input.candidate;
+      if (typeof input.sdpMid === "string") payload.sdpMid = input.sdpMid.slice(0, 128);
+      if (Number.isInteger(input.sdpMLineIndex)) payload.sdpMLineIndex = input.sdpMLineIndex;
+    }
+
+    const event = { type: input.type, from: userId, payload, at: Date.now() };
+    const peerSockets = [...(rtcSignalSockets.get(callId) ?? [])].filter((entry) =>
+      entry.userId === peerId && entry.peerId === userId && entry.socket.readyState === 1
+    );
+    if (peerSockets.length > 0) {
+      for (const entry of peerSockets) {
+        try { entry.socket.send(JSON.stringify(event)); } catch {}
+      }
+    } else if (input.type !== "hangup") {
+      const fresh = (rtcSignalPending.get(callId) ?? []).filter((item) => Date.now() - item.at < 60_000);
+      fresh.push({ targetUserId: peerId, event, at: Date.now() });
+      rtcSignalPending.set(callId, fresh.slice(-32));
+    }
+
+    if (input.type === "hangup") {
+      rtcSignalPending.delete(callId);
+      for (const entry of [...(rtcSignalSockets.get(callId) ?? [])]) {
+        try { entry.socket.close(1000, "Call ended"); } catch {}
+      }
+      rtcSignalSockets.delete(callId);
+    }
+  });
+
+  const cleanup = () => {
+    const current = rtcSignalSockets.get(callId);
+    current?.delete(client);
+    const peers = [...(rtcSignalSockets.get(callId) ?? [])].filter((entry) =>
+      entry.userId === peerId && entry.peerId === userId && entry.socket.readyState === 1
+    );
+    for (const entry of peers) {
+      try { entry.socket.send(JSON.stringify({ type: "peer.disconnected", from: userId, at: Date.now() })); } catch {}
+    }
+    if (current?.size === 0) rtcSignalSockets.delete(callId);
+  };
+  socket.on("close", cleanup);
+  socket.on("error", cleanup);
 });
 
 
