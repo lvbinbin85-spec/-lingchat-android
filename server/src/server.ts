@@ -284,7 +284,7 @@ async function restoreRtcCalls() {
   for (const row of rows) {
     try {
       const participants = JSON.parse(row.participantsJson) as ActiveRtcCall["participants"];
-      const valid = Array.isArray(participants) && participants.length >= 2 && participants.length <= 3 &&
+      const valid = Array.isArray(participants) && participants.length >= 2 && participants.length <= 16 &&
         participants.every((entry) => typeof entry.userId === "string" &&
           typeof entry.displayName === "string" &&
           ["RINGING", "ACCEPTED", "REJECTED"].includes(entry.status));
@@ -1007,18 +1007,13 @@ app.post("/v1/calls/:callId/sfu/session", async (request, reply) => {
   const callId = (request.params as { callId: string }).callId;
   const call = activeRtcCalls.get(callId);
   if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND" });
-  if (call.participants.length !== 2) {
-    return reply.code(409).send({ error: "CLOUDFLARE_SFU_ONE_TO_ONE_ONLY" });
-  }
   const participant = call.participants.find((entry) => entry.userId === userId);
   if (!participant || participant.status !== "ACCEPTED") {
     return reply.code(403).send({ error: "NOT_ACCEPTED_PARTICIPANT" });
   }
   if (parsed.data.purpose === "subscribe") {
-    const peer = call.participants.find((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
-    if (!peer?.cloudflarePublishSessionId || !peer.cloudflareAudioTrackName) {
-      return reply.code(409).send({ error: "REMOTE_AUDIO_PUBLICATION_NOT_READY" });
-    }
+    const peers = call.participants.filter((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
+    if (peers.length === 0) return reply.code(409).send({ error: "NO_ACCEPTED_REMOTE_PARTICIPANTS" });
   }
   try {
     const result = await cloudflareRealtimeRequest<{ sessionId?: string }>("/sessions/new", { method: "POST", body: {} });
@@ -1044,12 +1039,20 @@ app.get("/v1/calls/:callId/sfu/remote-publication", async (request, reply) => {
   const call = activeRtcCalls.get(callId);
   if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND" });
   const participant = call.participants.find((entry) => entry.userId === userId);
-  const peer = call.participants.find((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
   if (!participant || participant.status !== "ACCEPTED") return reply.code(403).send({ error: "NOT_ACCEPTED_PARTICIPANT" });
-  if (!peer?.cloudflarePublishSessionId || !peer.cloudflareAudioTrackName) return reply.code(409).send({ error: "REMOTE_AUDIO_PUBLICATION_NOT_READY" });
+  const peers = call.participants.filter((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
+  const publications = peers
+    .filter((peer) => peer.cloudflarePublishSessionId && peer.cloudflareAudioTrackName)
+    .map((peer) => ({
+      userId: peer.userId,
+      displayName: peer.displayName,
+      sessionId: peer.cloudflarePublishSessionId,
+      tracks: [peer.cloudflareAudioTrackName, ...(peer.cloudflareVideoTrackName ? [peer.cloudflareVideoTrackName] : [])]
+    }));
   return {
-    sessionId: peer.cloudflarePublishSessionId,
-    tracks: [peer.cloudflareAudioTrackName, ...(peer.cloudflareVideoTrackName ? [peer.cloudflareVideoTrackName] : [])]
+    publications,
+    expectedCount: peers.length,
+    ready: publications.length === peers.length
   };
 });
 const cloudflarePublishSchema = z.object({
@@ -1102,12 +1105,23 @@ app.post("/v1/calls/:callId/sfu/subscribe", async (request, reply) => {
   const call = activeRtcCalls.get(callId);
   if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND" });
   const participant = call.participants.find((entry) => entry.userId === userId);
-  const peer = call.participants.find((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
   if (!participant || participant.status !== "ACCEPTED") return reply.code(403).send({ error: "NOT_ACCEPTED_PARTICIPANT" });
   if (participant.cloudflareSubscribeSessionId !== parsed.data.sessionId) return reply.code(403).send({ error: "SFU_SESSION_NOT_OWNED_BY_PARTICIPANT" });
-  if (!peer?.cloudflarePublishSessionId || !peer.cloudflareAudioTrackName) return reply.code(409).send({ error: "REMOTE_AUDIO_PUBLICATION_NOT_READY" });
-  const tracks = [{ location: "remote", sessionId: peer.cloudflarePublishSessionId, trackName: peer.cloudflareAudioTrackName }];
-  if (call.mediaType === "VIDEO" && peer.cloudflareVideoTrackName) tracks.push({ location: "remote", sessionId: peer.cloudflarePublishSessionId, trackName: peer.cloudflareVideoTrackName });
+  const peers = call.participants.filter((entry) =>
+    entry.userId !== userId && entry.status === "ACCEPTED" &&
+    entry.cloudflarePublishSessionId && entry.cloudflareAudioTrackName
+  );
+  const expectedPeers = call.participants.filter((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
+  if (peers.length === 0 || peers.length !== expectedPeers.length) {
+    return reply.code(409).send({ error: "REMOTE_AUDIO_PUBLICATION_NOT_READY" });
+  }
+  const tracks: Array<{ location: "remote"; sessionId: string; trackName: string }> = [];
+  for (const peer of peers) {
+    tracks.push({ location: "remote", sessionId: peer.cloudflarePublishSessionId!, trackName: peer.cloudflareAudioTrackName! });
+    if (call.mediaType === "VIDEO" && peer.cloudflareVideoTrackName) {
+      tracks.push({ location: "remote", sessionId: peer.cloudflarePublishSessionId!, trackName: peer.cloudflareVideoTrackName });
+    }
+  }
   try {
     const result = await cloudflareRealtimeRequest<{ sessionDescription?: { type?: string; sdp?: string }; requiresImmediateRenegotiation?: boolean; tracks?: Array<{ mid?: string; trackName?: string; errorCode?: string }> }>("/sessions/" + encodeURIComponent(parsed.data.sessionId) + "/tracks/new", { method: "POST", body: { tracks } });
     if (result.sessionDescription?.type !== "offer" || !result.sessionDescription.sdp) throw new Error("CLOUDFLARE_REALTIME_SUBSCRIPTION_OFFER_MISSING");
@@ -1196,10 +1210,10 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
   }
   const isGroupCall = conversation.isGroup;
   if ((!isGroupCall && conversation.members.length !== 2) ||
-      (isGroupCall && (conversation.members.length < 2 || conversation.members.length > 3))) {
+      (isGroupCall && (conversation.members.length < 2 || conversation.members.length > 16))) {
     return reply.code(400).send({
       error: "CALL_PARTICIPANT_LIMIT",
-      message: isGroupCall ? "当前最多支持三人同时通话。" : "好友通话成员信息无效。"
+      message: isGroupCall ? "当前版本最多支持16人同时通话（包含发起人）。" : "好友通话成员信息无效。"
     });
   }
   if (await isBlockedDirectMessage(userId, conversation.id)) {
