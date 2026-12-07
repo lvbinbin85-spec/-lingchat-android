@@ -21,33 +21,37 @@ This feature is for WeChat/QQ-style **one-to-one calls from any individual frien
 - Keep Cloudflare App ID/Secret only in backend environment variables:
   - `CLOUDFLARE_REALTIME_APP_ID`
   - `CLOUDFLARE_REALTIME_APP_SECRET`
-- Never embed the App Secret in Android source, build configuration, or APK.
+- Keep Cloudflare TURN key ID/secret only in backend environment variables:
+  - `CLOUDFLARE_TURN_KEY_ID`
+  - `CLOUDFLARE_TURN_KEY_SECRET`
+- Never embed any long-lived Cloudflare secret in Android source, build configuration, or APK.
+- The backend issues short-lived TURN ICE credentials to authenticated, accepted call participants; the TURN key itself never leaves the backend.
 
 ## Implemented scaffolding
 
 Backend routes currently added:
+- `GET /v1/calls/:callId/sfu/ice-servers`: issues short-lived Cloudflare TURN credentials for an accepted call participant; falls back to Cloudflare STUN only when TURN keys are not configured.
 - `POST /v1/calls/:callId/sfu/session`: creates and records participant-owned publish/subscribe sessions.
 - `POST /v1/calls/:callId/sfu/publish`: forwards the local microphone/camera offer to Cloudflare and returns the SFU answer.
 - `GET /v1/calls/:callId/sfu/remote-publication`: exposes the one accepted friend's authorized publication only.
 - `POST /v1/calls/:callId/sfu/subscribe`: requests the friend's audio and optional video tracks and returns an SFU offer.
 - `POST /v1/calls/:callId/sfu/renegotiate`: completes the SFU offer/answer exchange.
 
-Android has a native WebRTC client scaffold in `CloudflareSfuCallClient.kt`. It is not yet wired into the active call UI, and compile success alone does not prove real media connectivity.
+Android's active direct-call UI now routes Cloudflare calls to `CloudflareSfuCallClient.kt`. The client requests ICE configuration from the backend and uses short-lived TURN credentials when configured. Android compile and backend smoke tests do not prove real media connectivity.
 
 ## Remaining work
 
-1. Wire the native client into the existing direct-call screen only after permission, token, lifecycle, and UI contracts are verified.
-2. Ensure the call is not marked connected until the PeerConnection is connected and remote audio is actually received.
+1. Complete bounded reconnect and network handoff handling; serialize all SDP/session mutations and replace expired TURN credentials when necessary.
+2. Ensure the call is not marked connected until both PeerConnections are connected and remote audio is actually received.
 3. Implement safe cleanup on hang-up, decline, cancellation, process death, and failed negotiation.
-4. Add bounded reconnect and network handoff handling; serialize all SDP/session mutations.
-5. Verify remote audio, video, mute, camera toggle, speaker/earpiece, Bluetooth, background, lock screen, and notification behavior.
-6. Add backend tests proving:
+4. Verify remote audio, video, mute, camera toggle, speaker/earpiece, Bluetooth, background, lock screen, and notification behavior.
+5. Add backend tests proving:
    - direct conversations with exactly two members can call;
    - group conversations cannot start calls;
    - every call has exactly two participants;
    - a user's many separate friend conversations do not create a global friend-count restriction;
    - one user's publication is never exposed to another call.
-7. Run two-device tests in both directions, then test China Mobile, China Unicom, China Telecom, China Broadcasting Network, Wi-Fi, VPN, and UDP-restricted networks where available. Record observed results rather than promising universal carrier coverage.
+6. Run two-device tests in both directions, then test China Mobile, China Unicom, China Telecom, China Broadcasting Network, Wi-Fi, VPN, and UDP-restricted networks where available. Record observed results rather than promising universal carrier coverage.
 
 ## Network and cost safeguards
 
