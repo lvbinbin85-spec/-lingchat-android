@@ -76,26 +76,29 @@ let firebaseAccessToken: string | null = null;
 let firebaseAccessTokenExpiresAt = 0;
 
 function getFirebaseServiceAccount(): FirebaseServiceAccount | null {
-  const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON ??
-    (process.env.FIREBASE_SERVICE_ACCOUNT_JSON_BASE64
-      ? Buffer.from(process.env.FIREBASE_SERVICE_ACCOUNT_JSON_BASE64, "base64").toString("utf8")
-      : "");
+  const direct = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  const encoded = process.env.FIREBASE_SERVICE_ACCOUNT_JSON_BASE64?.trim();
+  const raw = direct || (encoded ? Buffer.from(encoded, "base64").toString("utf8") : "");
   if (!raw.trim()) return null;
   try {
-    const value = JSON.parse(raw.trim()) as Partial<FirebaseServiceAccount>;
-    if (!value.project_id || !value.client_email || !value.private_key) return null;
+    let parsed: unknown = JSON.parse(raw.trim());
+    if (typeof parsed === "string") parsed = JSON.parse(parsed);
+    if (!parsed || typeof parsed !== "object") return null;
+    const value = parsed as Partial<FirebaseServiceAccount>;
+    if (typeof value.project_id !== "string" || !value.project_id ||
+        typeof value.client_email !== "string" || !value.client_email ||
+        typeof value.private_key !== "string" || !value.private_key) return null;
 
-    // Render secrets are commonly pasted either as the original JSON or as a
-    // one-line JSON string. Normalize double-escaped newlines and Windows
-    // line endings before asking OpenSSL to parse the key.
+    // Normalize PEMs copied into a single-line Render secret. Accept both
+    // normal JSON newlines and over-escaped \\n sequences; never log the key.
     let privateKey = value.private_key.trim();
     if (privateKey.startsWith('"') && privateKey.endsWith('"')) {
       privateKey = privateKey.slice(1, -1);
     }
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      privateKey = privateKey.replace(/\\\\r?\\\\n/g, "\\n").replace(/\\r?\\n/g, "\\n");
-    }
-    privateKey = privateKey.replace(/\\r\\n/g, "\\n").replace(/\\r/g, "\\n");
+    privateKey = privateKey
+      .replace(/\\\\+r\\\\+n/g, "\\n")
+      .replace(/\\\\+n/g, "\\n")
+      .replace(/\\r\\n/g, "\\n");
     if (!privateKey.includes("-----BEGIN")) {
       const decoded = Buffer.from(privateKey, "base64").toString("utf8").trim();
       if (decoded.startsWith("-----BEGIN")) privateKey = decoded;
