@@ -1378,38 +1378,66 @@ private fun MessagesHeader(
     var menuExpanded by remember { mutableStateOf(false) }
     var showStatusSheet by remember { mutableStateOf(false) }
     val statusLabel = if (presenceStatus == "自定义状态") customPresenceText.ifBlank { "自定义状态" } else presenceStatus
+    val statusColor = when (presenceStatus) {
+        "在线" -> Green
+        "忙碌" -> Color(0xFFFFB45C)
+        "请勿打扰" -> Color(0xFFE87979)
+        "隐身" -> Color(0xFF77818A)
+        else -> Color(0xFF9AA5AD)
+    }
     Row(
         Modifier.fillMaxWidth().height(62.dp).background(AppBg).padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("聊天", color = Ink, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.weight(1f))
-        // QQ-style personal area: avatar opens the profile, status opens its picker.
-        Avatar(
-            displayName,
-            36,
-            avatarColor(userId),
-            imageUrl = avatarUrl,
-            accessToken = accessToken
-        ).let { }
-        Column(
-            Modifier.padding(start = 6.dp, end = 5.dp),
-            verticalArrangement = Arrangement.Center
-        ) {
+        // QQ-style home header: personal avatar and presence control at top left.
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpenProfile).padding(vertical = 2.dp),
-                contentAlignment = Alignment.CenterStart
+                Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onOpenProfile),
+                contentAlignment = Alignment.Center
             ) {
-                Text(displayName.ifBlank { "我的账号" }, color = Ink, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Avatar(
+                    displayName,
+                    40,
+                    avatarColor(userId),
+                    imageUrl = avatarUrl,
+                    accessToken = accessToken
+                )
+                Box(
+                    Modifier.align(Alignment.BottomEnd).size(12.dp).background(AppBg, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(Modifier.size(7.dp).background(statusColor, CircleShape))
+                }
             }
-            Row(
-                Modifier.clip(RoundedCornerShape(10.dp)).clickable { showStatusSheet = true }.padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                Modifier.weight(1f).padding(start = 8.dp, end = 5.dp),
+                verticalArrangement = Arrangement.Center
             ) {
-                Text(presenceSymbol, color = if (presenceStatus == "在线") Green else Sub, fontSize = 9.sp)
-                Spacer(Modifier.width(3.dp))
-                Text(statusLabel, color = Sub, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("⌄", color = Sub, fontSize = 10.sp, modifier = Modifier.padding(start = 2.dp))
+                Box(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenProfile).padding(vertical = 2.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        displayName.ifBlank { "我的账号" },
+                        color = Ink,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    Modifier.clip(RoundedCornerShape(10.dp))
+                        .clickable { showStatusSheet = true }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(presenceSymbol, color = statusColor, fontSize = 9.sp)
+                    Spacer(Modifier.width(4.dp))
+                    Text(statusLabel, color = Sub, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("⌄", color = Sub, fontSize = 10.sp, modifier = Modifier.padding(start = 2.dp))
+                }
             }
         }
         Box(
@@ -1433,8 +1461,7 @@ private fun MessagesHeader(
                 DropdownMenuItem(text = { Text("设置") }, onClick = { menuExpanded = false; onOpenSettings() })
             }
         }
-    }
-    if (showStatusSheet) {
+    }    if (showStatusSheet) {
         PresenceStatusSheet(
             currentStatus = presenceStatus,
             customPresenceText = customPresenceText,
