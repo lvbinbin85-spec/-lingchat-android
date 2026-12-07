@@ -172,7 +172,11 @@ function cloudflareRealtimeEnabled() {
 }
 
 function cloudflareRealtimeIsConfigured() {
+  // The published Analytics dataset currently exposes TURN egress, not a
+  // confirmed billable SFU+TURN total. Keep SFU closed until full billable
+  // usage monitoring has been independently verified and explicitly enabled.
   return cloudflareRealtimeEnabled() &&
+    process.env.CLOUDFLARE_SFU_USAGE_MONITOR_CONFIRMED === "true" &&
     Boolean(process.env.CLOUDFLARE_REALTIME_APP_ID && process.env.CLOUDFLARE_REALTIME_APP_SECRET);
 }
 
