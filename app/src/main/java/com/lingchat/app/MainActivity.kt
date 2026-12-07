@@ -3279,6 +3279,29 @@ private fun ChatScreen(
             pendingFileName = displayName.take(120)
             pendingFileMime = context.contentResolver.getType(uri) ?: "application/octet-stream"
             pendingFileSize = byteCount
+            chatError = ""
+        }
+    }
+    // Native Android Photo Picker: choose images and videos from the same gallery screen.
+    val galleryPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null && !uploading) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val cursor = context.contentResolver.query(uri, null, null, null, null)
+            var displayName = uri.lastPathSegment?.substringAfterLast("/") ?: "媒体文件"
+            var byteCount = 0L
+            cursor?.use {
+                val nameIndex = it.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                val sizeIndex = it.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                if (it.moveToFirst()) {
+                    if (nameIndex >= 0) displayName = it.getString(nameIndex) ?: displayName
+                    if (sizeIndex >= 0 && !it.isNull(sizeIndex)) byteCount = it.getLong(sizeIndex)
+                }
+            }
+            pendingFileUri = uri
+            pendingFileName = displayName.take(120)
+            pendingFileMime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+            pendingFileSize = byteCount
+            chatError = ""
         }
     }
     LaunchedEffect(pendingFileUri, pendingFileMime) {
@@ -3307,7 +3330,7 @@ private fun ChatScreen(
                     val fileName = uri.lastPathSegment?.substringAfterLast("/")?.take(100)?.ifBlank { "attachment" } ?: "attachment"
                     val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("无法读取所选文件") }
                     if (bytes.isEmpty() || bytes.size > 20 * 1024 * 1024) throw IllegalStateException("文件为空或超过 20MB")
-                    val allowed = setOf("image/jpeg", "image/png", "image/webp", "image/gif", "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "application/pdf", "text/plain")
+                    val allowed = setOf("image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif", "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "video/mp4", "video/quicktime", "video/webm", "video/3gpp", "video/3gpp2", "video/x-matroska", "application/pdf", "text/plain")
                     if (mime !in allowed) throw IllegalStateException("暂不支持该文件格式")
                     val signed = cloudRequest("/v1/media/upload-url", session.accessToken, "POST", JSONObject().put("fileName", fileName).put("contentType", mime).put("size", bytes.size))
                     val uploadUrl = signed.getString("uploadUrl")
@@ -3752,38 +3775,55 @@ private fun ChatScreen(
         scope.launch {
             uploading = true
             var localId: String? = null
+            var temporaryCopy: java.io.File? = null
             val fileName = pendingFileName.ifBlank { "attachment" }
             try {
                 val mime = pendingFileMime.ifBlank { "application/octet-stream" }
-                val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IllegalStateException("无法读取所选文件")
+                var uploadSize = pendingFileSize
+                if (uploadSize <= 0L) {
+                    temporaryCopy = withContext(Dispatchers.IO) {
+                        val copy = java.io.File.createTempFile("chat-upload-", ".bin", context.cacheDir)
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            copy.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+                        } ?: throw IllegalStateException("无法读取所选文件")
+                        copy
+                    }
+                    uploadSize = temporaryCopy!!.length()
                 }
-                if (bytes.isEmpty() || bytes.size > 20 * 1024 * 1024) throw IllegalStateException("文件为空或超过 20MB")
+                if (uploadSize <= 0L || uploadSize > 100L * 1024L * 1024L) {
+                    throw IllegalStateException("文件为空或超过 100MB，请选择较小的视频")
+                }
                 val signed = cloudRequest(
                     "/v1/media/upload-url",
                     session.accessToken,
                     "POST",
-                    JSONObject().put("fileName", fileName).put("contentType", mime).put("size", bytes.size)
+                    JSONObject().put("fileName", fileName).put("contentType", mime).put("size", uploadSize)
                 )
                 val key = signed.getString("key")
                 withContext(Dispatchers.IO) {
                     val connection = java.net.URL(signed.getString("uploadUrl")).openConnection() as java.net.HttpURLConnection
                     try {
                         connection.requestMethod = "PUT"
-                        connection.connectTimeout = 20000
-                        connection.readTimeout = 30000
+                        connection.connectTimeout = 30000
+                        connection.readTimeout = 120000
                         connection.doOutput = true
                         connection.setRequestProperty("Content-Type", mime)
-                        connection.setFixedLengthStreamingMode(bytes.size)
-                        connection.outputStream.use { it.write(bytes) }
+                        connection.setFixedLengthStreamingMode(uploadSize)
+                        val source = temporaryCopy?.let { java.io.FileInputStream(it) }
+                            ?: (context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("无法读取所选文件"))
+                        val copied = source.use { input ->
+                            connection.outputStream.use { output -> input.copyTo(output, 64 * 1024) }
+                        }
+                        if (copied != uploadSize) throw IllegalStateException("文件读取不完整，请重新选择")
                         if (connection.responseCode !in 200..299) throw IllegalStateException("文件上传失败")
-                    } finally { connection.disconnect() }
+                    } finally {
+                        connection.disconnect()
+                    }
                 }
                 val sizeLabel = when {
-                    bytes.size < 1024 -> "${bytes.size} B"
-                    bytes.size < 1024 * 1024 -> String.format("%.1f KB", bytes.size / 1024f)
-                    else -> String.format("%.1f MB", bytes.size / (1024f * 1024f))
+                    uploadSize < 1024L -> "${uploadSize} B"
+                    uploadSize < 1024L * 1024L -> String.format("%.1f KB", uploadSize / 1024f)
+                    else -> String.format("%.1f MB", uploadSize / (1024f * 1024f))
                 }
                 val kind = when {
                     mime.startsWith("image/") -> "IMAGE"
@@ -3809,7 +3849,7 @@ private fun ChatScreen(
                 }
                 messages = confirmed
                 onSend(messageText, confirmed)
-                chatError = "文件已发送"
+                chatError = if (kind == "VIDEO") "视频已发送" else if (kind == "IMAGE") "图片已发送" else "文件已发送"
                 pendingFileUri = null
                 pendingFileName = ""
                 pendingFileMime = ""
@@ -3822,6 +3862,7 @@ private fun ChatScreen(
                 }
                 chatError = error.message ?: "文件发送失败"
             } finally {
+                temporaryCopy?.delete()
                 uploading = false
             }
         }
@@ -4056,7 +4097,7 @@ private fun ChatScreen(
                                         true
                                     }
                                     player.prepareAsync()
-                                } else {
+                                } else if (message.type == "FILE") {
                                     val result = cloudRequest("/v1/media/download-url?key=" + java.net.URLEncoder.encode(message.attachmentKey, "UTF-8"), session.accessToken)
                                     val url = result.getString("url")
                                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
@@ -4393,7 +4434,7 @@ private fun ChatScreen(
                         "拍摄" -> showCameraActionDialog = true
                         "位置" -> showLocationDialog = true
                         "文件" -> filePicker.launch(arrayOf("*/*"))
-                        "相册" -> filePicker.launch(arrayOf("image/*", "video/*"))
+                        "相册" -> galleryPicker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                         "屏幕共享" -> showScreenShareConsent = true
                         "一起听歌" -> showMusicInviteDialog = true
                         else -> Unit
@@ -5124,6 +5165,94 @@ private fun MessageBubble(
     onLongPress: (Rect) -> Unit = {},
     onBoundsChanged: (Rect) -> Unit = {}
 ) {
+    val mediaContext = LocalContext.current
+    var mediaPreviewBitmap by remember(message.attachmentKey) { mutableStateOf<Bitmap?>(null) }
+    var mediaPreviewFile by remember(message.attachmentKey) { mutableStateOf<java.io.File?>(null) }
+    var mediaLoading by remember(message.attachmentKey) { mutableStateOf(false) }
+    var mediaLoadError by remember(message.attachmentKey) { mutableStateOf("") }
+    var mediaRetry by remember(message.attachmentKey) { mutableIntStateOf(0) }
+    var showMediaViewer by remember(message.attachmentKey) { mutableStateOf(false) }
+    LaunchedEffect(message.attachmentKey, message.type, message.deliveryStatus, accessToken, mediaRetry) {
+        val key = message.attachmentKey
+        if (key.isNullOrBlank() || message.type !in setOf("IMAGE", "VIDEO") || message.deliveryStatus == "SENDING") {
+            return@LaunchedEffect
+        }
+        mediaLoading = true
+        mediaLoadError = ""
+        try {
+            val decoded = withContext(Dispatchers.IO) {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(key.toByteArray(Charsets.UTF_8))
+                    .take(12).joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+                val cacheFile = java.io.File(mediaContext.cacheDir, "chat-media-$digest.bin")
+                if (!cacheFile.exists() || cacheFile.length() <= 0L) {
+                    val partialFile = java.io.File(mediaContext.cacheDir, "chat-media-$digest.part")
+                    partialFile.delete()
+                    val encodedKey = java.net.URLEncoder.encode(key, "UTF-8")
+                    val connection = (java.net.URL(API_BASE_URL + "/v1/media/download?key=" + encodedKey).openConnection() as java.net.HttpURLConnection)
+                    try {
+                        connection.requestMethod = "GET"
+                        connection.connectTimeout = 20000
+                        connection.readTimeout = 90000
+                        connection.setRequestProperty("Authorization", "Bearer $accessToken")
+                        connection.setRequestProperty("Accept", if (message.type == "VIDEO") "video/*" else "image/*")
+                        val code = connection.responseCode
+                        if (code !in 200..299) throw IllegalStateException("媒体下载失败（HTTP $code）")
+                        if (connection.contentLengthLong > 100L * 1024L * 1024L) throw IllegalStateException("媒体超过 100MB，暂不支持预览")
+                        var received = 0L
+                        connection.inputStream.use { input ->
+                            partialFile.outputStream().use { output ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    received += count
+                                    if (received > 100L * 1024L * 1024L) throw IllegalStateException("媒体超过 100MB，暂不支持预览")
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                        }
+                        if (received <= 0L) throw IllegalStateException("媒体文件为空")
+                        if (!partialFile.renameTo(cacheFile)) {
+                            partialFile.copyTo(cacheFile, overwrite = true)
+                            partialFile.delete()
+                        }
+                    } finally {
+                        connection.disconnect()
+                    }
+                }
+                if (message.type == "IMAGE") {
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalStateException("图片格式无法识别")
+                    var sample = 1
+                    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1400) sample *= 2
+                    val options = android.graphics.BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    val bitmap = android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath, options)
+                        ?: throw IllegalStateException("图片解码失败")
+                    Pair(bitmap, null as java.io.File?)
+                } else {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(cacheFile.absolutePath)
+                        val frame = retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        Pair(frame, cacheFile)
+                    } finally {
+                        retriever.release()
+                    }
+                }
+            }
+            mediaPreviewBitmap = decoded.first
+            mediaPreviewFile = decoded.second
+        } catch (error: Exception) {
+            mediaLoadError = error.message ?: "媒体加载失败"
+        } finally {
+            mediaLoading = false
+        }
+    }
     var bubbleBounds by remember(message.id) { mutableStateOf(Rect.Zero) }
     var waveformPhase by remember(message.id) { mutableIntStateOf(0) }
     LaunchedEffect(voicePlaying) {
@@ -5162,7 +5291,15 @@ private fun MessageBubble(
                         if (selectableText) Modifier
                         else Modifier.combinedClickable(
                             onClick = {
-                                if (multiSelectMode) onToggleSelected() else if (message.type == "MUSIC_INVITE") onMusicJoin() else onOpenAttachment?.invoke()
+                                when {
+                                    multiSelectMode -> onToggleSelected()
+                                    message.type == "MUSIC_INVITE" -> onMusicJoin()
+                                    message.type == "IMAGE" || message.type == "VIDEO" -> {
+                                        if (mediaPreviewBitmap != null || mediaPreviewFile != null) showMediaViewer = true
+                                        else mediaRetry += 1
+                                    }
+                                    else -> onOpenAttachment?.invoke()
+                                }
                             },
                             onLongClick = { onLongPress(bubbleBounds) }
                         )
@@ -5228,12 +5365,51 @@ private fun MessageBubble(
                             Text("文件消息", color = Sub, fontSize = 10.sp)
                         }
                     }
-                    message.type == "IMAGE" || message.type == "VIDEO" -> Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (message.type == "VIDEO") "▷" else "▧", color = Color(0xFF8DC6FF), fontSize = 24.sp)
-                        Spacer(Modifier.width(9.dp))
-                        Column {
-                            Text(message.text.substringAfter("：", message.text), color = Ink, fontSize = 13.sp)
-                            Text(if (message.type == "VIDEO") "视频消息" else "图片消息", color = Sub, fontSize = 10.sp)
+                    message.type == "IMAGE" -> {
+                        if (mediaPreviewBitmap != null) {
+                            Image(
+                                bitmap = mediaPreviewBitmap!!.asImageBitmap(),
+                                contentDescription = "聊天图片",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.padding(3.dp).width(220.dp).height(190.dp).clip(RoundedCornerShape(11.dp))
+                            )
+                        } else {
+                            Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("▧", color = Color(0xFF8DC6FF), fontSize = 24.sp)
+                                Spacer(Modifier.width(9.dp))
+                                Column {
+                                    Text(if (mediaLoading) "图片加载中…" else if (mediaLoadError.isNotBlank()) "图片加载失败，点击重试" else "图片消息", color = Ink, fontSize = 13.sp)
+                                    if (mediaLoadError.isNotBlank()) Text(mediaLoadError, color = Sub, fontSize = 10.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                    message.type == "VIDEO" -> {
+                        Box(
+                            Modifier.padding(3.dp).width(220.dp).height(150.dp)
+                                .clip(RoundedCornerShape(11.dp)).background(Color(0xFF151B20)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (mediaPreviewBitmap != null) {
+                                Image(
+                                    bitmap = mediaPreviewBitmap!!.asImageBitmap(),
+                                    contentDescription = "视频封面",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text(if (mediaLoading) "视频加载中…" else if (mediaLoadError.isNotBlank()) "视频加载失败" else "视频消息", color = Sub, fontSize = 12.sp)
+                            }
+                            Box(Modifier.size(44.dp).background(Color(0xB8000000), CircleShape), contentAlignment = Alignment.Center) {
+                                Text("▶", color = Color.White, fontSize = 19.sp)
+                            }
+                            Text(
+                                "点击播放",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
+                                    .background(Color(0x99000000), RoundedCornerShape(5.dp)).padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
                         }
                     }
                     else -> {
@@ -5293,6 +5469,42 @@ private fun MessageBubble(
             Avatar(ownName, 34, Color(0xFFD7C6B9), imageUrl = ownAvatarUrl, accessToken = accessToken)
         } else if (multiSelectMode) {
             Checkbox(checked = checked, onCheckedChange = { onToggleSelected() }, modifier = Modifier.size(32.dp))
+        }
+    }
+    if (showMediaViewer) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { showMediaViewer = false }) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = Color(0xFF080B0E),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                if (message.type == "IMAGE" && mediaPreviewBitmap != null) {
+                    Image(
+                        bitmap = mediaPreviewBitmap!!.asImageBitmap(),
+                        contentDescription = "图片预览",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 650.dp).clickable { showMediaViewer = false }
+                    )
+                } else {
+                    val playableFile = mediaPreviewFile
+                    if (playableFile != null) {
+                        AndroidView(
+                            factory = { viewContext ->
+                                android.widget.VideoView(viewContext).apply {
+                                    setVideoPath(playableFile.absolutePath)
+                                    setMediaController(android.widget.MediaController(viewContext))
+                                    setOnPreparedListener { player -> player.start() }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(320.dp)
+                        )
+                    } else {
+                        Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                            Text("视频正在准备，请稍候", color = Color.White, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 }
