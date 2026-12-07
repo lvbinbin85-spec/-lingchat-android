@@ -46,6 +46,22 @@ The app must not assume the allowance is unlimited, per-user, or a provider-enfo
 9. Test Wi-Fi/mobile handoff, UDP-restricted networks, temporary packet loss, background/lock-screen behavior, and real devices on China Mobile, China Unicom, China Telecom, and China Broadcasting Network (中国广电), where available. Record actual results; do not claim universal coverage without measurements.
 10. Generate the release APK only after the user confirms all development work is complete.
 
+## Current backend scaffolding
+
+The API now has authenticated Cloudflare Realtime session primitives for accepted one-to-one participants:
+- `POST /v1/calls/:callId/sfu/session` with `purpose: "publish"` or `"subscribe"` creates and records a participant-owned SFU session.
+- `POST /v1/calls/:callId/sfu/publish` registers the participant's microphone/camera offer and returns the SFU answer.
+- `POST /v1/calls/:callId/sfu/subscribe` requests the accepted friend's published audio (and video for video calls) and returns the SFU offer.
+- `POST /v1/calls/:callId/sfu/renegotiate` submits the endpoint's answer to complete an SFU-offer exchange.
+
+Backend-only environment variables:
+- `CLOUDFLARE_REALTIME_APP_ID`
+- `CLOUDFLARE_REALTIME_APP_SECRET`
+
+The App Secret must exist only in the backend secret store. Do not add it to Android build configuration, source control, or logs.
+
+These endpoints are scaffolding, not a completed call path. The Android app still uses LiveKit `RoomScope` for the active media UI, and call creation/capability selection has not yet been switched to Cloudflare. Do not advertise Cloudflare calls as available until the native Android PeerConnection flow consumes these endpoints and real two-device media is verified.
+
 ## Mainland China connectivity qualification
 
 Cloudflare Realtime SFU uses WebRTC and ICE. STUN helps discover network paths; TURN may be needed where direct UDP connectivity fails. Cloudflare's global edge does not guarantee every mainland-China carrier/network path will connect reliably. Treat China Mobile, China Unicom, China Telecom, China Broadcasting Network, Wi-Fi, and restrictive networks as real-device test cases, not guaranteed coverage.
