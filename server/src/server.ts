@@ -1077,18 +1077,6 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
       });
     }
 
-    if (transport === "P2P") {
-      return reply.code(201).send({
-        callId: call.callId,
-        transport,
-        signalingUrl: process.env.RTC_SIGNALING_URL,
-        signalToken: createP2pSignalTicket(call, caller.userId, primaryInvitee.userId),
-        iceServers: getRtcIceServers(),
-        mediaType: call.mediaType,
-        status: call.status
-      });
-    }
-
     const token = await createLiveKitParticipantToken(call, caller.userId, caller.user.displayName);
     return reply.code(201).send({
       callId: call.callId,
