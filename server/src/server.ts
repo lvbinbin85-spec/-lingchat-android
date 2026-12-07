@@ -1037,6 +1037,96 @@ app.post("/v1/calls/:callId/sfu/session", async (request, reply) => {
   }
 });
 
+const cloudflarePublishSchema = z.object({
+  sessionId: z.string().min(1).max(256),
+  sessionDescription: z.object({ type: z.literal("offer"), sdp: z.string().min(1).max(60000) }),
+  tracks: z.array(z.object({ mid: z.string().min(1).max(32), trackName: z.enum(["microphone", "camera"]) })).min(1).max(2)
+}).refine((value) => new Set(value.tracks.map((track) => track.trackName)).size === value.tracks.length, { message: "Track names must be unique" });
+
+app.post("/v1/calls/:callId/sfu/publish", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = cloudflarePublishSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_SFU_PUBLICATION" });
+  const callId = (request.params as { callId: string }).callId;
+  const call = activeRtcCalls.get(callId);
+  if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND" });
+  const participant = call.participants.find((entry) => entry.userId === userId);
+  if (!participant || participant.status !== "ACCEPTED") return reply.code(403).send({ error: "NOT_ACCEPTED_PARTICIPANT" });
+  if (participant.cloudflarePublishSessionId !== parsed.data.sessionId) return reply.code(403).send({ error: "SFU_SESSION_NOT_OWNED_BY_PARTICIPANT" });
+  if (parsed.data.tracks.some((track) => track.trackName === "camera") && call.mediaType !== "VIDEO") return reply.code(400).send({ error: "CAMERA_NOT_ALLOWED_FOR_AUDIO_CALL" });
+  try {
+    const result = await cloudflareRealtimeRequest<{ sessionDescription?: { type?: string; sdp?: string }; tracks?: Array<{ mid?: string; trackName?: string; errorCode?: string }> }>("/sessions/" + encodeURIComponent(parsed.data.sessionId) + "/tracks/new", {
+      method: "POST",
+      body: { sessionDescription: parsed.data.sessionDescription, tracks: parsed.data.tracks.map((track) => ({ location: "local", mid: track.mid, trackName: track.trackName })) }
+    });
+    if (result.sessionDescription?.type !== "answer" || !result.sessionDescription.sdp) throw new Error("CLOUDFLARE_REALTIME_PUBLICATION_ANSWER_MISSING");
+    const outcomes = result.tracks ?? [];
+    if (outcomes.some((track) => track.errorCode) || outcomes.length !== parsed.data.tracks.length) {
+      request.log.warn({ callId, userId }, "Cloudflare publication partially failed");
+      return reply.code(502).send({ error: "CLOUDFLARE_REALTIME_TRACK_PUBLICATION_FAILED" });
+    }
+    if (parsed.data.tracks.some((track) => track.trackName === "microphone")) participant.cloudflareAudioTrackName = "microphone";
+    if (parsed.data.tracks.some((track) => track.trackName === "camera")) participant.cloudflareVideoTrackName = "camera";
+    await persistRtcCall(call);
+    return { sessionDescription: result.sessionDescription, tracks: outcomes.map((track) => ({ mid: track.mid, trackName: track.trackName })) };
+  } catch (error) {
+    request.log.error({ error, callId, userId }, "Cloudflare Realtime publication failed");
+    return reply.code(503).send({ error: "CLOUDFLARE_REALTIME_PUBLICATION_FAILED" });
+  }
+});
+
+const cloudflareSubscribeSchema = z.object({ sessionId: z.string().min(1).max(256) });
+
+app.post("/v1/calls/:callId/sfu/subscribe", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = cloudflareSubscribeSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_SFU_SUBSCRIPTION" });
+  const callId = (request.params as { callId: string }).callId;
+  const call = activeRtcCalls.get(callId);
+  if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND" });
+  const participant = call.participants.find((entry) => entry.userId === userId);
+  const peer = call.participants.find((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
+  if (!participant || participant.status !== "ACCEPTED") return reply.code(403).send({ error: "NOT_ACCEPTED_PARTICIPANT" });
+  if (participant.cloudflareSubscribeSessionId !== parsed.data.sessionId) return reply.code(403).send({ error: "SFU_SESSION_NOT_OWNED_BY_PARTICIPANT" });
+  if (!peer?.cloudflarePublishSessionId || !peer.cloudflareAudioTrackName) return reply.code(409).send({ error: "REMOTE_AUDIO_PUBLICATION_NOT_READY" });
+  const tracks = [{ location: "remote", sessionId: peer.cloudflarePublishSessionId, trackName: peer.cloudflareAudioTrackName }];
+  if (call.mediaType === "VIDEO" && peer.cloudflareVideoTrackName) tracks.push({ location: "remote", sessionId: peer.cloudflarePublishSessionId, trackName: peer.cloudflareVideoTrackName });
+  try {
+    const result = await cloudflareRealtimeRequest<{ sessionDescription?: { type?: string; sdp?: string }; requiresImmediateRenegotiation?: boolean; tracks?: Array<{ mid?: string; trackName?: string; errorCode?: string }> }>("/sessions/" + encodeURIComponent(parsed.data.sessionId) + "/tracks/new", { method: "POST", body: { tracks } });
+    if (result.sessionDescription?.type !== "offer" || !result.sessionDescription.sdp) throw new Error("CLOUDFLARE_REALTIME_SUBSCRIPTION_OFFER_MISSING");
+    const outcomes = result.tracks ?? [];
+    if (outcomes.some((track) => track.errorCode) || outcomes.length !== tracks.length) return reply.code(502).send({ error: "CLOUDFLARE_REALTIME_TRACK_SUBSCRIPTION_FAILED" });
+    return { sessionDescription: result.sessionDescription, requiresImmediateRenegotiation: result.requiresImmediateRenegotiation ?? true, tracks: outcomes.map((track) => ({ mid: track.mid, trackName: track.trackName })) };
+  } catch (error) {
+    request.log.error({ error, callId, userId }, "Cloudflare Realtime subscription failed");
+    return reply.code(503).send({ error: "CLOUDFLARE_REALTIME_SUBSCRIPTION_FAILED" });
+  }
+});
+
+const cloudflareRenegotiateSchema = z.object({ sessionId: z.string().min(1).max(256), sessionDescription: z.object({ type: z.literal("answer"), sdp: z.string().min(1).max(60000) }) });
+
+app.post("/v1/calls/:callId/sfu/renegotiate", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = cloudflareRenegotiateSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_SFU_ANSWER" });
+  const callId = (request.params as { callId: string }).callId;
+  const call = activeRtcCalls.get(callId);
+  if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND" });
+  const participant = call.participants.find((entry) => entry.userId === userId);
+  if (!participant || participant.status !== "ACCEPTED") return reply.code(403).send({ error: "NOT_ACCEPTED_PARTICIPANT" });
+  if (![participant.cloudflarePublishSessionId, participant.cloudflareSubscribeSessionId].includes(parsed.data.sessionId)) return reply.code(403).send({ error: "SFU_SESSION_NOT_OWNED_BY_PARTICIPANT" });
+  try {
+    const result = await cloudflareRealtimeRequest<{ ok?: boolean }>("/sessions/" + encodeURIComponent(parsed.data.sessionId) + "/renegotiate", { method: "PUT", body: { sessionDescription: parsed.data.sessionDescription } });
+    return { ok: true, result };
+  } catch (error) {
+    request.log.error({ error, callId, userId }, "Cloudflare Realtime renegotiation failed");
+    return reply.code(503).send({ error: "CLOUDFLARE_REALTIME_RENEGOTIATION_FAILED" });
+  }
+});
+
 app.post("/v1/calls/:callId/reconnect", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
