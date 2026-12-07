@@ -384,6 +384,8 @@ private fun XiaXiaoJiApp() {
     var moments by remember(storagePrefix) { mutableStateOf(loadMoments(prefs, storagePrefix + "_moments")) }
     var syncMessage by remember { mutableStateOf("正在连接实时消息…") }
     val realtimeEvents = remember { kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 128) }
+    val latestActiveCall by rememberUpdatedState(activeCall)
+    val latestIncomingCall by rememberUpdatedState(incomingCall)
     LaunchedEffect(realtimeEvents, signedIn.userId) {
         realtimeEvents.collect { raw ->
             val event = runCatching { JSONObject(raw) }.getOrNull() ?: return@collect
@@ -391,7 +393,7 @@ private fun XiaXiaoJiApp() {
                 "call.invite" -> {
                     val callId = event.optString("callId")
                     val conversationId = event.optString("conversationId")
-                    if (callId.isNotBlank() && conversationId.isNotBlank() && activeCall == null) {
+                    if (callId.isNotBlank() && conversationId.isNotBlank() && latestActiveCall == null) {
                         incomingCall = IncomingCall(
                             callId = callId,
                             conversationId = conversationId,
@@ -401,19 +403,19 @@ private fun XiaXiaoJiApp() {
                     }
                 }
                 "call.accepted" -> {
-                    if (event.optString("callId") == activeCall?.callId) {
+                    if (event.optString("callId") == latestActiveCall?.callId) {
                         activeCall = activeCall?.copy(status = "connected")
                     }
                 }
                 "call.rejected" -> {
-                    if (event.optString("callId") == activeCall?.callId) {
+                    if (event.optString("callId") == latestActiveCall?.callId) {
                         activeCall = null
                         callNotice = "对方暂时无法接听"
                     }
                 }
                 "call.ended" -> {
                     val id = event.optString("callId")
-                    if (id == activeCall?.callId) {
+                    if (id == latestActiveCall?.callId) {
                         activeCall = null
                         callNotice = when (event.optString("reason")) {
                             "no_answer" -> "对方暂时没有接听"
@@ -421,7 +423,7 @@ private fun XiaXiaoJiApp() {
                             else -> "通话已结束"
                         }
                     }
-                    if (id == incomingCall?.callId) incomingCall = null
+                    if (id == latestIncomingCall?.callId) incomingCall = null
                 }
             }
         }
