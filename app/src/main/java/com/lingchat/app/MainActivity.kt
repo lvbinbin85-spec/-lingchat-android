@@ -3937,45 +3937,7 @@ private fun ChatScreen(
                                     true
                                 }
                                 MotionEvent.ACTION_MOVE -> {
-                                    if (contextMessage != null && chatRootSize.width > 0 && chatRootSize.height > 0) {
-        val target = contextMessage!!
-        val isCallMenu = target.type.startsWith("CALL_")
-        val menuWidth = if (isCallMenu) 232.dp else 336.dp
-        val menuHeight = when { isCallMenu -> 78.dp; contextMoreExpanded -> 178.dp; else -> 124.dp }
-        val menuWidthPx = with(density) { menuWidth.toPx() }
-        val menuHeightPx = with(density) { menuHeight.toPx() }
-        val edgePx = with(density) { 8.dp.toPx() }
-        val safeTopPx = with(density) { 62.dp.toPx() }
-        val safeBottomPx = with(density) { 142.dp.toPx() }
-        val showAbove = contextRect.top > menuHeightPx + safeTopPx + with(density) { 16.dp.toPx() }
-        val maxX = (chatRootSize.width - menuWidthPx - edgePx).coerceAtLeast(edgePx)
-        val menuX = (contextRect.center.x - menuWidthPx / 2f).coerceIn(edgePx, maxX)
-        val maxY = (chatRootSize.height - menuHeightPx - safeBottomPx).coerceAtLeast(safeTopPx)
-        val wantedY = if (showAbove) contextRect.top - menuHeightPx - edgePx else contextRect.bottom + edgePx
-        val menuY = wantedY.coerceIn(safeTopPx, maxY)
-        Box(Modifier.fillMaxSize().background(Color(0x66000000)).clickable { closeMessageMenu() })
-        Box(
-            Modifier.offset { IntOffset(contextRect.left.toInt(), contextRect.top.toInt()) }
-                .width(with(density) { contextRect.width.toDp() })
-                .height(with(density) { contextRect.height.toDp() })
-                .background(Color(0x447BC8FF), RoundedCornerShape(14.dp))
-        )
-        AnimatedVisibility(
-            visible = true,
-            enter = fadeIn() + scaleIn(),
-            exit = fadeOut() + scaleOut(),
-            modifier = Modifier.offset { IntOffset(menuX.toInt(), menuY.toInt()) }.width(menuWidth)
-        ) {
-            ChatFloatingMenu(
-                message = target,
-                expanded = contextMoreExpanded,
-                pointerAtTop = !showAbove,
-                onExpand = { contextMoreExpanded = !contextMoreExpanded },
-                onAction = { action -> runMessageMenuAction(action, target) }
-            )
-        }
-    }
-    if (isRecording) {
+                                    if (isRecording) {
                                         val density = context.resources.displayMetrics.density
                                         val horizontalTravel = event.rawX - voiceTouchStartX
                                         voiceGestureMode = when {
@@ -4184,6 +4146,53 @@ private fun ChatScreen(
             )
         }
 
+    }
+    if (contextMessage != null && chatRootSize.width > 0 && chatRootSize.height > 0) {
+        val target = contextMessage!!
+        val isCallMenu = target.type.startsWith("CALL_")
+        val menuWidth = if (isCallMenu) 232.dp else if (target.type == "VOICE") 296.dp else 336.dp
+        val menuHeight = when {
+            isCallMenu -> 78.dp
+            contextMoreExpanded -> 178.dp
+            else -> 124.dp
+        }
+        val menuWidthPx = with(density) { menuWidth.toPx() }
+        val menuHeightPx = with(density) { menuHeight.toPx() }
+        val edgePx = with(density) { 8.dp.toPx() }
+        val safeTopPx = with(density) { 62.dp.toPx() }
+        val safeBottomPx = with(density) { 142.dp.toPx() }
+        val availableWidth = (chatRootSize.width - edgePx * 2).coerceAtLeast(1f)
+        val actualMenuWidthPx = minOf(menuWidthPx, availableWidth)
+        val showAbove = contextRect.top > menuHeightPx + safeTopPx + with(density) { 16.dp.toPx() }
+        val maxX = (chatRootSize.width - actualMenuWidthPx - edgePx).coerceAtLeast(edgePx)
+        val menuX = (contextRect.center.x - actualMenuWidthPx / 2f).coerceIn(edgePx, maxX)
+        val maxY = (chatRootSize.height - menuHeightPx - safeBottomPx).coerceAtLeast(safeTopPx)
+        val wantedY = if (showAbove) contextRect.top - menuHeightPx - edgePx else contextRect.bottom + edgePx
+        val menuY = wantedY.coerceIn(safeTopPx, maxY)
+        Box(Modifier.fillMaxSize().background(Color(0x66000000)).clickable { closeMessageMenu() })
+        Box(
+            Modifier.offset { IntOffset(contextRect.left.toInt(), contextRect.top.toInt()) }
+                .width(with(density) { contextRect.width.toDp() })
+                .height(with(density) { contextRect.height.toDp() })
+                .background(Color(0x447BC8FF), RoundedCornerShape(14.dp))
+        )
+        AnimatedVisibility(
+            visible = true,
+            enter = fadeIn() + scaleIn(),
+            exit = fadeOut() + scaleOut(),
+            modifier = Modifier.offset { IntOffset(menuX.toInt(), menuY.toInt()) }
+                .width(with(density) { actualMenuWidthPx.toDp() })
+        ) {
+            ChatFloatingMenu(
+                message = target,
+                expanded = contextMoreExpanded,
+                pointerAtTop = !showAbove,
+                speakerMode = speakerMode,
+                voiceSpeed = voiceSpeed,
+                onExpand = { contextMoreExpanded = !contextMoreExpanded },
+                onAction = { action -> runMessageMenuAction(action, target) }
+            )
+        }
     }
     if (isRecording) {
         VoiceRecordingOverlay(
