@@ -123,6 +123,14 @@ jobs:
           curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations" \
             -H "Authorization: Bearer $second_token" | jq --arg id "$conversation_id" -e 'any(.conversations[]; .id == $id and .unreadCount == 0)'
 
+          # Regression guard: API and PostgreSQL enum both accept VIDEO messages.
+          video_message=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d '{"content":"[[media:users/first/video.mp4|video.mp4]]","type":"VIDEO"}')
+          printf '%s' "$video_message" | jq -e '.message.type == "VIDEO"'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $second_token" | jq -e 'any(.messages[]; .type == "VIDEO" and (.content | contains("video.mp4")))'
+
           echo "FIRST_TOKEN=$first_token" >> "$GITHUB_ENV"
           echo "FIRST_ID=$first_id" >> "$GITHUB_ENV"
           echo "SECOND_TOKEN=$second_token" >> "$GITHUB_ENV"
