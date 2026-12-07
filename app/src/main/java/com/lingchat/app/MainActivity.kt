@@ -1461,7 +1461,8 @@ private fun MessagesHeader(
                 DropdownMenuItem(text = { Text("设置") }, onClick = { menuExpanded = false; onOpenSettings() })
             }
         }
-    }    if (showStatusSheet) {
+    }
+    if (showStatusSheet) {
         PresenceStatusSheet(
             currentStatus = presenceStatus,
             customPresenceText = customPresenceText,
