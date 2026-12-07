@@ -100,7 +100,13 @@ class MainActivity : ComponentActivity() {
                     onBackground = Ink
                 )
             ) {
-                XiaXiaoJiApp()
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(AppBg)
+                        .safeDrawingPadding()
+                ) {
+                    XiaXiaoJiApp()
+                }
             }
         }
     }
@@ -554,7 +560,6 @@ private fun XiaXiaoJiApp() {
                 val updated = signedIn.copy(displayName = name, bio = bio, avatarUrl = avatarUrl)
                 saveCloudSession(prefs, updated)
                 activeAccount = updated
-                detailTitle = null
             }
         )
         detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
@@ -3399,7 +3404,7 @@ private fun ProfileEditorScreen(
     var saving by remember { mutableStateOf(false) }
     var uploadingAvatar by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
-    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) {
             if (!uploadingAvatar && !saving) notice = "未选择图片"
         } else if (!uploadingAvatar && !saving) {
