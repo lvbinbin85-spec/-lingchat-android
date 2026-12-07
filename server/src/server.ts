@@ -163,8 +163,15 @@ async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
   }));
 }
 
+function cloudflareRealtimeEnabled() {
+  // Explicit "false" is an emergency cost-control switch. It defaults on
+  // for backwards compatibility when the credentials are provisioned.
+  return process.env.CLOUDFLARE_REALTIME_ENABLED !== "false";
+}
+
 function cloudflareRealtimeIsConfigured() {
-  return Boolean(process.env.CLOUDFLARE_REALTIME_APP_ID && process.env.CLOUDFLARE_REALTIME_APP_SECRET);
+  return cloudflareRealtimeEnabled() &&
+    Boolean(process.env.CLOUDFLARE_REALTIME_APP_ID && process.env.CLOUDFLARE_REALTIME_APP_SECRET);
 }
 
 function cloudflareTurnIsConfigured() {
@@ -203,6 +210,7 @@ async function cloudflareRealtimeRequest<T>(
 ): Promise<T> {
   const appId = process.env.CLOUDFLARE_REALTIME_APP_ID;
   const appSecret = process.env.CLOUDFLARE_REALTIME_APP_SECRET;
+  if (!cloudflareRealtimeEnabled()) throw new Error("CLOUDFLARE_REALTIME_DISABLED");
   if (!appId || !appSecret) throw new Error("CLOUDFLARE_REALTIME_NOT_CONFIGURED");
   const response = await fetch("https://rtc.live.cloudflare.com/v1/apps/" + encodeURIComponent(appId) + path, {
     method: init.method ?? "GET",
@@ -404,6 +412,28 @@ function notifyRtcCallEnded(call: ActiveRtcCall, reason: string) {
     sendRealtimeEvent(participant.userId, { type: "call.ended", callId: call.callId, reason });
   }
 }
+
+// When the operator disables Cloudflare Realtime, stop active Cloudflare calls
+// as well as rejecting new SFU API operations. Clients close their local
+// PeerConnections after receiving call.ended.
+let cloudflareDisableSweepRunning = false;
+const cloudflareDisableSweep = setInterval(() => {
+  if (cloudflareRealtimeEnabled() || cloudflareDisableSweepRunning) return;
+  cloudflareDisableSweepRunning = true;
+  void (async () => {
+    try {
+      for (const call of [...activeRtcCalls.values()]) {
+        if (call.transport !== "CLOUDFLARE") continue;
+        notifyRtcCallEnded(call, "service_disabled");
+        await clearRtcCall(call.callId);
+        app.log.warn({ callId: call.callId }, "Cloudflare Realtime call stopped by cost-control switch");
+      }
+    } finally {
+      cloudflareDisableSweepRunning = false;
+    }
+  })().catch((error) => app.log.error({ error }, "Cloudflare Realtime disable sweep failed"));
+}, 15000);
+cloudflareDisableSweep.unref?.();
 
 function notifyRtcCallParticipants(
   call: ActiveRtcCall,
@@ -1050,6 +1080,9 @@ app.get("/v1/calls/:callId/sfu/ice-servers", async (request, reply) => {
   const participant = call.participants.find((entry) => entry.userId === userId);
   if (!participant || participant.status !== "ACCEPTED" || call.status !== "ACCEPTED" || call.transport !== "CLOUDFLARE") {
     return reply.code(403).send({ error: "NOT_ACCEPTED_CLOUDFLARE_PARTICIPANT" });
+  }
+  if (!cloudflareRealtimeEnabled()) {
+    return reply.code(503).send({ error: "CLOUDFLARE_REALTIME_DISABLED" });
   }
   if (!cloudflareTurnIsConfigured()) {
     return {
