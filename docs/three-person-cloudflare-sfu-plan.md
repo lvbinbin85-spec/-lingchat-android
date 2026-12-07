@@ -51,6 +51,7 @@ The app must not assume the allowance is unlimited, per-user, or a provider-enfo
 The API now has authenticated Cloudflare Realtime session primitives for accepted one-to-one participants:
 - `POST /v1/calls/:callId/sfu/session` with `purpose: "publish"` or `"subscribe"` creates and records a participant-owned SFU session.
 - `POST /v1/calls/:callId/sfu/publish` registers the participant's microphone/camera offer and returns the SFU answer.
+- `GET /v1/calls/:callId/sfu/remote-publication` exposes only the accepted friend's authorized publisher session and track names.
 - `POST /v1/calls/:callId/sfu/subscribe` requests the accepted friend's published audio (and video for video calls) and returns the SFU offer.
 - `POST /v1/calls/:callId/sfu/renegotiate` submits the endpoint's answer to complete an SFU-offer exchange.
 
