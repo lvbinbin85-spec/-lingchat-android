@@ -3335,7 +3335,7 @@ private fun ChatScreen(
                     val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
                     val fileName = uri.lastPathSegment?.substringAfterLast("/")?.take(100)?.ifBlank { "attachment" } ?: "attachment"
                     val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("无法读取所选文件") }
-                    if (bytes.isEmpty() || bytes.size > 20 * 1024 * 1024) throw IllegalStateException("文件为空或超过 20MB")
+                    if (bytes.isEmpty() || bytes.size > 100 * 1024 * 1024) throw IllegalStateException("文件为空或超过 100MB")
                     val allowed = setOf("image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif", "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "video/mp4", "video/quicktime", "video/webm", "video/3gpp", "video/3gpp2", "video/x-matroska", "application/pdf", "text/plain")
                     if (mime !in allowed) throw IllegalStateException("暂不支持该文件格式")
                     val signed = cloudRequest("/v1/media/upload-url", session.accessToken, "POST", JSONObject().put("fileName", fileName).put("contentType", mime).put("size", bytes.size))
@@ -3354,7 +3354,12 @@ private fun ChatScreen(
                             if (connection.responseCode !in 200..299) throw IllegalStateException("文件上传失败")
                         } finally { connection.disconnect() }
                     }
-                    val kind = if (mime.startsWith("image/")) "IMAGE" else if (mime.startsWith("audio/")) "VOICE" else "FILE"
+                    val kind = when {
+                        mime.startsWith("image/") -> "IMAGE"
+                        mime.startsWith("video/") -> "VIDEO"
+                        mime.startsWith("audio/") -> "VOICE"
+                        else -> "FILE"
+                    }
                     val label = when (kind) { "IMAGE" -> "图片"; "VOICE" -> "语音"; else -> "文件" }
                     val messageText = "$label：$fileName"
                     pendingText = messageText
@@ -5375,7 +5380,7 @@ private fun MessageBubble(
                             Image(
                                 bitmap = mediaPreviewBitmap!!.asImageBitmap(),
                                 contentDescription = "聊天图片",
-                                contentScale = ContentScale.Crop,
+                                contentScale = ContentScale.Fit,
                                 modifier = Modifier.padding(3.dp).width(220.dp).height(190.dp).clip(RoundedCornerShape(11.dp))
                             )
                         } else {
