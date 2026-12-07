@@ -1737,7 +1737,7 @@ app.get("/v1/ai/capabilities", async (request, reply) => {
     aiVideo: process.env.AGNES_VIDEO_ENABLED === "true" && hasAgnes && hasStorage,
     payments: false,
     pushNotifications: firebasePushIsConfigured(),
-    voiceVideoCalls: false,
+    voiceVideoCalls: liveKitIsConfigured(),
     smsOtp: false
   } };
 });
