@@ -365,7 +365,7 @@ jobs:
           printf "%s" "$third_call" | jq -e '.transport == "P2P" and (.signalToken | length > 20) and .participantCount == 1'
           third_call_id=$(printf "%s" "$third_call" | jq -r .callId)
           third_accepted=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$third_call_id/accept" -H "Authorization: Bearer $third_token" -H "Content-Type: application/json" -d "{}")
-          printf "%s" "$third_accepted" | jq -e '.transport == "LIVEKIT" and .participantCount == 2'
+          printf "%s" "$third_accepted" | jq -e '.transport == "P2P" and (.signalToken | length > 20) and .participantCount == 2'
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$third_call_id/end" -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{}" | jq -e '.ok == true'
           # Group chats remain available, but voice/video calls are strictly one-to-one.
           group=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/conversations -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "$(jq -nc --arg a "$second_id" --arg b "$third_id" '{participantIds:[$a,$b],title:"好友群聊测试"}')")
@@ -423,9 +423,8 @@ jobs:
           kill "$api_pid"
           wait "$api_pid" 2>/dev/null || true
           CLOUDFLARE_REALTIME_ENABLED=false \
-          LIVEKIT_URL=wss://livekit.example.test \
-          LIVEKIT_API_KEY=ci-livekit-api-key \
-          LIVEKIT_API_SECRET=ci-only-livekit-secret-with-more-than-thirty-two-characters \
+          RTC_SIGNALING_URL=https://xiaxiaoji-rtc-signal.example.workers.dev \
+          RTC_SIGNALING_JWT_SECRET=ci-only-rtc-signal-secret-with-more-than-thirty-two-characters \
           PORT=8083 \
           npm start > /tmp/xiaxiaoji-cloudflare-disabled-api.log 2>&1 &
           disabled_api_pid=$!
