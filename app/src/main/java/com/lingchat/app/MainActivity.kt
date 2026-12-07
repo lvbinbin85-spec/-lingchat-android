@@ -996,18 +996,16 @@ private fun MessagesHeader(displayName: String, avatarUrl: String?, accessToken:
         Modifier.fillMaxWidth().background(AppBg).padding(horizontal = 17.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(displayName, 42, Color(0xFF347A68), imageUrl = avatarUrl, accessToken = accessToken)
+        Box(
+            Modifier.size(46.dp).clip(CircleShape).clickable(onClick = onOpenProfile),
+            contentAlignment = Alignment.Center
+        ) {
+            Avatar(displayName, 42, Color(0xFF347A68), imageUrl = avatarUrl, accessToken = accessToken)
+        }
         Spacer(Modifier.width(11.dp))
         Column(Modifier.weight(1f)) {
             Text("夏小集", color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
             Text("消息 · 和朋友保持联系", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
-        }
-        Box(
-            Modifier.size(42.dp).background(PanelRaised, RoundedCornerShape(14.dp))
-                .clickable(onClick = onOpenProfile),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("☰", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -3401,11 +3399,8 @@ private fun ProfileEditorScreen(
     var saving by remember { mutableStateOf(false) }
     var uploadingAvatar by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
-    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null && !uploadingAvatar && !saving) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
             scope.launch {
                 uploadingAvatar = true
                 notice = "正在处理头像图片…"
@@ -3483,20 +3478,26 @@ private fun ProfileEditorScreen(
             Modifier.fillMaxWidth().weight(1f).background(White).padding(horizontal = 18.dp, vertical = 16.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Avatar(
-                    displayName,
-                    76,
-                    avatarColor(session.userId),
-                    imageUrl = avatarUrl,
-                    accessToken = session.accessToken,
-                    bitmapOverride = selectedAvatar
-                )
+                Box(
+                    Modifier.size(84.dp).clip(CircleShape)
+                        .clickable(enabled = !uploadingAvatar && !saving) { avatarPicker.launch("image/*") },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Avatar(
+                        displayName,
+                        76,
+                        avatarColor(session.userId),
+                        imageUrl = avatarUrl,
+                        accessToken = session.accessToken,
+                        bitmapOverride = selectedAvatar
+                    )
+                }
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
                     Text(displayName.ifBlank { "夏小集用户" }, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Text("更换头像，让好友更容易认出你", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(enabled = !uploadingAvatar && !saving, onClick = { avatarPicker.launch(arrayOf("image/*")) }) {
+                        TextButton(enabled = !uploadingAvatar && !saving, onClick = { avatarPicker.launch("image/*") }) {
                             Text(if (uploadingAvatar) "上传中…" else "更换头像")
                         }
                         if (avatarUrl != null || selectedAvatar != null) {
