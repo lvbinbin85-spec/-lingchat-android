@@ -392,6 +392,18 @@ private fun XiaXiaoJiApp() {
     val realtimeEvents = remember { kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 128) }
     val latestActiveCall by rememberUpdatedState(activeCall)
     val latestIncomingCall by rememberUpdatedState(incomingCall)
+    LaunchedEffect(activeCall?.callId, activeCall?.mediaType, activeCall?.title) {
+        val serviceIntent = Intent(context, CallForegroundService::class.java)
+        val call = activeCall
+        if (call == null) {
+            context.stopService(serviceIntent)
+        } else {
+            serviceIntent.putExtra(CallForegroundService.EXTRA_TITLE, call.title)
+            serviceIntent.putExtra(CallForegroundService.EXTRA_MEDIA_TYPE, call.mediaType)
+            runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
+                .onFailure { callNotice = "系统未能启动通话常驻通知：${it.message ?: "请检查应用权限"}" }
+        }
+    }
     LaunchedEffect(realtimeEvents, signedIn.userId) {
         realtimeEvents.collect { raw ->
             val event = runCatching { JSONObject(raw) }.getOrNull() ?: return@collect
