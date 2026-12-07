@@ -892,6 +892,10 @@ private fun XiaXiaoJiApp() {
                             onSearchResult = { activeChat = it },
                             onNewChat = { selectedTab = MainTab.Contacts },
                             onOpenProfile = { detailTitle = "个人资料" },
+                            onOpenFavorites = { detailTitle = "收藏" },
+                            onOpenSettings = { detailTitle = "设置" },
+                            onOpenQrScan = { detailTitle = "扫一扫" },
+                            onOpenMyQr = { detailTitle = "我的二维码" },
                             notice = syncMessage
                         )
                         MainTab.Contacts -> ContactsScreen(
@@ -1344,7 +1348,17 @@ private fun LocalPreviewNote() {
 }
 
 @Composable
-private fun MessagesHeader(displayName: String, avatarUrl: String?, accessToken: String, onOpenProfile: () -> Unit) {
+private fun MessagesHeader(
+    displayName: String,
+    avatarUrl: String?,
+    accessToken: String,
+    onOpenProfile: () -> Unit,
+    onOpenFavorites: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenQrScan: () -> Unit,
+    onOpenMyQr: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().background(AppBg).padding(horizontal = 17.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1359,6 +1373,22 @@ private fun MessagesHeader(displayName: String, avatarUrl: String?, accessToken:
         Column(Modifier.weight(1f)) {
             Text("夏小集", color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
             Text("消息 · 和朋友保持联系", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
+        }
+        Box {
+            Box(
+                Modifier.size(40.dp).clip(CircleShape).background(PanelRaised)
+                    .clickable { menuExpanded = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Text("＋", color = Ink, fontSize = 25.sp)
+            }
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                DropdownMenuItem(text = { Text("个人资料") }, onClick = { menuExpanded = false; onOpenProfile() })
+                DropdownMenuItem(text = { Text("我的收藏") }, onClick = { menuExpanded = false; onOpenFavorites() })
+                DropdownMenuItem(text = { Text("扫一扫") }, onClick = { menuExpanded = false; onOpenQrScan() })
+                DropdownMenuItem(text = { Text("我的二维码") }, onClick = { menuExpanded = false; onOpenMyQr() })
+                DropdownMenuItem(text = { Text("设置") }, onClick = { menuExpanded = false; onOpenSettings() })
+            }
         }
     }
 }
@@ -1400,6 +1430,10 @@ private fun MessagesScreen(
     onSearchResult: (Conversation) -> Unit,
     onNewChat: () -> Unit,
     onOpenProfile: () -> Unit,
+    onOpenFavorites: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenQrScan: () -> Unit,
+    onOpenMyQr: () -> Unit,
     notice: String
 ) {
     var query by remember { mutableStateOf("") }
@@ -1410,7 +1444,16 @@ private fun MessagesScreen(
     var messageSearchError by remember { mutableStateOf("") }
     val searchScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
-        MessagesHeader(displayName = session.displayName, avatarUrl = session.avatarUrl, accessToken = session.accessToken, onOpenProfile = onOpenProfile)
+        MessagesHeader(
+            displayName = session.displayName,
+            avatarUrl = session.avatarUrl,
+            accessToken = session.accessToken,
+            onOpenProfile = onOpenProfile,
+            onOpenFavorites = onOpenFavorites,
+            onOpenSettings = onOpenSettings,
+            onOpenQrScan = onOpenQrScan,
+            onOpenMyQr = onOpenMyQr
+        )
         Row(Modifier.fillMaxWidth().background(Color(0xFF1C2B26)).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(6.dp).background(Green, CircleShape))
             Spacer(Modifier.width(7.dp))
