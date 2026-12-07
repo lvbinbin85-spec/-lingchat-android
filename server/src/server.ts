@@ -11,6 +11,7 @@ import { z } from "zod";
 import { createHash, createHmac } from "node:crypto";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { AccessToken } from "livekit-server-sdk";
 
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? "0.0.0.0";
@@ -32,6 +33,66 @@ const prismaAdapter = new PrismaPg({
 const prisma = new PrismaClient({ adapter: prismaAdapter });
 const app = Fastify({ logger: true, bodyLimit: 1024 * 1024 });
 const connectedSockets = new Map<string, Set<{ send: (data: string) => void; readyState: number }>>();
+type ActiveRtcCall = {
+  callId: string;
+  conversationId: string;
+  callerId: string;
+  callerName: string;
+  calleeId: string;
+  calleeName: string;
+  mediaType: "AUDIO" | "VIDEO";
+  roomName: string;
+  status: "RINGING" | "ACCEPTED";
+};
+const activeRtcCalls = new Map<string, ActiveRtcCall>();
+const rtcCallTimeouts = new Map<string, NodeJS.Timeout>();
+
+function sendRealtimeEvent(userId: string, event: Record<string, unknown>) {
+  const sockets = connectedSockets.get(userId);
+  if (!sockets) return;
+  const payload = JSON.stringify(event);
+  for (const socket of sockets) {
+    if (socket.readyState === 1) socket.send(payload);
+  }
+}
+
+function liveKitIsConfigured() {
+  return Boolean(process.env.LIVEKIT_URL && process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API_SECRET);
+}
+
+async function createLiveKitParticipantToken(call: ActiveRtcCall, userId: string, displayName: string) {
+  const apiKey = process.env.LIVEKIT_API_KEY;
+  const apiSecret = process.env.LIVEKIT_API_SECRET;
+  if (!apiKey || !apiSecret || !process.env.LIVEKIT_URL) {
+    throw new Error("LIVEKIT_NOT_CONFIGURED");
+  }
+  const token = new AccessToken(apiKey, apiSecret, {
+    identity: userId,
+    name: displayName,
+    ttl: "1h"
+  });
+  token.addGrant({
+    roomJoin: true,
+    room: call.roomName,
+    canPublish: true,
+    canSubscribe: true,
+    canPublishData: true
+  });
+  return token.toJwt();
+}
+
+function clearRtcCall(callId: string) {
+  const timeout = rtcCallTimeouts.get(callId);
+  if (timeout) clearTimeout(timeout);
+  rtcCallTimeouts.delete(callId);
+  activeRtcCalls.delete(callId);
+}
+
+function notifyRtcCallEnded(call: ActiveRtcCall, reason: string) {
+  for (const userId of [call.callerId, call.calleeId]) {
+    sendRealtimeEvent(userId, { type: "call.ended", callId: call.callId, reason });
+  }
+}
 
 await app.register(helmet);
 await app.register(cors, {
@@ -582,6 +643,143 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
   return reply.code(201).send({
     message: { ...message, readByCount: 0, readRecipientCount: Math.max(members.length - 1, 0) }
   });
+});
+
+
+const startRtcCallSchema = z.object({
+  conversationId: z.string().cuid(),
+  mediaType: z.enum(["AUDIO", "VIDEO"])
+});
+
+app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  if (!liveKitIsConfigured()) {
+    return reply.code(503).send({
+      error: "RTC_NOT_CONFIGURED",
+      message: "实时通话服务尚未完成 LiveKit 服务端配置，请管理员配置 LIVEKIT_URL、LIVEKIT_API_KEY 和 LIVEKIT_API_SECRET。"
+    });
+  }
+  const parsed = startRtcCallSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_CALL", message: "通话参数无效。" });
+  const conversation = await prisma.conversation.findUnique({
+    where: { id: parsed.data.conversationId },
+    include: { members: { include: { user: { select: { id: true, displayName: true } } } } }
+  });
+  if (!conversation || conversation.isGroup || conversation.members.length !== 2) {
+    return reply.code(400).send({ error: "DIRECT_CALL_ONLY", message: "当前仅支持好友一对一通话。" });
+  }
+  const caller = conversation.members.find((member) => member.userId === userId);
+  const callee = conversation.members.find((member) => member.userId !== userId);
+  if (!caller || !callee) return reply.code(403).send({ error: "NOT_A_MEMBER" });
+  if (await isBlockedDirectMessage(userId, conversation.id)) {
+    return reply.code(403).send({ error: "CALL_BLOCKED", message: "你或对方已屏蔽此联系人，无法发起通话。" });
+  }
+  const alreadyCalling = [...activeRtcCalls.values()].some((call) =>
+    call.status === "RINGING" || call.status === "ACCEPTED"
+      ? [call.callerId, call.calleeId].includes(userId) || [call.callerId, call.calleeId].includes(callee.userId)
+      : false
+  );
+  if (alreadyCalling) return reply.code(409).send({ error: "CALL_BUSY", message: "你或好友正在另一通电话中。" });
+
+  const call: ActiveRtcCall = {
+    callId: crypto.randomUUID(),
+    conversationId: conversation.id,
+    callerId: userId,
+    callerName: caller.user.displayName,
+    calleeId: callee.userId,
+    calleeName: callee.user.displayName,
+    mediaType: parsed.data.mediaType,
+    roomName: "xiaxiaoji-" + crypto.randomUUID(),
+    status: "RINGING"
+  };
+  try {
+    const token = await createLiveKitParticipantToken(call, caller.userId, caller.user.displayName);
+    activeRtcCalls.set(call.callId, call);
+    const timeout = setTimeout(() => {
+      const current = activeRtcCalls.get(call.callId);
+      if (current?.status === "RINGING") {
+        notifyRtcCallEnded(current, "no_answer");
+        clearRtcCall(call.callId);
+      }
+    }, 45000);
+    timeout.unref?.();
+    rtcCallTimeouts.set(call.callId, timeout);
+    sendRealtimeEvent(callee.userId, {
+      type: "call.invite",
+      callId: call.callId,
+      conversationId: call.conversationId,
+      callerId: call.callerId,
+      callerName: call.callerName,
+      mediaType: call.mediaType
+    });
+    return reply.code(201).send({
+      callId: call.callId,
+      roomUrl: process.env.LIVEKIT_URL,
+      token,
+      mediaType: call.mediaType,
+      status: call.status
+    });
+  } catch (error) {
+    request.log.error({ error }, "LiveKit caller token creation failed");
+    clearRtcCall(call.callId);
+    return reply.code(503).send({ error: "RTC_TOKEN_FAILED", message: "通话连接凭据生成失败，请稍后重试。" });
+  }
+});
+
+app.post("/v1/calls/:callId/accept", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  if (!liveKitIsConfigured()) return reply.code(503).send({ error: "RTC_NOT_CONFIGURED" });
+  const callId = (request.params as { callId: string }).callId;
+  const call = activeRtcCalls.get(callId);
+  if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND", message: "通话邀请已过期。" });
+  if (call.calleeId !== userId) return reply.code(403).send({ error: "NOT_CALL_RECIPIENT" });
+  if (call.status !== "RINGING") return reply.code(409).send({ error: "CALL_NOT_RINGING" });
+  try {
+    const token = await createLiveKitParticipantToken(call, userId, call.calleeName);
+    call.status = "ACCEPTED";
+    const timeout = rtcCallTimeouts.get(callId);
+    if (timeout) clearTimeout(timeout);
+    rtcCallTimeouts.delete(callId);
+    sendRealtimeEvent(call.callerId, { type: "call.accepted", callId });
+    return {
+      callId,
+      roomUrl: process.env.LIVEKIT_URL,
+      token,
+      mediaType: call.mediaType,
+      status: call.status
+    };
+  } catch (error) {
+    request.log.error({ error, callId }, "LiveKit callee token creation failed");
+    return reply.code(503).send({ error: "RTC_TOKEN_FAILED", message: "接听连接凭据生成失败，请稍后重试。" });
+  }
+});
+
+app.post("/v1/calls/:callId/reject", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const callId = (request.params as { callId: string }).callId;
+  const call = activeRtcCalls.get(callId);
+  if (!call) return { ok: true };
+  if (call.calleeId !== userId) return reply.code(403).send({ error: "NOT_CALL_RECIPIENT" });
+  sendRealtimeEvent(call.callerId, { type: "call.rejected", callId });
+  clearRtcCall(callId);
+  return { ok: true };
+});
+
+app.post("/v1/calls/:callId/end", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const callId = (request.params as { callId: string }).callId;
+  const call = activeRtcCalls.get(callId);
+  if (!call) return { ok: true };
+  if (call.callerId !== userId && call.calleeId !== userId) {
+    return reply.code(403).send({ error: "NOT_CALL_PARTICIPANT" });
+  }
+  notifyRtcCallEnded(call, "hangup");
+  clearRtcCall(callId);
+  return { ok: true };
 });
 
 app.get("/v1/realtime", { websocket: true }, (socket, request) => {
