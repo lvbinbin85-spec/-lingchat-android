@@ -1,38 +1,32 @@
-# 夏小集 P2P 通话信令 Worker
+# 夏小集 P2P 一对一通话部署
 
-本目录提供独立的 Cloudflare Worker + SQLite Durable Object。它只传输 WebRTC Offer、Answer、ICE Candidate 和挂断事件，不承载或解密音视频媒体。
+## 当前信令架构
 
-## 免费计划设计边界
+一对一 P2P 信令直接由现有 Render Fastify API 承载，不需要单独部署 Cloudflare Worker、Durable Objects，也不需要把 Cloudflare 和 GitHub 账号绑定。
 
-- 使用 SQLite-backed Durable Object，适配 Workers Free。
-- Workers Free 和 Durable Objects 有每日请求、CPU、存储/读写额度；超过免费额度时相应操作会失败，不会自动升级。
-- WebSocket 使用 Durable Objects Hibernation API；移动网络、系统杀进程或平台维护仍可能断线。
-- 当前 Worker 不提供 TURN。只有 STUN 时，部分对称 NAT / 企业网络无法建立 P2P；不能宣传 100% 接通。
-- 不保存媒体内容；未送达信令最多缓存 60 秒，最多 32 条，挂断后清理。
+Android 客户端使用 Render API 的 HTTPS 根地址作为 `RTC_SIGNALING_URL`，通话时将其转换为 WebSocket，并连接 `/ws/<callId>`。服务端只转发 WebRTC Offer、Answer、ICE Candidate、ICE restart 和 hangup 等信令；音视频媒体仍通过 WebRTC DTLS-SRTP 在两端之间传输。
 
-## 配置
+## Render 环境变量
 
-1. 在 Cloudflare 免费账户中创建 Workers 项目，不选择 Workers Paid。
-2. 进入 `workers/rtc-signal` 并运行 `npm install`。
-3. 在 Render 后端生成一个独立的随机密钥 `RTC_SIGNALING_JWT_SECRET`（至少 32 个字符）。将完全相同的值以 Worker Secret 设置为 `APP_JWT_SECRET`：
+- `RTC_SIGNALING_URL`：例如 `https://<你的 Render API 域名>`。填写 API 根地址，不要附加 `/ws` 或路径。
+- `RTC_SIGNALING_JWT_SECRET`：至少 32 个字符的随机高强度密钥，仅保存在 Render 环境变量中；不要写入 APK、GitHub、日志或聊天。
 
-   `npx wrangler secret put APP_JWT_SECRET`
+两项都配置后，后端才会向已登录的好友发放短期 P2P 信令票据。票据绑定通话 ID、发起者、接收者及过期时间。WebSocket 端点会校验签名和双方通话成员身份。
 
-   两处使用同一随机值；不要使用 Render 主 `JWT_SECRET`，也不要将此密钥写进 APK、GitHub 或聊天记录。
+## 验证项目
 
-   不要把密钥提交到仓库、APK 或聊天。
-4. 部署：`npm run deploy`。
-5. 健康检查：`https://<worker-name>.<account>.workers.dev/healthz`。
-6. 在 Render 后端添加 `RTC_SIGNALING_URL`（Worker HTTPS 根地址）和 `RTC_SIGNALING_JWT_SECRET`（与 Worker Secret 相同的随机值）。后端仅在这两个变量都配置正确时启用 P2P；否则会保留 LiveKit 旧通道或给出未配置提示。
+- 两端成功接收 Offer 和 Answer
+- ICE Candidate 能双向转发
+- ICE restart 请求能转发
+- 挂断事件能通知另一端并关闭通话
+- 不属于这次通话的用户不能加入信令 WebSocket
+- 过期票据、错误签名和错误通话 ID 均被拒绝
 
-## WebSocket 协议
+仓库的 Backend validation 会自动执行 WebSocket 双端信令冒烟测试。
 
-连接：`wss://.../ws/<callId>`，请求头 `Authorization: Bearer <short-lived-ticket>`。
+## 网络与可用性限制
 
-票据由 Render API 使用现有 JWT_SECRET 签发，声明 `purpose: rtc-signal`、`sub`、`peerId`、`callId` 和 `exp`。
-
-支持消息：`offer`、`answer`、`ice`、`restart`、`hangup`、`ping`。`restart` 由被叫方请求主叫方重新进行 ICE 协商。挂断后 Worker 会记录已结束状态，拒绝旧票据重新连接。
-
-## 安全说明
-
-Worker 验证 HS256 签名、用途、通话 ID、当前用户、对端用户和过期时间。信令只在票据声明的两个参与者之间转发。信令本身不等于媒体加密；WebRTC DTLS-SRTP 负责媒体保护。
+- 当前 ICE 配置使用 STUN，尚未配置 TURN 中继。对称 NAT、企业防火墙和某些移动网络可能阻止直连；这时即使信令成功，媒体也可能无法建立。
+- 活动 WebSocket 与短暂待发送信令保存在单个 Render API 进程内；当前服务按单实例运行。实例重启会断开 WebSocket，客户端重新连接后可重新协商，但不等于正式高可用。
+- Render 免费实例可能休眠或重启，不应承诺全天候稳定或 100% 接通。
+- 应在中国移动、中国联通、中国电信和中国广电网络，以及 Wi-Fi/移动数据切换、锁屏和后台场景下进行真机验收。

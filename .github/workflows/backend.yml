@@ -336,6 +336,76 @@ jobs:
           call_id=$(printf "%s" "$call" | jq -r .callId)
           accepted=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$call_id/accept" -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d "{}")
           printf "%s" "$accepted" | jq -e '.transport == "P2P" and (.signalToken | length > 20) and .participantCount == 2'
+          # Verify the API itself can relay the signed P2P offer/answer/ICE signaling.
+          P2P_CALL_ID="$call_id" \
+          P2P_CALLER_TICKET="$(printf "%s" "$call" | jq -r .signalToken)" \
+          P2P_CALLEE_TICKET="$(printf "%s" "$accepted" | jq -r .signalToken)" \
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import WebSocket from "ws";
+          const callId = process.env.P2P_CALL_ID;
+          const connect = (ticket) => new Promise((resolve, reject) => {
+            const socket = new WebSocket("ws://127.0.0.1:8081/ws/" + callId, {
+              headers: { Authorization: "Bearer " + ticket }
+            });
+            const timeout = setTimeout(() => reject(new Error("WebSocket open timed out")), 5000);
+            socket.once("open", () => { clearTimeout(timeout); resolve(socket); });
+            socket.once("error", (error) => { clearTimeout(timeout); reject(error); });
+          });
+          const nextMessage = (socket) => new Promise((resolve, reject) => {
+            const timeout = setTimeout(() => reject(new Error("Signaling message timed out")), 5000);
+            socket.once("message", (raw) => {
+              clearTimeout(timeout);
+              try { resolve(JSON.parse(raw.toString())); } catch (error) { reject(error); }
+            });
+          });
+          const caller = await connect(process.env.P2P_CALLER_TICKET);
+          const callee = await connect(process.env.P2P_CALLEE_TICKET);
+          try {
+            let received = nextMessage(callee);
+            caller.send(JSON.stringify({ type: "offer", sdp: "p2p-ci-offer" }));
+            let event = await received;
+            assert.equal(event.type, "offer");
+            assert.equal(event.payload.sdp, "p2p-ci-offer");
+
+            received = nextMessage(caller);
+            callee.send(JSON.stringify({ type: "answer", sdp: "p2p-ci-answer" }));
+            event = await received;
+            assert.equal(event.type, "answer");
+            assert.equal(event.payload.sdp, "p2p-ci-answer");
+
+            received = nextMessage(callee);
+            caller.send(JSON.stringify({
+              type: "ice",
+              candidate: "candidate:p2p-ci",
+              sdpMid: "0",
+              sdpMLineIndex: 0
+            }));
+            event = await received;
+            assert.equal(event.type, "ice");
+            assert.equal(event.payload.candidate, "candidate:p2p-ci");
+            assert.equal(event.payload.sdpMid, "0");
+
+            received = nextMessage(caller);
+            callee.send(JSON.stringify({ type: "restart" }));
+            event = await received;
+            assert.equal(event.type, "restart");
+
+            received = nextMessage(caller);
+            caller.send(JSON.stringify({ type: "ping" }));
+            event = await received;
+            assert.equal(event.type, "pong");
+
+            received = nextMessage(callee);
+            caller.send(JSON.stringify({ type: "hangup" }));
+            event = await received;
+            assert.equal(event.type, "hangup");
+            console.log("Backend P2P WebSocket offer/answer/ICE/restart/ping/hangup passed.");
+          } finally {
+            caller.close();
+            callee.close();
+          }
+          NODE
           # Restart the API process to prove active call state survives a server restart.
           kill "$api_pid"
           wait "$api_pid" 2>/dev/null || true

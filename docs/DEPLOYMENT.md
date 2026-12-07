@@ -23,6 +23,8 @@
 后端至少需要：
 - `DATABASE_URL`
 - `JWT_SECRET`（至少 32 个字符）
+- `RTC_SIGNALING_URL`（P2P 信令使用的 API HTTPS 根地址）
+- `RTC_SIGNALING_JWT_SECRET`（至少 32 个字符的随机信令密钥）
 - 视功能而定的 `AGNES_API_KEY`、Agnes 模型配置和 S3 兼容对象存储配置
 
 完整变量名与说明见 `docs/EXTERNAL_SERVICES.md`。密钥值不得写入仓库或聊天记录。视频功能默认关闭，未经费用确认不得开启。

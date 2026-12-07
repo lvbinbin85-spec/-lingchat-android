@@ -56,7 +56,7 @@ Neon AI Gateway 已在 Neon 项目侧启用，但当前服务端代码没有通�
 ## 尚未接入的外部能力
 
 - **远程推送**：需要 Firebase/FCM 项目、应用标识匹配和服务端凭据；当前本机通知设置不等于远程推送。FCM 本身免消息费，但送达受 Android 系统后台策略和厂商限制。
-- **语音/视频通话**：保留 LiveKit 旧通道作为回退；新增 P2P 信令 Worker 原型，使用 Cloudflare Worker + SQLite Durable Objects 只传输 Offer/Answer/ICE，不转发媒体。启用 P2P 需配置 Render `RTC_SIGNALING_URL` 和 `RTC_SIGNALING_JWT_SECRET`，并在 Worker 中以 Secret 设置相同随机值 `APP_JWT_SECRET`。当前 P2P Android 客户端使用 WebRTC/Cloudflare STUN，尚未提供 TURN 中继，因此部分 NAT 网络可能无法直连；后台 FCM 来电仍未接入。当前呼叫活动状态在 Render 内存中，服务重启可能丢失，不能视为正式高可用方案。
+- **语音/视频通话**：一对一 P2P 信令直接由现有 Render Fastify API 的 `/ws/<callId>` WebSocket 端点承载，不再依赖 Cloudflare Worker、Durable Objects 或 Cloudflare-GitHub OAuth。Render 需设置 `RTC_SIGNALING_URL`（API 的 HTTPS 根地址，不带 `/ws`）和 `RTC_SIGNALING_JWT_SECRET`（至少 32 位随机密钥；仅保存在 Render 服务端）。后端签发短期 HS256 信令票据，并验证用户、通话 ID、好友双方身份和有效期，只在两位通话成员之间转发 Offer/Answer/ICE。当前 Android WebRTC 仍使用 STUN，尚无 TURN 中继，因此部分对称 NAT、企业网络或运营商网络可能无法直连；后台 FCM 来电仍需 Firebase 项目凭据才能实际送达。通话记录保存在 PostgreSQL，但活动 WebSocket 和短暂待发送信令存在单个 Render 进程内；服务重启会断开连接，客户端可重连并重新协商，但这不是多实例高可用方案。
 - **短信/邮箱验证**：需要供应商账号、签名/模板和合规配置；当前账号标识不代表手机号或邮箱已验证。
 - **真实支付**：需要合规支付服务商、商户开通、证书和回调验签；当前钱包旧数据与支付能力必须分开处理。未完成前不开放真实资金操作。
 
