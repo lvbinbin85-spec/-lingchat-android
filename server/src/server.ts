@@ -63,7 +63,8 @@ function liveKitIsConfigured() {
 
 function rtcSignalingIsConfigured() {
   const value = process.env.RTC_SIGNALING_URL;
-  if (!value) return false;
+  const secret = process.env.RTC_SIGNALING_JWT_SECRET ?? "";
+  if (!value || secret.length < 32) return false;
   try {
     const url = new URL(value);
     return url.protocol === "https:" && Boolean(url.hostname);
@@ -73,10 +74,16 @@ function rtcSignalingIsConfigured() {
 }
 
 function createP2pSignalTicket(call: ActiveRtcCall, userId: string, peerId: string) {
-  return app.jwt.sign(
-    { sub: userId, peerId, callId: call.callId, purpose: "rtc-signal" },
-    { expiresIn: "15m" }
-  );
+  const secret = process.env.RTC_SIGNALING_JWT_SECRET;
+  if (!secret || secret.length < 32) throw new Error("RTC_SIGNALING_SECRET_NOT_CONFIGURED");
+  const now = Math.floor(Date.now() / 1000);
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const unsigned = [
+    encode({ alg: "HS256", typ: "JWT" }),
+    encode({ sub: userId, peerId, callId: call.callId, purpose: "rtc-signal", iat: now, exp: now + 15 * 60 })
+  ].join(".");
+  const signature = createHmac("sha256", secret).update(unsigned).digest("base64url");
+  return unsigned + "." + signature;
 }
 
 async function createLiveKitParticipantToken(call: ActiveRtcCall, userId: string, displayName: string) {
