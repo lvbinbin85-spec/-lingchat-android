@@ -58,7 +58,8 @@ import livekit.org.webrtc.StatsObserver
 import livekit.org.webrtc.StatsReport
 import livekit.org.webrtc.SdpObserver
 import livekit.org.webrtc.SessionDescription
-import livekit.org.webrtc.SurfaceViewRenderer
+import io.livekit.android.renderer.TextureViewRenderer
+import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.SurfaceTextureHelper
 import livekit.org.webrtc.VideoTrack
 import livekit.org.webrtc.audio.JavaAudioDeviceModule
@@ -314,7 +315,10 @@ internal class P2pCallClient(
 
     private fun setRemoteVideo(track: VideoTrack?) {
         remoteVideoTrack = track
-        mainHandler.post { onRemoteVideo(track) }
+        mainHandler.post {
+            onRemoteVideo(track)
+            if (track != null) onState("已收到对方视频轨道，正在显示画面…")
+        }
     }
 
     private fun connectSignaling() {
@@ -693,7 +697,13 @@ internal fun P2pCallScreen(
                     if (mediaType == "VIDEO") {
                         Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 14.dp)) {
                             if (remoteTrack != null) {
-                                WebRtcVideoSurface(remoteTrack, activeClient.eglContext, mirror = false, modifier = Modifier.fillMaxSize())
+                                WebRtcVideoSurface(
+                                    track = remoteTrack,
+                                    eglContext = activeClient.eglContext,
+                                    mirror = false,
+                                    modifier = Modifier.fillMaxSize(),
+                                    onFirstFrameRendered = { connectionState = "已显示对方画面" }
+                                )
                             } else {
                                 Box(Modifier.fillMaxSize().background(Color(0xFF20262D), RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
                                     Text("等待对方画面…", color = CallSub)
@@ -736,17 +746,31 @@ private fun WebRtcVideoSurface(
     track: VideoTrack?,
     eglContext: EglBase.Context,
     mirror: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onFirstFrameRendered: (() -> Unit)? = null
 ) {
-    var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    val scalingType = if (mirror) RendererCommon.ScalingType.SCALE_ASPECT_FIT
+        else RendererCommon.ScalingType.SCALE_ASPECT_FILL
     AndroidView(
         factory = { viewContext ->
-            SurfaceViewRenderer(viewContext).apply {
-                init(eglContext, null)
+            TextureViewRenderer(viewContext).apply {
+                init(eglContext, object : RendererCommon.RendererEvents {
+                    override fun onFirstFrameRendered() {
+                        onFirstFrameRendered?.let { callback -> mainHandler.post(callback) }
+                    }
+                    override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
+                })
                 setMirror(mirror)
                 setEnableHardwareScaler(true)
+                setScalingType(scalingType)
                 renderer = this
             }
+        },
+        update = { view ->
+            view.setMirror(mirror)
+            view.setScalingType(scalingType)
         },
         modifier = modifier
     )
