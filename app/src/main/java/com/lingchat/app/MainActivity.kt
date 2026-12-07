@@ -595,7 +595,8 @@ private fun XiaXiaoJiApp() {
                 signalingUrl = reconnect.optString("signalingUrl"),
                 signalToken = reconnect.optString("signalToken"),
                 iceServersJson = reconnect.optJSONArray("iceServers")?.toString() ?: "[]",
-                isCaller = call.optString("callerId") == signedIn.userId
+                isCaller = call.optString("callerId") == signedIn.userId,
+                conversationId = conversationId
             )
             callNotice = "已恢复通话，正在重新连接…"
             true
@@ -824,7 +825,8 @@ private fun XiaXiaoJiApp() {
                                 signalingUrl = result.optString("signalingUrl"),
                                 signalToken = result.optString("signalToken"),
                                 iceServersJson = result.optJSONArray("iceServers")?.toString() ?: "[]",
-                                isCaller = true
+                                isCaller = true,
+                                conversationId = targetConversation.id
                             )
                             callNotice = null
                         } catch (e: Exception) {
@@ -989,7 +991,8 @@ private fun XiaXiaoJiApp() {
                                 signalingUrl = result.optString("signalingUrl"),
                                 signalToken = result.optString("signalToken"),
                                 iceServersJson = result.optJSONArray("iceServers")?.toString() ?: "[]",
-                                isCaller = false
+                                isCaller = false,
+                                conversationId = pendingIncoming.conversationId
                             )
                             callNotice = null
                         } catch (e: Exception) {
