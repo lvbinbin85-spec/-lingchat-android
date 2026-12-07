@@ -1041,7 +1041,7 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
     });
   } catch (error) {
     request.log.error({ error }, "RTC caller credential creation failed");
-    clearRtcCall(call.callId);
+    await clearRtcCall(call.callId);
     return reply.code(503).send({ error: "RTC_TOKEN_FAILED", message: "通话连接凭据生成失败，请稍后重试。" });
   }
 });
@@ -1123,12 +1123,12 @@ app.post("/v1/calls/:callId/reject", async (request, reply) => {
   await persistRtcCall(call);
   if (call.participants.length === 2) {
     sendRealtimeEvent(call.callerId, { type: "call.rejected", callId });
-    clearRtcCall(callId);
+    await clearRtcCall(callId);
   } else {
     notifyRtcCallParticipants(call, { type: "call.participant_rejected", callId, userId });
     if (call.participants.every((entry) => entry.userId === call.callerId || entry.status === "REJECTED")) {
       notifyRtcCallEnded(call, "no_answer");
-      clearRtcCall(callId);
+      await clearRtcCall(callId);
     }
   }
   return { ok: true };
@@ -1144,14 +1144,14 @@ app.post("/v1/calls/:callId/end", async (request, reply) => {
   if (!participant) return reply.code(403).send({ error: "NOT_CALL_PARTICIPANT" });
   if (userId === call.callerId) {
     notifyRtcCallEnded(call, "hangup");
-    clearRtcCall(callId);
+    await clearRtcCall(callId);
   } else {
     participant.status = "REJECTED";
     await persistRtcCall(call);
     notifyRtcCallParticipants(call, { type: "call.participant_left", callId, userId });
     if (call.participants.filter((entry) => entry.status === "ACCEPTED").length <= 1) {
       notifyRtcCallEnded(call, "hangup");
-      clearRtcCall(callId);
+      await clearRtcCall(callId);
     }
   }
   return { ok: true };
