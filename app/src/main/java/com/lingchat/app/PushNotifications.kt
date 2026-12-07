@@ -78,12 +78,44 @@ class XiaXiaoJiMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         val data = message.data
         if (data["type"] != "call.invite") return
-        showIncomingCall(data)
-    }
-
-    private fun showIncomingCall(data: Map<String, String>) {
         val callId = data["callId"].orEmpty()
         val conversationId = data["conversationId"].orEmpty()
+        if (callId.isBlank() || conversationId.isBlank()) return
+        val validatedCall = fetchValidatedIncomingCall(callId, conversationId) ?: return
+        showIncomingCall(validatedCall)
+    }
+
+    // FCM payloads are only wake-up hints. Confirm the invitation against the
+    // authenticated API before showing caller-supplied details to the user.
+    private fun fetchValidatedIncomingCall(callId: String, conversationId: String): JSONObject? {
+        val accessToken = getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+            .getString("cloud_access_token", null) ?: return null
+        return runCatching {
+            val connection = (URL("$PUSH_API_BASE/v1/calls/incoming").openConnection() as HttpURLConnection)
+            try {
+                connection.requestMethod = "GET"
+                connection.connectTimeout = 6000
+                connection.readTimeout = 6000
+                connection.setRequestProperty("Authorization", "Bearer $accessToken")
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
+                val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val calls = JSONObject(body).optJSONArray("calls") ?: return null
+                for (index in 0 until calls.length()) {
+                    val call = calls.optJSONObject(index) ?: continue
+                    if (call.optString("callId") == callId &&
+                        call.optString("conversationId") == conversationId
+                    ) return call
+                }
+                null
+            } finally {
+                connection.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun showIncomingCall(call: JSONObject) {
+        val callId = call.optString("callId")
+        val conversationId = call.optString("conversationId")
         if (callId.isBlank() || conversationId.isBlank()) return
 
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -105,8 +137,8 @@ class XiaXiaoJiMessagingService : FirebaseMessagingService() {
             this, callId.hashCode(), openApp,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val callerName = data["callerName"].orEmpty().ifBlank { "好友" }
-        val mediaLabel = if (data["mediaType"] == "VIDEO") "视频来电" else "语音来电"
+        val callerName = call.optString("callerName").ifBlank { "好友" }
+        val mediaLabel = if (call.optString("mediaType") == "VIDEO") "视频来电" else "语音来电"
         val notification = NotificationCompat.Builder(this, CALL_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.sym_call_incoming)
             .setContentTitle("$callerName 邀请你通话")
