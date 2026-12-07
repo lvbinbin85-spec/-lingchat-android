@@ -327,7 +327,26 @@ jobs:
           printf "%s" "$reconnect" | jq -e '.transport == "LIVEKIT" and (.token | length > 20) and (.roomUrl | startswith("wss://"))'
           status=$(curl --silent --output /tmp/rtc-end.json --write-out "%{http_code}" -X POST "http://127.0.0.1:8081/v1/calls/$call_id/end" -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{}")
           test "$status" = "200"
-          echo "LiveKit call restored after API restart and reconnect credentials issued."
+          # Verify a three-person group call uses the same SFU and all invitees can join.
+          third=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/auth/register -H "Content-Type: application/json" -d '{"identifier":"rtc-third@example.test","displayName":"RTC 测试丙","password":"rtc-test-password-789"}')
+          third_token=$(printf "%s" "$third" | jq -r .accessToken)
+          third_id=$(printf "%s" "$third" | jq -r .user.id)
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/friends/requests -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"receiverId\":\"$third_id\"}" > /dev/null
+          third_request_id=$(curl --fail --silent http://127.0.0.1:8081/v1/friends/requests -H "Authorization: Bearer $third_token" | jq -r .requests[0].id)
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/friends/requests/$third_request_id/accept" -H "Authorization: Bearer $third_token" > /dev/null
+          group=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/conversations -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"participantIds\":[\"$second_id\",\"$third_id\"],\"title\":\"三人通话测试\"}")
+          group_id=$(printf "%s" "$group" | jq -r .conversation.id)
+          group_call=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/calls -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"conversationId\":\"$group_id\",\"mediaType\":\"VIDEO\"}")
+          printf "%s" "$group_call" | jq -e '.transport == "LIVEKIT" and (.token | length > 20) and .participantCount == 1'
+          group_call_id=$(printf "%s" "$group_call" | jq -r .callId)
+          second_join=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$group_call_id/accept" -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d "{}")
+          printf "%s" "$second_join" | jq -e '.transport == "LIVEKIT" and .participantCount == 2'
+          third_join=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$group_call_id/accept" -H "Authorization: Bearer $third_token" -H "Content-Type: application/json" -d "{}")
+          printf "%s" "$third_join" | jq -e '.transport == "LIVEKIT" and .participantCount == 3'
+          group_active=$(curl --fail --silent --show-error http://127.0.0.1:8081/v1/calls/active -H "Authorization: Bearer $third_token")
+          printf "%s" "$group_active" | jq -e --arg call_id "$group_call_id" '.call.callId == $call_id and ([.call.participants[] | select(.status == "ACCEPTED")] | length) == 3'
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$group_call_id/end" -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{}" > /dev/null
+          echo "Two-person recovery and three-person LiveKit call smoke tests passed."
       - name: Build deployment Docker image
         run: docker build -t xiaxiaoji-api:ci .
       - name: Report API log on failure
