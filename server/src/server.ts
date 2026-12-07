@@ -167,6 +167,37 @@ function cloudflareRealtimeIsConfigured() {
   return Boolean(process.env.CLOUDFLARE_REALTIME_APP_ID && process.env.CLOUDFLARE_REALTIME_APP_SECRET);
 }
 
+function cloudflareTurnIsConfigured() {
+  return Boolean(process.env.CLOUDFLARE_TURN_KEY_ID && process.env.CLOUDFLARE_TURN_KEY_SECRET);
+}
+
+async function cloudflareTurnIceServers(userId: string) {
+  const keyId = process.env.CLOUDFLARE_TURN_KEY_ID;
+  const keySecret = process.env.CLOUDFLARE_TURN_KEY_SECRET;
+  if (!keyId || !keySecret) return null;
+  const response = await fetch(
+    "https://rtc.live.cloudflare.com/v1/turn/keys/" + encodeURIComponent(keyId) + "/credentials/generate-ice-servers",
+    {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + keySecret,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({ ttl: 86400, customIdentifier: userId })
+    }
+  );
+  const payload = await response.json().catch(() => ({})) as {
+    iceServers?: Array<{ urls?: string | string[]; username?: string; credential?: string }>;
+    errorCode?: string;
+    errorDescription?: string;
+  };
+  if (!response.ok || !Array.isArray(payload.iceServers) || payload.iceServers.length === 0) {
+    throw new Error("CLOUDFLARE_TURN_" + response.status + "_" +
+      (payload.errorCode ?? payload.errorDescription ?? "CREDENTIALS_FAILED"));
+  }
+  return payload.iceServers;
+}
+
 async function cloudflareRealtimeRequest<T>(
   path: string,
   init: { method?: "GET" | "POST" | "PUT"; body?: unknown } = {}
@@ -990,6 +1021,32 @@ app.get("/v1/calls/active", async (request, reply) => {
       }))
     }
   };
+});
+
+app.get("/v1/calls/:callId/sfu/ice-servers", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const callId = (request.params as { callId: string }).callId;
+  const call = activeRtcCalls.get(callId);
+  if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND" });
+  const participant = call.participants.find((entry) => entry.userId === userId);
+  if (!participant || participant.status !== "ACCEPTED" || call.transport !== "CLOUDFLARE") {
+    return reply.code(403).send({ error: "NOT_ACCEPTED_CLOUDFLARE_PARTICIPANT" });
+  }
+  if (!cloudflareTurnIsConfigured()) {
+    return {
+      turnConfigured: false,
+      iceServers: [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.cloudflare.com:443"] }]
+    };
+  }
+  try {
+    const iceServers = await cloudflareTurnIceServers(userId);
+    if (!iceServers) throw new Error("CLOUDFLARE_TURN_NOT_CONFIGURED");
+    return { turnConfigured: true, iceServers };
+  } catch (error) {
+    request.log.error({ error, callId, userId }, "Cloudflare TURN credential generation failed");
+    return reply.code(503).send({ error: "CLOUDFLARE_TURN_CREDENTIALS_FAILED" });
+  }
 });
 
 const cloudflareSessionSchema = z.object({
