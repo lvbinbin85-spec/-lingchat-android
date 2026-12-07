@@ -3578,6 +3578,7 @@ private fun ChatScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(messages) { message ->
+                val messageKey = messageStableId(message)
                 MessageBubble(
                     message = message,
                     ownName = session.displayName,
@@ -3705,7 +3706,30 @@ private fun ChatScreen(
                             pendingInputAsrStart = false
                             showAsrModelDialog = true
                         }
-                    }) else null
+                    }) else null,
+                    translatedText = translatedMessageIds[messageKey],
+                    selected = contextMessage?.let { messageStableId(it) == messageKey } == true,
+                    multiSelectMode = multiSelectMode,
+                    checked = messageKey in selectedMessageIds,
+                    selectableText = selectableMessageId == messageKey,
+                    onToggleSelected = {
+                        selectedMessageIds = if (messageKey in selectedMessageIds) selectedMessageIds - messageKey else selectedMessageIds + messageKey
+                    },
+                    onLongPress = { bounds ->
+                        if (multiSelectMode) {
+                            selectedMessageIds = selectedMessageIds + messageKey
+                        } else {
+                            contextMessage = message
+                            contextRect = Rect(
+                                bounds.left - chatWindowOffset.x,
+                                bounds.top - chatWindowOffset.y,
+                                bounds.right - chatWindowOffset.x,
+                                bounds.bottom - chatWindowOffset.y
+                            )
+                            contextMoreExpanded = false
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                    }
                 )
             }
         }
@@ -4509,6 +4533,7 @@ private fun MessageBubble(
     multiSelectMode: Boolean = false,
     checked: Boolean = false,
     selectableText: Boolean = false,
+    translatedText: String? = null,
     onToggleSelected: () -> Unit = {},
     onLongPress: (Rect) -> Unit = {},
     onBoundsChanged: (Rect) -> Unit = {}
@@ -4616,6 +4641,11 @@ private fun MessageBubble(
                 if (isMine && message.deliveryStatus == "SENDING") Text("  发送中", color = Sub, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
                 if (isMine && message.deliveryStatus == "FAILED" && onRetry != null) {
                     Text("  发送失败 · 重试", color = Color(0xFFD84A43), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onRetry).padding(start = 4.dp, top = 4.dp))
+                }
+            }
+            if (!translatedText.isNullOrBlank()) {
+                Surface(color = Color(0xFF1E2A32), shape = RoundedCornerShape(10.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    Text("翻译：$translatedText", color = Color(0xFFBFD7E8), fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp))
                 }
             }
         }
