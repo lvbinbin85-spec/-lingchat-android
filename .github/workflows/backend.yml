@@ -365,6 +365,49 @@ jobs:
           test "$group_status" = "400"
           jq -e '.error == "DIRECT_FRIEND_CALL_ONLY"' /tmp/group-call.json
           echo "Direct calls to multiple separate friends and group-call rejection smoke tests passed."
+      - name: Smoke test Cloudflare one-to-one call signaling
+        working-directory: server
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+          JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
+          CLOUDFLARE_REALTIME_APP_ID: ci-cloudflare-app-id
+          CLOUDFLARE_REALTIME_APP_SECRET: ci-only-cloudflare-secret-not-a-real-credential
+          PORT: "8082"
+          HOST: 0.0.0.0
+        run: |
+          set -euo pipefail
+          npm start > /tmp/xiaxiaoji-cloudflare-api.log 2>&1 &
+          api_pid=$!
+          trap "kill $api_pid 2>/dev/null || true" EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8082/healthz > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:8082/healthz > /dev/null
+          first=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8082/v1/auth/register -H "Content-Type: application/json" -d '{"identifier":"cf-first@example.test","displayName":"Cloudflare 测试甲","password":"cf-test-password-123"}')
+          first_token=$(printf "%s" "$first" | jq -r .accessToken)
+          first_id=$(printf "%s" "$first" | jq -r .user.id)
+          second=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8082/v1/auth/register -H "Content-Type: application/json" -d '{"identifier":"cf-second@example.test","displayName":"Cloudflare 测试乙","password":"cf-test-password-456"}')
+          second_token=$(printf "%s" "$second" | jq -r .accessToken)
+          second_id=$(printf "%s" "$second" | jq -r .user.id)
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8082/v1/friends/requests -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "$(jq -nc --arg id "$second_id" '{receiverId:$id}')" > /dev/null
+          request_id=$(curl --fail --silent http://127.0.0.1:8082/v1/friends/requests -H "Authorization: Bearer $second_token" | jq -r .requests[0].id)
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8082/v1/friends/requests/$request_id/accept" -H "Authorization: Bearer $second_token" > /dev/null
+          conversation=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8082/v1/conversations -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "$(jq -nc --arg id "$second_id" '{participantIds:[$id]}')")
+          conversation_id=$(printf "%s" "$conversation" | jq -r .conversation.id)
+          capabilities=$(curl --fail --silent --show-error http://127.0.0.1:8082/v1/ai/capabilities -H "Authorization: Bearer $first_token")
+          printf "%s" "$capabilities" | jq -e '.capabilities.voiceVideoCalls == true'
+          call=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8082/v1/calls -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "$(jq -nc --arg id "$conversation_id" '{conversationId:$id,mediaType:"AUDIO"}')")
+          printf "%s" "$call" | jq -e '.transport == "CLOUDFLARE" and (.token == null) and (.roomUrl == null) and .participantCount == 1'
+          call_id=$(printf "%s" "$call" | jq -r .callId)
+          accepted=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8082/v1/calls/$call_id/accept" -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d "{}")
+          printf "%s" "$accepted" | jq -e '.transport == "CLOUDFLARE" and .participantCount == 2'
+          publication=$(curl --fail --silent --show-error "http://127.0.0.1:8082/v1/calls/$call_id/sfu/remote-publication" -H "Authorization: Bearer $first_token")
+          printf "%s" "$publication" | jq -e '.ready == false and .expectedCount == 1 and (.publications | length) == 0'
+          reconnect=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8082/v1/calls/$call_id/reconnect" -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d "{}")
+          printf "%s" "$reconnect" | jq -e '.transport == "CLOUDFLARE" and .participantCount == 2 and (.participants | length) == 2'
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8082/v1/calls/$call_id/end" -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{}" | jq -e '.ok == true'
+          echo "Cloudflare direct-call signaling and authorization smoke tests passed."
       - name: Smoke test delete conversation only for requesting account
         run: |
           set -euo pipefail
