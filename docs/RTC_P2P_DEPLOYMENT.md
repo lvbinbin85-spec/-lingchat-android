@@ -31,7 +31,7 @@
 
 票据由 Render API 使用现有 JWT_SECRET 签发，声明 `purpose: rtc-signal`、`sub`、`peerId`、`callId` 和 `exp`。
 
-支持消息：`offer`、`answer`、`ice`、`hangup`、`ping`。
+支持消息：`offer`、`answer`、`ice`、`restart`、`hangup`、`ping`。`restart` 由被叫方请求主叫方重新进行 ICE 协商。挂断后 Worker 会记录已结束状态，拒绝旧票据重新连接。
 
 ## 安全说明
 
