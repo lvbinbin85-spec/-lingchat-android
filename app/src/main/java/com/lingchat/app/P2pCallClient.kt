@@ -281,7 +281,15 @@ internal class P2pCallClient(
                 reconnectAttempt = 0
                 reconnectScheduled = false
                 publishState("信令已连接，正在协商音视频…")
-                if (isCaller && peerConnection?.localDescription == null) createOffer()
+                if (isCaller) {
+                    if (peerConnection?.localDescription == null) {
+                        createOffer()
+                    } else {
+                        // A signaling reconnect can miss restart/ICE messages while offline.
+                        // Refresh ICE negotiation so both peers converge on the current session.
+                        scheduleIceRestart()
+                    }
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
