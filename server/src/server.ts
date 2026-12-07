@@ -784,18 +784,18 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
   if (call.calleeId !== userId) return reply.code(403).send({ error: "NOT_CALL_RECIPIENT" });
   if (call.status !== "RINGING") return reply.code(409).send({ error: "CALL_NOT_RINGING" });
   try {
-    call.status = "ACCEPTED";
-    const timeout = rtcCallTimeouts.get(callId);
-    if (timeout) clearTimeout(timeout);
-    rtcCallTimeouts.delete(callId);
-    sendRealtimeEvent(call.callerId, { type: "call.accepted", callId });
-
     if (call.transport === "P2P") {
+      const signalToken = createP2pSignalTicket(call, userId, call.callerId);
+      call.status = "ACCEPTED";
+      const timeout = rtcCallTimeouts.get(callId);
+      if (timeout) clearTimeout(timeout);
+      rtcCallTimeouts.delete(callId);
+      sendRealtimeEvent(call.callerId, { type: "call.accepted", callId });
       return {
         callId,
         transport: "P2P",
         signalingUrl: process.env.RTC_SIGNALING_URL,
-        signalToken: createP2pSignalTicket(call, userId, call.callerId),
+        signalToken,
         iceServers: [{ urls: ["stun:stun.cloudflare.com:3478"] }],
         mediaType: call.mediaType,
         status: call.status
@@ -803,6 +803,11 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
     }
 
     const token = await createLiveKitParticipantToken(call, userId, call.calleeName);
+    call.status = "ACCEPTED";
+    const timeout = rtcCallTimeouts.get(callId);
+    if (timeout) clearTimeout(timeout);
+    rtcCallTimeouts.delete(callId);
+    sendRealtimeEvent(call.callerId, { type: "call.accepted", callId });
     return {
       callId,
       transport: "LIVEKIT",
