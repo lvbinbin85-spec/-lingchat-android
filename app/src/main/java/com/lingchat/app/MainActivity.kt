@@ -2937,6 +2937,7 @@ private fun ChatScreen(
         appPrefs.edit().putString(chatDraftKey, draft).apply()
     }
     var showEmojiPanel by remember(conversation.id) { mutableStateOf(false) }
+    var showChatSettingsDialog by remember(conversation.id) { mutableStateOf(false) }
     var showMorePanel by remember(conversation.id) { mutableStateOf(false) }
     var morePanelPage by remember(conversation.id) { mutableIntStateOf(0) }
     var messages by remember(conversation.id) { mutableStateOf(initial) }
@@ -3036,10 +3037,11 @@ private fun ChatScreen(
             }.getOrNull()
         }
     }
-    BackHandler(enabled = contextMessage != null || multiSelectMode || showEmojiPanel || showMorePanel) {
+    BackHandler(enabled = contextMessage != null || multiSelectMode || showEmojiPanel || showMorePanel || showChatSettingsDialog) {
         when {
             contextMessage != null -> { contextMessage = null; contextMoreExpanded = false }
             multiSelectMode -> { multiSelectMode = false; selectedMessageIds = emptySet() }
+            showChatSettingsDialog -> showChatSettingsDialog = false
             showEmojiPanel -> showEmojiPanel = false
             showMorePanel -> showMorePanel = false
         }
@@ -3875,9 +3877,32 @@ private fun ChatScreen(
             isGroup = conversation.group,
             unreadCount = conversation.unread,
             onBack = onBack,
-            onSettings = { if (conversation.group) onGroupSettings() else chatMenuExpanded = true },
+            onSettings = { if (conversation.group) onGroupSettings() else showChatSettingsDialog = true },
             onMore = { chatMenuExpanded = true }
         )
+        if (showChatSettingsDialog) {
+            AlertDialog(
+                onDismissRequest = { showChatSettingsDialog = false },
+                title = { Text("聊天设置") },
+                text = {
+                    Column {
+                        Text("聊天背景", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("可以为当前会话单独设置背景图片，也可以恢复默认深色背景。", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { showChatSettingsDialog = false; backgroundPicker.launch(arrayOf("image/*")) }) { Text("选择背景") }
+                            TextButton(onClick = {
+                                chatBackgroundUri = null
+                                chatBackgroundBitmap = null
+                                appPrefs.edit().remove("chat_background_${session.userId}_${conversation.id}").apply()
+                                showChatSettingsDialog = false
+                                chatError = "已恢复默认聊天背景"
+                            }) { Text("恢复默认") }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showChatSettingsDialog = false }) { Text("完成") } }
+            )
+        }
         DropdownMenu(expanded = chatMenuExpanded, onDismissRequest = { chatMenuExpanded = false }) {
             if (conversation.group) DropdownMenuItem(text = { Text("群聊设置") }, onClick = { chatMenuExpanded = false; onGroupSettings() })
             else DropdownMenuItem(text = { Text("聊天信息") }, onClick = { chatMenuExpanded = false })
