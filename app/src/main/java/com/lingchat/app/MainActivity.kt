@@ -2866,6 +2866,8 @@ private fun ChatScreen(
     initial: List<ChatMessage>,
     session: CloudSession,
     realtimeEvents: kotlinx.coroutines.flow.SharedFlow<String>,
+    availableConversations: List<Conversation> = emptyList(),
+    onAskAI: (String) -> Unit = {},
     onBack: () -> Unit,
     onGroupSettings: () -> Unit,
     onOpenFavorites: () -> Unit,
@@ -2888,6 +2890,52 @@ private fun ChatScreen(
     var morePanelPage by remember(conversation.id) { mutableIntStateOf(0) }
     var messages by remember(conversation.id) { mutableStateOf(initial) }
     val messageListState = rememberLazyListState()
+    var contextMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
+    var contextRect by remember(conversation.id) { mutableStateOf(Rect.Zero) }
+    var contextMoreExpanded by remember(conversation.id) { mutableStateOf(false) }
+    var multiSelectMode by remember(conversation.id) { mutableStateOf(false) }
+    var selectedMessageIds by remember(conversation.id) { mutableStateOf(emptySet<String>()) }
+    var selectableMessageId by remember(conversation.id) { mutableStateOf<String?>(null) }
+    var quotedMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
+    var translatedMessageIds by remember(conversation.id) { mutableStateOf(emptyMap<String, String>()) }
+    var forwardingMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
+    var reminderMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
+    var chatRootSize by remember { mutableStateOf(IntSize.Zero) }
+    var chatWindowOffset by remember { mutableStateOf(IntOffset.Zero) }
+    var voiceSpeed by remember(conversation.id) { mutableFloatStateOf(1f) }
+    var speakerMode by remember(conversation.id) { mutableStateOf(true) }
+    val clipboardManager = LocalClipboardManager.current
+    val hapticFeedback = LocalHapticFeedback.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var chatBackgroundUri by remember(conversation.id, session.userId) {
+        mutableStateOf(appPrefs.getString("chat_background_${session.userId}_${conversation.id}", null))
+    }
+    var chatBackgroundBitmap by remember(conversation.id) { mutableStateOf<Bitmap?>(null) }
+    val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            chatBackgroundUri = uri.toString()
+            appPrefs.edit().putString("chat_background_${session.userId}_${conversation.id}", uri.toString()).apply()
+        }
+    }
+    LaunchedEffect(chatBackgroundUri) {
+        chatBackgroundBitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val uri = chatBackgroundUri?.let(Uri::parse) ?: return@runCatching null
+                context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+        }
+    }
+    BackHandler(enabled = contextMessage != null || multiSelectMode || showEmojiPanel || showMorePanel) {
+        when {
+            contextMessage != null -> { contextMessage = null; contextMoreExpanded = false }
+            multiSelectMode -> { multiSelectMode = false; selectedMessageIds = emptySet() }
+            showEmojiPanel -> showEmojiPanel = false
+            showMorePanel -> showMorePanel = false
+        }
+    }
     var sending by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
     var chatError by remember { mutableStateOf("") }
