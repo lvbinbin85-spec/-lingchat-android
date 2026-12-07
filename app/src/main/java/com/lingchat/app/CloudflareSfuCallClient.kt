@@ -1,0 +1,436 @@
+package com.lingchat.app
+
+import android.content.Context
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import livekit.org.webrtc.Camera2Enumerator
+import livekit.org.webrtc.CameraVideoCapturer
+import livekit.org.webrtc.DefaultVideoDecoderFactory
+import livekit.org.webrtc.DefaultVideoEncoderFactory
+import livekit.org.webrtc.EglBase
+import livekit.org.webrtc.MediaConstraints
+import livekit.org.webrtc.PeerConnection
+import livekit.org.webrtc.PeerConnectionFactory
+import livekit.org.webrtc.RtpReceiver
+import livekit.org.webrtc.RtpTransceiver
+import livekit.org.webrtc.SdpObserver
+import livekit.org.webrtc.SessionDescription
+import livekit.org.webrtc.SurfaceTextureHelper
+import livekit.org.webrtc.VideoTrack
+import livekit.org.webrtc.audio.JavaAudioDeviceModule
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Native Android Cloudflare Realtime SFU transport.
+ *
+ * This client is intentionally not selected by the call UI until the backend
+ * advertises Cloudflare as the active transport and two-device tests pass.
+ */
+internal class CloudflareSfuCallClient(
+    context: Context,
+    private val apiBaseUrl: String,
+    private val accessToken: String,
+    private val callId: String,
+    private val isVideo: Boolean,
+    private val onState: (String) -> Unit,
+    private val onLocalVideo: (VideoTrack?) -> Unit,
+    private val onRemoteVideo: (VideoTrack?) -> Unit
+) {
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .build()
+    private val egl = EglBase.create()
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val previousAudioMode = audioManager.mode
+    private val previousSpeakerState = audioManager.isSpeakerphoneOn
+    private var factory: PeerConnectionFactory? = null
+    private var audioModule: JavaAudioDeviceModule? = null
+    private var publishPc: PeerConnection? = null
+    private var subscribePc: PeerConnection? = null
+    private var audioSource: livekit.org.webrtc.AudioSource? = null
+    private var audioTrack: livekit.org.webrtc.AudioTrack? = null
+    private var videoSource: livekit.org.webrtc.VideoSource? = null
+    private var camera: livekit.org.webrtc.VideoCapturer? = null
+    private var textureHelper: SurfaceTextureHelper? = null
+    private var localVideo: VideoTrack? = null
+    @Volatile private var closed = false
+    @Volatile private var started = false
+    @Volatile private var microphoneEnabled = true
+    @Volatile private var cameraEnabled = true
+    @Volatile private var speakerEnabled = isVideo
+
+    val eglContext: EglBase.Context get() = egl.eglBaseContext
+
+    fun start() {
+        if (started || closed) return
+        started = true
+        executor.execute {
+            try {
+                publishState("正在连接 Cloudflare 音视频服务…")
+                initializeMedia()
+                setAudioRoute(speakerEnabled)
+                publishTracks()
+                subscribeToPeer()
+                publishState("Cloudflare 中继通话已连接")
+            } catch (error: Exception) {
+                publishState("Cloudflare 通话连接失败：${error.message ?: "网络错误"}")
+            }
+        }
+    }
+
+    private fun initializeMedia() {
+        synchronized(FACTORY_LOCK) {
+            if (!factoryInitialized) {
+                PeerConnectionFactory.initialize(
+                    PeerConnectionFactory.InitializationOptions.builder(appContext)
+                        .createInitializationOptions()
+                )
+                factoryInitialized = true
+            }
+        }
+        audioModule = JavaAudioDeviceModule.builder(appContext).createAudioDeviceModule()
+        factory = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(audioModule)
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+            .createPeerConnectionFactory()
+        val constraints = MediaConstraints()
+        audioSource = factory?.createAudioSource(constraints)
+            ?: throw IllegalStateException("无法创建麦克风音频源")
+        audioTrack = audioSource?.let { factory?.createAudioTrack("xiaxiaoji-sfu-audio", it) }
+            ?: throw IllegalStateException("无法创建麦克风轨道")
+        audioTrack?.setEnabled(true)
+
+        if (isVideo) {
+            val enumerator = Camera2Enumerator(appContext)
+            val name = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
+                ?: enumerator.deviceNames.firstOrNull()
+                ?: throw IllegalStateException("未找到可用摄像头")
+            camera = enumerator.createCapturer(name, null)
+                ?: throw IllegalStateException("无法打开摄像头")
+            videoSource = factory?.createVideoSource(false)
+                ?: throw IllegalStateException("无法创建视频源")
+            textureHelper = SurfaceTextureHelper.create("XiaXiaoJiCloudflareCamera", egl.eglBaseContext)
+            camera?.initialize(textureHelper, appContext, videoSource?.capturerObserver)
+            camera?.startCapture(640, 480, 24)
+            localVideo = factory?.createVideoTrack("xiaxiaoji-sfu-video", videoSource)
+            localVideo?.setEnabled(true)
+            mainHandler.post { if (!closed) onLocalVideo(localVideo) }
+        }
+    }
+
+    private fun newPeerConnection(onRemoteTrack: ((livekit.org.webrtc.MediaStreamTrack?) -> Unit)? = null): PeerConnection {
+        val ice = listOf(
+            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
+        )
+        val config = PeerConnection.RTCConfiguration(ice).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+        }
+        return factory?.createPeerConnection(config, object : PeerConnection.Observer {
+            override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
+            override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
+                when (state) {
+                    PeerConnection.IceConnectionState.CONNECTED,
+                    PeerConnection.IceConnectionState.COMPLETED -> publishState("媒体连接已建立，正在确认音视频…")
+                    PeerConnection.IceConnectionState.DISCONNECTED -> publishState("网络波动，正在恢复 Cloudflare 连接…")
+                    PeerConnection.IceConnectionState.FAILED -> publishState("媒体连接失败，请检查网络后重试")
+                    else -> Unit
+                }
+            }
+            override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
+            override fun onIceCandidate(candidate: livekit.org.webrtc.IceCandidate) = Unit
+            override fun onIceCandidatesRemoved(candidates: Array<out livekit.org.webrtc.IceCandidate>) = Unit
+            override fun onAddStream(stream: livekit.org.webrtc.MediaStream) {
+                stream.videoTracks.firstOrNull()?.let { onRemoteTrack?.invoke(it) }
+            }
+            override fun onRemoveStream(stream: livekit.org.webrtc.MediaStream) = Unit
+            override fun onDataChannel(channel: livekit.org.webrtc.DataChannel) = Unit
+            override fun onRenegotiationNeeded() = Unit
+            override fun onAddTrack(receiver: RtpReceiver, mediaStreams: Array<out livekit.org.webrtc.MediaStream>) {
+                onRemoteTrack?.invoke(receiver.track())
+            }
+            override fun onTrack(transceiver: RtpTransceiver) {
+                onRemoteTrack?.invoke(transceiver.receiver.track())
+            }
+        }) ?: throw IllegalStateException("无法创建 Cloudflare WebRTC PeerConnection")
+    }
+
+    private fun publishTracks() {
+        val session = api("POST", "/v1/calls/$callId/sfu/session", JSONObject().put("purpose", "publish"))
+        val sessionId = session.getString("sessionId")
+        val pc = newPeerConnection()
+        publishPc = pc
+        audioTrack?.let { pc.addTrack(it, listOf("xiaxiaoji-sfu-stream")) }
+        if (isVideo) localVideo?.let { pc.addTrack(it, listOf("xiaxiaoji-sfu-stream")) }
+
+        val offer = createDescription(pc, offer = true)
+        setDescription(pc, offer, local = true)
+        awaitIceGathering(pc)
+        val gatheredOffer = pc.localDescription ?: throw IllegalStateException("本地 SDP 尚未准备好")
+        val tracks = parseLocalTrackMids(gatheredOffer.description)
+        if (tracks.none { it.optString("trackName") == "microphone" }) {
+            throw IllegalStateException("未能识别本地麦克风媒体轨道")
+        }
+        val response = api(
+            "POST",
+            "/v1/calls/$callId/sfu/publish",
+            JSONObject()
+                .put("sessionId", sessionId)
+                .put("sessionDescription", JSONObject().put("type", "offer").put("sdp", gatheredOffer.description))
+                .put("tracks", tracks)
+        )
+        val answer = response.getJSONObject("sessionDescription")
+        setDescription(
+            pc,
+            SessionDescription(SessionDescription.Type.ANSWER, answer.getString("sdp")),
+            local = false
+        )
+    }
+
+    private fun subscribeToPeer() {
+        var publication: JSONObject? = null
+        repeat(30) {
+            if (closed) throw IllegalStateException("通话已结束")
+            publication = try {
+                api("GET", "/v1/calls/$callId/sfu/remote-publication")
+            } catch (_: Exception) {
+                null
+            }
+            if (publication != null) return@repeat
+            Thread.sleep(1000)
+        }
+        val remote = publication ?: throw IllegalStateException("对方音频尚未发布，请稍后重试")
+        val session = api("POST", "/v1/calls/$callId/sfu/session", JSONObject().put("purpose", "subscribe"))
+        val sessionId = session.getString("sessionId")
+        val pc = newPeerConnection { track ->
+            if (track is VideoTrack) {
+                mainHandler.post { if (!closed) onRemoteVideo(track) }
+            }
+        }
+        subscribePc = pc
+        val offerResponse = api(
+            "POST",
+            "/v1/calls/$callId/sfu/subscribe",
+            JSONObject().put("sessionId", sessionId)
+        )
+        val remoteOffer = offerResponse.getJSONObject("sessionDescription")
+        setDescription(
+            pc,
+            SessionDescription(SessionDescription.Type.OFFER, remoteOffer.getString("sdp")),
+            local = false
+        )
+        val answer = createDescription(pc, offer = false)
+        setDescription(pc, answer, local = true)
+        awaitIceGathering(pc)
+        val gatheredAnswer = pc.localDescription ?: throw IllegalStateException("接收端 SDP 尚未准备好")
+        api(
+            "POST",
+            "/v1/calls/$callId/sfu/renegotiate",
+            JSONObject()
+                .put("sessionId", sessionId)
+                .put("sessionDescription", JSONObject().put("type", "answer").put("sdp", gatheredAnswer.description))
+        )
+    }
+
+    private fun parseLocalTrackMids(sdp: String): JSONArray {
+        val result = JSONArray()
+        var currentKind: String? = null
+        var currentMid: String? = null
+        fun append() {
+            val kind = currentKind ?: return
+            val mid = currentMid ?: return
+            if (kind == "audio" || kind == "video") {
+                result.put(JSONObject().put("mid", mid).put("trackName", if (kind == "audio") "microphone" else "camera"))
+            }
+        }
+        sdp.lineSequence().forEach { line ->
+            if (line.startsWith("m=")) {
+                append()
+                currentKind = line.removePrefix("m=").substringBefore(' ').lowercase()
+                currentMid = null
+            } else if (line.startsWith("a=mid:")) {
+                currentMid = line.removePrefix("a=mid:").trim()
+            }
+        }
+        append()
+        return result
+    }
+
+    private fun createDescription(pc: PeerConnection, offer: Boolean): SessionDescription {
+        val latch = CountDownLatch(1)
+        val value = AtomicReference<SessionDescription?>()
+        val error = AtomicReference<String?>()
+        val observer = object : SdpObserver {
+            override fun onCreateSuccess(description: SessionDescription) {
+                value.set(description)
+                latch.countDown()
+            }
+            override fun onSetSuccess() = Unit
+            override fun onCreateFailure(message: String) {
+                error.set(message)
+                latch.countDown()
+            }
+            override fun onSetFailure(message: String) {
+                error.set(message)
+                latch.countDown()
+            }
+        }
+        if (offer) pc.createOffer(observer, MediaConstraints()) else pc.createAnswer(observer, MediaConstraints())
+        if (!latch.await(20, TimeUnit.SECONDS)) throw IllegalStateException("创建 SDP 超时")
+        error.get()?.let { throw IllegalStateException(it) }
+        return value.get() ?: throw IllegalStateException("创建 SDP 失败")
+    }
+
+    private fun setDescription(pc: PeerConnection, description: SessionDescription, local: Boolean) {
+        val latch = CountDownLatch(1)
+        val error = AtomicReference<String?>()
+        val observer = object : SdpObserver {
+            override fun onCreateSuccess(value: SessionDescription) = Unit
+            override fun onSetSuccess() { latch.countDown() }
+            override fun onCreateFailure(message: String) {
+                error.set(message)
+                latch.countDown()
+            }
+            override fun onSetFailure(message: String) {
+                error.set(message)
+                latch.countDown()
+            }
+        }
+        if (local) pc.setLocalDescription(observer, description) else pc.setRemoteDescription(observer, description)
+        if (!latch.await(20, TimeUnit.SECONDS)) throw IllegalStateException("设置 SDP 超时")
+        error.get()?.let { throw IllegalStateException(it) }
+    }
+
+    private fun awaitIceGathering(pc: PeerConnection) {
+        val latch = CountDownLatch(1)
+        val observer = object : PeerConnection.Observer {
+            override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
+            override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) = Unit
+            override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {
+                if (state == PeerConnection.IceGatheringState.COMPLETE) latch.countDown()
+            }
+            override fun onIceCandidate(candidate: livekit.org.webrtc.IceCandidate) = Unit
+            override fun onIceCandidatesRemoved(candidates: Array<out livekit.org.webrtc.IceCandidate>) = Unit
+            override fun onAddStream(stream: livekit.org.webrtc.MediaStream) = Unit
+            override fun onRemoveStream(stream: livekit.org.webrtc.MediaStream) = Unit
+            override fun onDataChannel(channel: livekit.org.webrtc.DataChannel) = Unit
+            override fun onRenegotiationNeeded() = Unit
+            override fun onAddTrack(receiver: RtpReceiver, mediaStreams: Array<out livekit.org.webrtc.MediaStream>) = Unit
+            override fun onTrack(transceiver: RtpTransceiver) = Unit
+        }
+        // The active observer already receives gathering callbacks. Polling the state
+        // avoids replacing it and handles the case where gathering completed quickly.
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(18)
+        while (!closed && System.nanoTime() < deadline) {
+            if (pc.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE) return
+            Thread.sleep(100)
+        }
+        if (pc.iceGatheringState() != PeerConnection.IceGatheringState.COMPLETE) {
+            throw IllegalStateException("ICE 候选收集超时")
+        }
+    }
+
+    private fun api(method: String, path: String, payload: JSONObject? = null): JSONObject {
+        val url = apiBaseUrl.trimEnd('/') + path
+        val builder = Request.Builder().url(url)
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $accessToken")
+        if (method == "GET") builder.get() else {
+            val body = (payload ?: JSONObject()).toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+            builder.method(method, body)
+        }
+        http.newCall(builder.build()).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val code = runCatching { JSONObject(body).optString("error") }.getOrNull().orEmpty()
+                throw IllegalStateException(code.ifBlank { "通话服务请求失败（${response.code}）" })
+            }
+            return if (body.isBlank()) JSONObject() else JSONObject(body)
+        }
+    }
+
+    fun setMicrophoneEnabled(enabled: Boolean) {
+        microphoneEnabled = enabled
+        audioTrack?.setEnabled(enabled)
+    }
+
+    fun setCameraEnabled(enabled: Boolean) {
+        cameraEnabled = enabled
+        localVideo?.setEnabled(enabled)
+    }
+
+    fun setSpeakerEnabled(enabled: Boolean) {
+        speakerEnabled = enabled
+        setAudioRoute(enabled)
+    }
+
+    private fun setAudioRoute(speaker: Boolean) {
+        runCatching {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = speaker
+        }
+    }
+
+    private fun publishState(message: String) {
+        mainHandler.post { if (!closed) onState(message) }
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        executor.shutdownNow()
+        runCatching { camera?.stopCapture() }
+        runCatching { camera?.dispose() }
+        camera = null
+        mainHandler.post {
+            onLocalVideo(null)
+            onRemoteVideo(null)
+        }
+        runCatching { publishPc?.close() }
+        runCatching { publishPc?.dispose() }
+        runCatching { subscribePc?.close() }
+        runCatching { subscribePc?.dispose() }
+        publishPc = null
+        subscribePc = null
+        runCatching { localVideo?.dispose() }
+        runCatching { audioTrack?.dispose() }
+        runCatching { audioSource?.dispose() }
+        runCatching { videoSource?.dispose() }
+        runCatching { textureHelper?.dispose() }
+        runCatching { factory?.dispose() }
+        runCatching { audioModule?.release() }
+        runCatching {
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = previousSpeakerState
+            audioManager.mode = previousAudioMode
+        }
+        runCatching { egl.release() }
+        http.dispatcher.executorService.shutdown()
+        http.connectionPool.evictAll()
+    }
+
+    companion object {
+        private val FACTORY_LOCK = Any()
+        @Volatile private var factoryInitialized = false
+    }
+}
