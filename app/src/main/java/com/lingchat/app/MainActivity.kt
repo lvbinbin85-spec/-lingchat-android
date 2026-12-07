@@ -220,8 +220,11 @@ private fun mergeChatMessages(existing: List<ChatMessage>, incoming: List<ChatMe
             continue
         }
         val optimistic = if (message.fromMe) merged.indexOfFirst {
+            val sameAttachment = !message.attachmentKey.isNullOrBlank() &&
+                it.attachmentKey == message.attachmentKey
             it.fromMe && it.id?.startsWith("local-") == true &&
-                it.text == message.text && it.type == message.type &&
+                it.type == message.type &&
+                (sameAttachment || it.text == message.text) &&
                 it.deliveryStatus in setOf("SENDING", "FAILED")
         } else -1
         if (optimistic >= 0) merged[optimistic] = message.copy(deliveryStatus = "SENT")
