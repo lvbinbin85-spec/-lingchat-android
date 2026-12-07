@@ -40,6 +40,7 @@ type ActiveRtcCall = {
   callerName: string;
   calleeId: string;
   calleeName: string;
+  participants: Array<{ userId: string; displayName: string; status: "RINGING" | "ACCEPTED" | "REJECTED" }>;
   mediaType: "AUDIO" | "VIDEO";
   roomName: string;
   transport: "P2P" | "LIVEKIT";
@@ -107,11 +108,11 @@ async function getFirebaseAccessToken(account: FirebaseServiceAccount) {
   return firebaseAccessToken;
 }
 
-async function sendIncomingCallPush(call: ActiveRtcCall) {
+async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
   const account = getFirebaseServiceAccount();
   if (!account) return;
   const devices = await prisma.pushDevice.findMany({
-    where: { userId: call.calleeId },
+    where: { userId: recipientId },
     select: { token: true }
   });
   if (devices.length === 0) return;
@@ -145,9 +146,9 @@ async function sendIncomingCallPush(call: ActiveRtcCall) {
       };
       const unregistered = errorBody.error?.details?.some((detail) => detail.errorCode === "UNREGISTERED");
       if (unregistered || response.status === 404) {
-        await prisma.pushDevice.deleteMany({ where: { token, userId: call.calleeId } });
+        await prisma.pushDevice.deleteMany({ where: { token, userId: recipientId } });
       } else {
-        app.log.warn({ status: response.status }, "FCM incoming call push failed");
+        app.log.warn({ status: response.status, recipientId }, "FCM incoming call push failed");
       }
     }
   }));
@@ -228,8 +229,8 @@ function clearRtcCall(callId: string) {
 }
 
 function notifyRtcCallEnded(call: ActiveRtcCall, reason: string) {
-  for (const userId of [call.callerId, call.calleeId]) {
-    sendRealtimeEvent(userId, { type: "call.ended", callId: call.callId, reason });
+  for (const participant of call.participants) {
+    sendRealtimeEvent(participant.userId, { type: "call.ended", callId: call.callId, reason });
   }
 }
 
@@ -823,7 +824,7 @@ app.get("/v1/calls/incoming", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const calls = [...activeRtcCalls.values()]
-    .filter((call) => call.calleeId === userId && call.status === "RINGING")
+    .filter((call) => call.participants.some((participant) => participant.userId === userId && participant.status === "RINGING"))
     .map((call) => ({
       callId: call.callId,
       conversationId: call.conversationId,
@@ -843,29 +844,41 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
     where: { id: parsed.data.conversationId },
     include: { members: { include: { user: { select: { id: true, displayName: true } } } } }
   });
-  if (!conversation || conversation.isGroup || conversation.members.length !== 2) {
-    return reply.code(400).send({ error: "DIRECT_CALL_ONLY", message: "当前仅支持好友一对一通话。" });
+  if (!conversation || !conversation.members.some((member) => member.userId === userId)) {
+    return reply.code(403).send({ error: "NOT_A_MEMBER" });
   }
-  const caller = conversation.members.find((member) => member.userId === userId);
-  const callee = conversation.members.find((member) => member.userId !== userId);
-  if (!caller || !callee) return reply.code(403).send({ error: "NOT_A_MEMBER" });
+  const isGroupCall = conversation.isGroup;
+  if ((!isGroupCall && conversation.members.length !== 2) ||
+      (isGroupCall && (conversation.members.length < 2 || conversation.members.length > 3))) {
+    return reply.code(400).send({
+      error: "CALL_PARTICIPANT_LIMIT",
+      message: isGroupCall ? "当前最多支持三人同时通话。" : "好友通话成员信息无效。"
+    });
+  }
   if (await isBlockedDirectMessage(userId, conversation.id)) {
     return reply.code(403).send({ error: "CALL_BLOCKED", message: "你或对方已屏蔽此联系人，无法发起通话。" });
   }
+  const caller = conversation.members.find((member) => member.userId === userId);
+  if (!caller) return reply.code(403).send({ error: "NOT_A_MEMBER" });
+  const invitees = conversation.members.filter((member) => member.userId !== userId);
+  const participantIds = [userId, ...invitees.map((member) => member.userId)];
   const alreadyCalling = [...activeRtcCalls.values()].some((call) =>
-    call.status === "RINGING" || call.status === "ACCEPTED"
-      ? [call.callerId, call.calleeId].includes(userId) || [call.callerId, call.calleeId].includes(callee.userId)
-      : false
+    call.participants.some((participant) =>
+      participant.status !== "REJECTED" && participantIds.includes(participant.userId)
+    )
   );
-  if (alreadyCalling) return reply.code(409).send({ error: "CALL_BUSY", message: "你或好友正在另一通电话中。" });
+  if (alreadyCalling) return reply.code(409).send({ error: "CALL_BUSY", message: "你或群成员正在另一通电话中。" });
 
-  const transport: ActiveRtcCall["transport"] | null = rtcSignalingIsConfigured()
-    ? "P2P"
-    : liveKitIsConfigured() ? "LIVEKIT" : null;
+  // Multi-party calls must use an SFU room; mesh/P2P remains for direct 1:1 calls only.
+  const transport: ActiveRtcCall["transport"] | null = isGroupCall
+    ? (liveKitIsConfigured() ? "LIVEKIT" : null)
+    : (rtcSignalingIsConfigured() ? "P2P" : liveKitIsConfigured() ? "LIVEKIT" : null);
   if (!transport) {
     return reply.code(503).send({
       error: "RTC_NOT_CONFIGURED",
-      message: "通话服务尚未配置。请先部署 P2P 信令 Worker，或配置 LiveKit。"
+      message: isGroupCall
+        ? "三人通话需要配置 LiveKit SFU 服务。"
+        : "通话服务尚未配置。请先部署 P2P 信令 Worker，或配置 LiveKit。"
     });
   }
 
@@ -874,8 +887,12 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
     conversationId: conversation.id,
     callerId: userId,
     callerName: caller.user.displayName,
-    calleeId: callee.userId,
-    calleeName: callee.user.displayName,
+    calleeId: invitees[0].userId,
+    calleeName: invitees[0].user.displayName,
+    participants: [
+      { userId, displayName: caller.user.displayName, status: "ACCEPTED" },
+      ...invitees.map((member) => ({ userId: member.userId, displayName: member.user.displayName, status: "RINGING" as const }))
+    ],
     mediaType: parsed.data.mediaType,
     roomName: "xiaxiaoji-" + crypto.randomUUID(),
     transport,
@@ -892,25 +909,28 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
     }, 45000);
     timeout.unref?.();
     rtcCallTimeouts.set(call.callId, timeout);
-    sendRealtimeEvent(callee.userId, {
-      type: "call.invite",
-      callId: call.callId,
-      conversationId: call.conversationId,
-      callerId: call.callerId,
-      callerName: call.callerName,
-      mediaType: call.mediaType
-    });
 
-    void sendIncomingCallPush(call).catch((error) => {
-      request.log.error({ error, callId: call.callId }, "FCM incoming call push failed");
-    });
+    for (const invitee of invitees) {
+      const event = {
+        type: "call.invite",
+        callId: call.callId,
+        conversationId: call.conversationId,
+        callerId: call.callerId,
+        callerName: call.callerName,
+        mediaType: call.mediaType
+      };
+      sendRealtimeEvent(invitee.userId, event);
+      void sendIncomingCallPush(call, invitee.userId).catch((error) => {
+        request.log.error({ error, callId: call.callId, recipientId: invitee.userId }, "FCM incoming call push failed");
+      });
+    }
 
     if (transport === "P2P") {
       return reply.code(201).send({
         callId: call.callId,
         transport,
         signalingUrl: process.env.RTC_SIGNALING_URL,
-        signalToken: createP2pSignalTicket(call, caller.userId, callee.userId),
+        signalToken: createP2pSignalTicket(call, caller.userId, invitees[0].userId),
         iceServers: getRtcIceServers(),
         mediaType: call.mediaType,
         status: call.status
@@ -924,7 +944,8 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
       roomUrl: process.env.LIVEKIT_URL,
       token,
       mediaType: call.mediaType,
-      status: call.status
+      status: call.status,
+      participantCount: call.participants.length
     });
   } catch (error) {
     request.log.error({ error }, "RTC caller credential creation failed");
@@ -939,11 +960,13 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
   const callId = (request.params as { callId: string }).callId;
   const call = activeRtcCalls.get(callId);
   if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND", message: "通话邀请已过期。" });
-  if (call.calleeId !== userId) return reply.code(403).send({ error: "NOT_CALL_RECIPIENT" });
-  if (call.status !== "RINGING") return reply.code(409).send({ error: "CALL_NOT_RINGING" });
+  const participant = call.participants.find((entry) => entry.userId === userId);
+  if (!participant) return reply.code(403).send({ error: "NOT_CALL_RECIPIENT" });
+  if (participant.status !== "RINGING") return reply.code(409).send({ error: "CALL_NOT_RINGING" });
   try {
     if (call.transport === "P2P") {
       const signalToken = createP2pSignalTicket(call, userId, call.callerId);
+      participant.status = "ACCEPTED";
       call.status = "ACCEPTED";
       const timeout = rtcCallTimeouts.get(callId);
       if (timeout) clearTimeout(timeout);
@@ -960,34 +983,47 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
       };
     }
 
-    const token = await createLiveKitParticipantToken(call, userId, call.calleeName);
+    const token = await createLiveKitParticipantToken(call, userId, participant.displayName);
+    participant.status = "ACCEPTED";
     call.status = "ACCEPTED";
     const timeout = rtcCallTimeouts.get(callId);
     if (timeout) clearTimeout(timeout);
     rtcCallTimeouts.delete(callId);
-    sendRealtimeEvent(call.callerId, { type: "call.accepted", callId });
+    sendRealtimeEvent(call.callerId, { type: "call.participant_joined", callId, userId, displayName: participant.displayName });
     return {
       callId,
       transport: "LIVEKIT",
       roomUrl: process.env.LIVEKIT_URL,
       token,
       mediaType: call.mediaType,
-      status: call.status
+      status: call.status,
+      participantCount: call.participants.filter((entry) => entry.status === "ACCEPTED").length
     };
   } catch (error) {
     request.log.error({ error, callId }, "RTC callee credential creation failed");
     return reply.code(503).send({ error: "RTC_TOKEN_FAILED", message: "接听连接凭据生成失败，请稍后重试。" });
   }
 });
+
 app.post("/v1/calls/:callId/reject", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const callId = (request.params as { callId: string }).callId;
   const call = activeRtcCalls.get(callId);
   if (!call) return { ok: true };
-  if (call.calleeId !== userId) return reply.code(403).send({ error: "NOT_CALL_RECIPIENT" });
-  sendRealtimeEvent(call.callerId, { type: "call.rejected", callId });
-  clearRtcCall(callId);
+  const participant = call.participants.find((entry) => entry.userId === userId);
+  if (!participant || participant.status !== "RINGING") return reply.code(403).send({ error: "NOT_CALL_RECIPIENT" });
+  participant.status = "REJECTED";
+  if (call.participants.length === 2) {
+    sendRealtimeEvent(call.callerId, { type: "call.rejected", callId });
+    clearRtcCall(callId);
+  } else {
+    sendRealtimeEvent(call.callerId, { type: "call.participant_rejected", callId, userId });
+    if (call.participants.every((entry) => entry.userId === call.callerId || entry.status === "REJECTED")) {
+      notifyRtcCallEnded(call, "no_answer");
+      clearRtcCall(callId);
+    }
+  }
   return { ok: true };
 });
 
@@ -997,13 +1033,22 @@ app.post("/v1/calls/:callId/end", async (request, reply) => {
   const callId = (request.params as { callId: string }).callId;
   const call = activeRtcCalls.get(callId);
   if (!call) return { ok: true };
-  if (call.callerId !== userId && call.calleeId !== userId) {
-    return reply.code(403).send({ error: "NOT_CALL_PARTICIPANT" });
+  const participant = call.participants.find((entry) => entry.userId === userId);
+  if (!participant) return reply.code(403).send({ error: "NOT_CALL_PARTICIPANT" });
+  if (userId === call.callerId) {
+    notifyRtcCallEnded(call, "hangup");
+    clearRtcCall(callId);
+  } else {
+    participant.status = "REJECTED";
+    sendRealtimeEvent(call.callerId, { type: "call.participant_left", callId, userId });
+    if (call.participants.filter((entry) => entry.status === "ACCEPTED").length <= 1) {
+      notifyRtcCallEnded(call, "hangup");
+      clearRtcCall(callId);
+    }
   }
-  notifyRtcCallEnded(call, "hangup");
-  clearRtcCall(callId);
   return { ok: true };
 });
+
 
 app.get("/v1/realtime", { websocket: true }, (socket, request) => {
   const authorization = request.headers.authorization;
