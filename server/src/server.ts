@@ -291,7 +291,22 @@ async function createLiveKitParticipantToken(call: ActiveRtcCall, userId: string
   return token.toJwt();
 }
 
+function assertOneToOneRtcCall(call: ActiveRtcCall) {
+  const participantIds = call.participants.map((participant) => participant.userId);
+  const uniqueParticipantIds = new Set(participantIds);
+  if (
+    call.participants.length !== 2 ||
+    uniqueParticipantIds.size !== 2 ||
+    call.callerId === call.calleeId ||
+    !uniqueParticipantIds.has(call.callerId) ||
+    !uniqueParticipantIds.has(call.calleeId)
+  ) {
+    throw new Error("RTC_CALL_MUST_HAVE_EXACTLY_TWO_DISTINCT_FRIENDS");
+  }
+}
+
 async function persistRtcCall(call: ActiveRtcCall) {
+  assertOneToOneRtcCall(call);
   await prisma.rtcCall.upsert({
     where: { callId: call.callId },
     create: {
@@ -315,7 +330,11 @@ async function restoreRtcCalls() {
   for (const row of rows) {
     try {
       const participants = JSON.parse(row.participantsJson) as ActiveRtcCall["participants"];
-      const valid = Array.isArray(participants) && participants.length >= 2 && participants.length <= 2 &&
+      const participantIds = Array.isArray(participants) ? participants.map((entry) => entry.userId) : [];
+      const valid = Array.isArray(participants) && participants.length === 2 &&
+        new Set(participantIds).size === 2 &&
+        participantIds.includes(row.callerId) && participantIds.includes(row.calleeId) &&
+        row.callerId !== row.calleeId &&
         participants.every((entry) => typeof entry.userId === "string" &&
           typeof entry.displayName === "string" &&
           ["RINGING", "ACCEPTED", "REJECTED"].includes(entry.status));
