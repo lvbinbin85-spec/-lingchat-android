@@ -581,8 +581,20 @@ async function getRtcIceServers(userId: string): Promise<Array<{ urls: string[];
     try {
       const relayServers = await cloudflareTurnIceServers(userId);
       if (relayServers && relayServers.length > 0) {
-        app.log.info({ userId, iceServerCount: relayServers.length }, "Short-lived P2P TURN credentials generated");
-        return relayServers;
+        const normalized = relayServers.flatMap((entry) => {
+          const urls = typeof entry.urls === "string" ? [entry.urls] : entry.urls;
+          if (!Array.isArray(urls) || urls.length === 0 || !urls.every((url) => typeof url === "string" && /^(stun|stuns|turn|turns):/i.test(url))) return [];
+          return [{
+            urls,
+            ...(typeof entry.username === "string" ? { username: entry.username } : {}),
+            ...(typeof entry.credential === "string" ? { credential: entry.credential } : {})
+          }];
+        });
+        if (normalized.length > 0) {
+          app.log.info({ userId, iceServerCount: normalized.length }, "Short-lived P2P TURN credentials generated");
+          return normalized;
+        }
+        throw new Error("CLOUDFLARE_TURN_ICE_SERVER_RESPONSE_INVALID");
       }
     } catch (error) {
       app.log.warn({ error, userId }, "P2P TURN credential generation failed; using STUN fallback");
