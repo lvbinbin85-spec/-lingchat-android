@@ -3677,7 +3677,6 @@ private fun ChatScreen(
                 chatError = "提醒内容已保存到本机"
             }
             "screenshot" -> captureChatScreenshot()
-            "view" -> chatError = "点击消息卡片可打开附件"
         }
     }
     fun sendLocationCard() {
@@ -4988,7 +4987,7 @@ private fun ChatFloatingMenu(
         fileLike -> listOf(
             ChatMenuItem("remind", "提醒", "◷"),
             ChatMenuItem("screenshot", "截图", "▣"),
-            ChatMenuItem("more", "更多", "⌄")
+            ChatMenuItem("copy", "复制信息", "▢")
         )
         else -> listOf(
             ChatMenuItem("quote", "引用", "❞"),
@@ -5000,7 +4999,7 @@ private fun ChatFloatingMenu(
     }
     val extraRow = when {
         voice -> emptyList()
-        fileLike -> listOf(ChatMenuItem("view", "打开", "↗"), ChatMenuItem("copy", "复制信息", "▢"))
+        fileLike -> emptyList()
         else -> listOf(ChatMenuItem("remind", "提醒", "◷"), ChatMenuItem("screenshot", "截图", "▣"))
     }
     val menuBg = Color(0xFF3B4249)
