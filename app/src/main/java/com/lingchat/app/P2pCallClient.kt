@@ -125,7 +125,7 @@ internal class P2pCallClient(
     private var audioStatsMonitoring = false
     private var audioStatsStartedAt = 0L
     private var audioStatsReported = false
-    private val audioStatsPoll = object : Runnable {
+    private val audioStatsPoll: Runnable = object : Runnable {
         override fun run() {
             if (closed || !audioStatsMonitoring) return
             val pc = peerConnection ?: return
