@@ -4334,10 +4334,7 @@ private fun ChatScreen(
                     when (action) {
                         "视频通话" -> onStartCall("VIDEO")
                         "语音通话" -> onStartCall("AUDIO")
-                        "拍摄" -> {
-                            chatError = "正在打开系统相机；拍摄后可预览"
-                            cameraCaptureLauncher.launch(null)
-                        }
+                        "拍摄" -> showCameraActionDialog = true
                         "位置" -> showLocationDialog = true
                         "文件" -> filePicker.launch(arrayOf("*/*"))
                         "相册" -> filePicker.launch(arrayOf("image/*", "video/*"))
