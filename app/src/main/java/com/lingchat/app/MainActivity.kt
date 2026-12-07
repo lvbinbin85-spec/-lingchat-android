@@ -60,6 +60,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -79,6 +82,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
@@ -335,6 +340,7 @@ private fun XiaXiaoJiApp() {
     val prefs = remember { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
     var activeAccount by remember { mutableStateOf(loadCloudSession(prefs)) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
+    var aiPrefill by remember { mutableStateOf("") }
     var activeChat by remember { mutableStateOf<Conversation?>(null) }
     var activeCall by remember { mutableStateOf<ActiveCall?>(null) }
     var acceptedCallIds by remember { mutableStateOf(emptySet<String>()) }
@@ -787,6 +793,8 @@ private fun XiaXiaoJiApp() {
                 initial = messagesByChat[activeChat!!.id] ?: emptyList(),
                 session = signedIn,
                 realtimeEvents = realtimeEvents,
+                availableConversations = conversations,
+                onAskAI = { prompt -> aiPrefill = prompt; activeChat = null; selectedTab = MainTab.Assistant },
                 onBack = { activeChat = null },
                 onGroupSettings = { if (activeChat?.group == true) showGroupSettings = true },
                 onOpenFavorites = { activeChat = null; detailTitle = "收藏" },
@@ -945,7 +953,7 @@ private fun XiaXiaoJiApp() {
                         MainTab.Discover -> DiscoverScreen(
                             onOpen = { detailTitle = it }
                         )
-                        MainTab.Assistant -> AssistantScreen(session = signedIn)
+                        MainTab.Assistant -> AssistantScreen(session = signedIn, initialPrompt = aiPrefill, onPromptConsumed = { aiPrefill = "" })
                     }
                 }
                 BottomNavigationBar(selectedTab) { selectedTab = it }
@@ -2494,13 +2502,14 @@ private fun decodeAiHistory(raw: String?): List<ChatMessage> {
 }
 
 @Composable
-private fun AssistantScreen(session: CloudSession) {
+private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", onPromptConsumed: () -> Unit = {}) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val context = LocalContext.current
     val historyPrefs = remember(session.userId) { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
     val historyKey = "ai_history_" + session.userId
     val draftKey = "ai_draft_" + session.userId
-    var draft by remember(session.userId) { mutableStateOf(historyPrefs.getString(draftKey, "").orEmpty()) }
+    var draft by remember(session.userId) { mutableStateOf(initialPrompt.ifBlank { historyPrefs.getString(draftKey, "").orEmpty() }) }
+    LaunchedEffect(initialPrompt) { if (initialPrompt.isNotBlank()) { draft = initialPrompt; onPromptConsumed() } }
     var sending by remember { mutableStateOf(false) }
     var aiError by remember { mutableStateOf("") }
     var aiMode by remember { mutableStateOf("chat") }
