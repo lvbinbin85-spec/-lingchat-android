@@ -404,21 +404,14 @@ private fun XiaXiaoJiApp() {
     val realtimeEvents = remember { kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 128) }
     val latestActiveCall by rememberUpdatedState(activeCall)
     val latestIncomingCall by rememberUpdatedState(incomingCall)
-    LaunchedEffect(activeCall?.callId, activeCall?.mediaType, activeCall?.title) {
-        if (Build.VERSION.SDK_INT >= 33 &&
+    LaunchedEffect(activeCall?.callId) {
+        if (activeCall != null && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, "android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
         ) {
             notificationPermissionLauncher.launch("android.permission.POST_NOTIFICATIONS")
         }
-        val serviceIntent = Intent(context, CallForegroundService::class.java)
-        val call = activeCall
-        if (call == null) {
-            context.stopService(serviceIntent)
-        } else {
-            serviceIntent.putExtra(CallForegroundService.EXTRA_TITLE, call.title)
-            serviceIntent.putExtra(CallForegroundService.EXTRA_MEDIA_TYPE, call.mediaType)
-            runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
-                .onFailure { callNotice = "系统未能启动通话常驻通知：${it.message ?: "请检查应用权限"}" }
+        if (activeCall == null) {
+            context.stopService(Intent(context, CallForegroundService::class.java))
         }
     }
     LaunchedEffect(realtimeEvents, signedIn.userId) {
@@ -3558,16 +3551,28 @@ private fun LiveCallScreen(call: ActiveCall, onEnd: () -> Unit) {
             ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
         if (!permissionsGranted) permissionMessage = "未获得通话所需权限，请在系统设置中允许麦克风${if (call.mediaType == "VIDEO") "和摄像头" else ""}"
     }
-    LaunchedEffect(call.callId) {
+    LaunchedEffect(call.callId, call.status) {
+        // Do not request media permissions or start foreground capture while the call is still ringing.
+        if (call.status == "ringing") return@LaunchedEffect
         val missing = requiredPermissions.filter {
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty()) permissionsGranted = true
         else permissionLauncher.launch(missing.toTypedArray())
     }
+    LaunchedEffect(call.callId, call.mediaType, call.title, permissionsGranted) {
+        val serviceIntent = Intent(context, CallForegroundService::class.java)
+        if (permissionsGranted) {
+            serviceIntent.putExtra(CallForegroundService.EXTRA_TITLE, call.title)
+            serviceIntent.putExtra(CallForegroundService.EXTRA_MEDIA_TYPE, call.mediaType)
+            runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
+        } else {
+            context.stopService(serviceIntent)
+        }
+    }
     BackHandler { onEnd() }
 
-    if (!permissionsGranted) {
+    if (!permissionsGranted && call.status != "ringing") {
         Column(
             Modifier.fillMaxSize().background(AppBg).safeDrawingPadding().padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
