@@ -904,9 +904,23 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
     activeRtcCalls.set(call.callId, call);
     const timeout = setTimeout(() => {
       const current = activeRtcCalls.get(call.callId);
-      if (current?.status === "RINGING") {
+      if (!current) return;
+      const unanswered = current.participants.filter((participant) => participant.status === "RINGING");
+      for (const participant of unanswered) {
+        participant.status = "REJECTED";
+        sendRealtimeEvent(participant.userId, { type: "call.ended", callId: current.callId, reason: "no_answer" });
+        sendRealtimeEvent(current.callerId, {
+          type: "call.participant_timeout",
+          callId: current.callId,
+          userId: participant.userId
+        });
+      }
+      const joinedCount = current.participants.filter((participant) => participant.status === "ACCEPTED").length;
+      if (joinedCount <= 1) {
         notifyRtcCallEnded(current, "no_answer");
-        clearRtcCall(call.callId);
+        clearRtcCall(current.callId);
+      } else {
+        rtcCallTimeouts.delete(current.callId);
       }
     }, 45000);
     timeout.unref?.();
@@ -947,7 +961,7 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
       token,
       mediaType: call.mediaType,
       status: call.status,
-      participantCount: call.participants.length
+      participantCount: call.participants.filter((entry) => entry.status === "ACCEPTED").length
     });
   } catch (error) {
     request.log.error({ error }, "RTC caller credential creation failed");
@@ -970,9 +984,11 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
       const signalToken = createP2pSignalTicket(call, userId, call.callerId);
       participant.status = "ACCEPTED";
       call.status = "ACCEPTED";
-      const timeout = rtcCallTimeouts.get(callId);
-      if (timeout) clearTimeout(timeout);
-      rtcCallTimeouts.delete(callId);
+      if (call.participants.every((entry) => entry.status !== "RINGING")) {
+        const timeout = rtcCallTimeouts.get(callId);
+        if (timeout) clearTimeout(timeout);
+        rtcCallTimeouts.delete(callId);
+      }
       sendRealtimeEvent(call.callerId, { type: "call.accepted", callId });
       return {
         callId,
@@ -988,9 +1004,11 @@ app.post("/v1/calls/:callId/accept", async (request, reply) => {
     const token = await createLiveKitParticipantToken(call, userId, participant.displayName);
     participant.status = "ACCEPTED";
     call.status = "ACCEPTED";
-    const timeout = rtcCallTimeouts.get(callId);
-    if (timeout) clearTimeout(timeout);
-    rtcCallTimeouts.delete(callId);
+    if (call.participants.every((entry) => entry.status !== "RINGING")) {
+      const timeout = rtcCallTimeouts.get(callId);
+      if (timeout) clearTimeout(timeout);
+      rtcCallTimeouts.delete(callId);
+    }
     sendRealtimeEvent(call.callerId, { type: "call.participant_joined", callId, userId, displayName: participant.displayName });
     return {
       callId,
