@@ -237,7 +237,9 @@ async function sendCloudflareUsageAlert(level: number, usedGb: number, monthKey:
       ? "Cloudflare TURN egress reached the stop threshold. New Cloudflare relay calls are blocked."
       : level === 2
         ? "Cloudflare TURN egress reached the restriction threshold. New relay calls are shortened."
-        : "Cloudflare TURN egress usage warning."
+        : "Cloudflare TURN egress usage warning.",
+    text: `夏小集 Cloudflare TURN 流量预警：本月已使用 ${usedGb.toFixed(2)} GB，等级 ${level}。`,
+    content: `夏小集 Cloudflare TURN 流量预警：本月已使用 ${usedGb.toFixed(2)} GB，等级 ${level}。`
   };
   app.log.warn(message, "Cloudflare usage threshold alert");
   const webhook = process.env.CLOUDFLARE_USAGE_ALERT_WEBHOOK_URL;
