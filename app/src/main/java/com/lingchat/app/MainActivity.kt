@@ -5004,6 +5004,15 @@ private fun MessageBubble(
     onBoundsChanged: (Rect) -> Unit = {}
 ) {
     var bubbleBounds by remember(message.id) { mutableStateOf(Rect.Zero) }
+    var waveformPhase by remember(message.id) { mutableIntStateOf(0) }
+    LaunchedEffect(voicePlaying) {
+        if (voicePlaying) {
+            while (true) {
+                delay(180)
+                waveformPhase = (waveformPhase + 1) % 7
+            }
+        } else waveformPhase = 0
+    }
     val isCall = message.type.startsWith("CALL_")
     val isVoice = message.type == "VOICE"
     val isMine = message.fromMe
@@ -5055,7 +5064,20 @@ private fun MessageBubble(
                         Row(Modifier.padding(horizontal = 13.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(if (voicePlaying) "Ⅱ" else "▶", color = Color(0xFFE8EEF1), fontSize = 15.sp)
                             Spacer(Modifier.width(10.dp))
-                            Text(if (voicePlaying) "▅ ▃ ▇ ▄ ▆ ▂ ▅" else "▂ ▅ ▃ ▆ ▄ ▇ ▃", color = if (voicePlaying) Color(0xFF7CE0B2) else Color(0xFFB9D5C8), fontSize = 13.sp)
+                            Row(
+                                modifier = Modifier.width(76.dp).height(24.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                val baseHeights = listOf(5, 9, 15, 8, 17, 11, 6)
+                                baseHeights.forEachIndexed { index, base ->
+                                    val height = if (voicePlaying) base + ((index + waveformPhase) % 3) * 3 else base
+                                    Box(
+                                        Modifier.width(3.dp).height(height.dp)
+                                            .background(if (voicePlaying) Color(0xFF7CE0B2) else Color(0xFFB9D5C8), RoundedCornerShape(3.dp))
+                                    )
+                                }
+                            }
                             Spacer(Modifier.width(10.dp))
                             Text("${seconds}″", color = Ink, fontSize = 12.sp)
                         }
