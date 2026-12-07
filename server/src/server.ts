@@ -371,6 +371,9 @@ async function pollCloudflareTurnUsage() {
 }
 
 async function cloudflareUsageGuardAllowsCalls() {
+  if (process.env.NODE_ENV === "test" && process.env.CLOUDFLARE_USAGE_GUARD_TEST_BYPASS === "true") {
+    return true;
+  }
   try {
     const rows = await prisma.$queryRawUnsafe<Array<{ monitor_ok: boolean; blocked: boolean; last_checked_at: Date | null }>>(
       "SELECT monitor_ok, blocked, last_checked_at FROM cloudflare_usage_guard WHERE month_key = $1",
