@@ -3143,7 +3143,7 @@ private fun ChatScreen(
                 draft = if (draft.isBlank()) recognized else draft + recognized
                 chatError = "语音已在本机转换为文字，可检查后发送"
             } else if (targetMessage != null) {
-                val targetId = messageStableId(targetMessage)
+                val targetId = targetMessage.id ?: "local-${targetMessage.hashCode()}"
                 voiceTranscripts = voiceTranscripts + (targetId to recognized)
                 voiceTranscriptionErrors = voiceTranscriptionErrors - targetId
                 chatError = "语音转文字完成"
