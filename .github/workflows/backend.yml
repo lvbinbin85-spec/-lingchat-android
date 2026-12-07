@@ -93,6 +93,9 @@ jobs:
           delete_status=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X DELETE http://127.0.0.1:8080/v1/push/devices -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"token\":\"$push_token\"}")
           test "$delete_status" = "204"
 
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/friends/requests \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d "{\"receiverId\":\"$second_id\"}" > /dev/null
           request_id=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/friends/requests \
             -H "Authorization: Bearer $second_token" | jq -r '.requests[0].id')
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/friends/requests/$request_id/accept" \
