@@ -536,18 +536,6 @@ private fun XiaXiaoJiApp() {
         }
     }
 
-    // Recover missed call invitations or active-call state if mobile networking drops WebSocket events.
-    LaunchedEffect(signedIn.accessToken, appLifecycle, activeCall?.callId, incomingCall?.callId) {
-        while (true) {
-            kotlinx.coroutines.delay(30000)
-            if (activeCall == null && incomingCall == null &&
-                appLifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
-            ) {
-                refreshIncomingCalls()
-            }
-        }
-    }
-
     var callRecoveryInProgress by remember(signedIn.userId) { mutableStateOf(false) }
 
     suspend fun restoreActiveCall(): Boolean {
@@ -618,6 +606,18 @@ private fun XiaXiaoJiApp() {
             }
         } catch (_: Exception) {
             // Realtime delivery remains the primary path; retry on the next foreground transition.
+        }
+    }
+
+    // Recover missed call invitations or active-call state if mobile networking drops WebSocket events.
+    LaunchedEffect(signedIn.accessToken, appLifecycle, activeCall?.callId, incomingCall?.callId) {
+        while (true) {
+            kotlinx.coroutines.delay(30000)
+            if (activeCall == null && incomingCall == null &&
+                appLifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
+            ) {
+                refreshIncomingCalls()
+            }
         }
     }
 
