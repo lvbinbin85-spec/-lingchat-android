@@ -41,6 +41,7 @@ model User {
   friendOfProfiles       FriendProfile[] @relation("FriendProfileTarget")
   favorites              Favorite[]
   videoGenerationJobs    VideoGenerationJob[]
+  pushDevices            PushDevice[]
 }
 
 model FriendRequest {
@@ -180,4 +181,17 @@ model Favorite {
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+model PushDevice {
+  id         String   @id @default(cuid())
+  userId     String
+  token      String   @unique
+  platform   String   @default("ANDROID")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  lastSeenAt DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, lastSeenAt])
 }
