@@ -186,7 +186,7 @@ internal class CloudflareSfuCallClient(
         awaitIceGathering(pc)
         val gatheredOffer = pc.localDescription ?: throw IllegalStateException("本地 SDP 尚未准备好")
         val tracks = parseLocalTrackMids(gatheredOffer.description)
-        if (tracks.none { it.optString("trackName") == "microphone" }) {
+        if ((0 until tracks.length()).none { tracks.optJSONObject(it)?.optString("trackName") == "microphone" }) {
             throw IllegalStateException("未能识别本地麦克风媒体轨道")
         }
         val response = api(
