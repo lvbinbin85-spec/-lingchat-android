@@ -249,7 +249,7 @@ internal class CloudflareSfuCallClient(
             override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
             override fun onIceCandidate(candidate: livekit.org.webrtc.IceCandidate) {
-                val candidateType = Regex("""\\btyp\\s+(host|srflx|relay)\\b""")
+                val candidateType = Regex("""\btyp\s+(host|srflx|relay)\b""")
                     .find(candidate.sdp)?.groupValues?.getOrNull(1) ?: "unknown"
                 Log.d(RTC_LOG_TAG, "Local ICE candidate gathered: type=$candidateType")
             }
