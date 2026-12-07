@@ -151,7 +151,8 @@ private data class ActiveCall(
     val signalingUrl: String = "",
     val signalToken: String = "",
     val iceServersJson: String = "[]",
-    val isCaller: Boolean = true
+    val isCaller: Boolean = true,
+    val connectedParticipants: Int = 1
 )
 private data class IncomingCall(
     val callId: String,
@@ -439,9 +440,33 @@ private fun XiaXiaoJiApp() {
                 "call.accepted" -> {
                     val acceptedId = event.optString("callId")
                     if (acceptedId == latestActiveCall?.callId) {
-                        activeCall = activeCall?.copy(status = if (latestActiveCall?.transport == "P2P") "accepted" else "connected")
+                        activeCall = activeCall?.copy(
+                            status = if (latestActiveCall?.transport == "P2P") "accepted" else "connected",
+                            connectedParticipants = maxOf(latestActiveCall?.connectedParticipants ?: 1, 2)
+                        )
                     } else if (acceptedId.isNotBlank()) {
                         acceptedCallIds = acceptedCallIds + acceptedId
+                    }
+                }
+                "call.participant_joined" -> {
+                    if (event.optString("callId") == latestActiveCall?.callId) {
+                        activeCall = latestActiveCall?.copy(
+                            status = "connected",
+                            connectedParticipants = (latestActiveCall?.connectedParticipants ?: 1) + 1
+                        )
+                    }
+                }
+                "call.participant_left" -> {
+                    if (event.optString("callId") == latestActiveCall?.callId) {
+                        activeCall = latestActiveCall?.copy(
+                            connectedParticipants = maxOf(1, (latestActiveCall?.connectedParticipants ?: 1) - 1)
+                        )
+                        callNotice = "有成员离开了通话"
+                    }
+                }
+                "call.participant_rejected", "call.participant_timeout" -> {
+                    if (event.optString("callId") == latestActiveCall?.callId) {
+                        callNotice = if (event.optString("type") == "call.participant_timeout") "有成员未接听，其他成员仍可继续通话" else "有成员拒绝了通话，其他成员仍可继续"
                     }
                 }
                 "call.rejected" -> {
@@ -705,7 +730,8 @@ private fun XiaXiaoJiApp() {
                                 signalingUrl = result.optString("signalingUrl"),
                                 signalToken = result.optString("signalToken"),
                                 iceServersJson = result.optJSONArray("iceServers")?.toString() ?: "[]",
-                                isCaller = true
+                                isCaller = true,
+                                connectedParticipants = 1
                             )
                             callNotice = null
                         } catch (e: Exception) {
@@ -855,7 +881,8 @@ private fun XiaXiaoJiApp() {
                                 signalingUrl = result.optString("signalingUrl"),
                                 signalToken = result.optString("signalToken"),
                                 iceServersJson = result.optJSONArray("iceServers")?.toString() ?: "[]",
-                                isCaller = false
+                                isCaller = false,
+                                connectedParticipants = result.optInt("participantCount", 2).coerceAtLeast(2)
                             )
                             callNotice = null
                         } catch (e: Exception) {
@@ -3516,6 +3543,9 @@ private fun LiveCallScreen(call: ActiveCall, onEnd: () -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 Text(if (call.mediaType == "VIDEO") "视频通话" else "语音通话", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                 Text(call.title, color = Sub, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+                if (call.connectedParticipants > 1) {
+                    Text("${call.connectedParticipants} 人已加入", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                }
                 Text(connectionMessage, color = Green, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 Spacer(Modifier.height(18.dp))
                 if (call.mediaType == "VIDEO") {
