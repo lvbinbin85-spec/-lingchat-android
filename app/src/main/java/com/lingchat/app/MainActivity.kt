@@ -351,6 +351,10 @@ private fun XiaXiaoJiApp() {
         return
     }
 
+    LaunchedEffect(signedIn.accessToken) {
+        PushNotifications.registerCurrentToken(context, signedIn.accessToken)
+    }
+
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val storagePrefix = remember(signedIn.userId) { accountStoragePrefix(signedIn.userId) }
     val cloudConversationsKey = storagePrefix + "_cloud_conversations"
@@ -732,6 +736,7 @@ private fun XiaXiaoJiApp() {
             avatarUrl = signedIn.avatarUrl,
             accessToken = signedIn.accessToken,
             onLogout = {
+                PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
                 clearCloudSession(prefs)
                 activeAccount = null
             },
