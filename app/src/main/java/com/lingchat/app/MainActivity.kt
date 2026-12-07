@@ -507,6 +507,29 @@ private fun XiaXiaoJiApp() {
         }
     }
 
+    suspend fun refreshIncomingCalls() {
+        if (activeCall != null || incomingCall != null) return
+        try {
+            val result = cloudRequest("/v1/calls/incoming", signedIn.accessToken)
+            val calls = result.optJSONArray("calls") ?: JSONArray()
+            if (calls.length() > 0 && activeCall == null && incomingCall == null) {
+                val call = calls.getJSONObject(0)
+                val callId = call.optString("callId")
+                val conversationId = call.optString("conversationId")
+                if (callId.isNotBlank() && conversationId.isNotBlank()) {
+                    incomingCall = IncomingCall(
+                        callId = callId,
+                        conversationId = conversationId,
+                        callerName = call.optString("callerName", "好友"),
+                        mediaType = call.optString("mediaType", "AUDIO")
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            // Realtime delivery remains the primary path; retry on the next foreground transition.
+        }
+    }
+
     // Keep the app-level socket alive only while the app is foregrounded.
     DisposableEffect(signedIn.accessToken, appLifecycle) {
         val handler = Handler(Looper.getMainLooper())
@@ -586,7 +609,7 @@ private fun XiaXiaoJiApp() {
         }
         appLifecycle?.addObserver(observer)
         if (foreground) {
-            scope.launch { refreshCloudConversations() }
+            scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
             connect()
         }
         onDispose {
