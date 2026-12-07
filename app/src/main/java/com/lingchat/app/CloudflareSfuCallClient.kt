@@ -70,6 +70,9 @@ internal class CloudflareSfuCallClient(
     private var textureHelper: SurfaceTextureHelper? = null
     private var localVideo: VideoTrack? = null
     private val remoteOwnerByMid = mutableMapOf<String, String>()
+    private val publishIceConnected = CountDownLatch(1)
+    private val subscribeIceConnected = CountDownLatch(1)
+    private val remoteAudioTrackReceived = CountDownLatch(1)
     @Volatile private var closed = false
     @Volatile private var started = false
     @Volatile private var microphoneEnabled = true
@@ -88,7 +91,7 @@ internal class CloudflareSfuCallClient(
                 setAudioRoute(speakerEnabled)
                 publishTracks()
                 subscribeToPeer()
-                publishState("Cloudflare 中继通话已连接")
+                publishState("好友音视频媒体链路已建立")
             } catch (error: Exception) {
                 publishState("Cloudflare 通话连接失败：${error.message ?: "网络错误"}")
             }
@@ -136,7 +139,10 @@ internal class CloudflareSfuCallClient(
         }
     }
 
-    private fun newPeerConnection(onRemoteTrack: ((String, livekit.org.webrtc.MediaStreamTrack?) -> Unit)? = null): PeerConnection {
+    private fun newPeerConnection(
+        onRemoteTrack: ((String, livekit.org.webrtc.MediaStreamTrack?) -> Unit)? = null,
+        onIceState: ((PeerConnection.IceConnectionState) -> Unit)? = null
+    ): PeerConnection {
         val ice = listOf(
             PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
         )
@@ -147,6 +153,7 @@ internal class CloudflareSfuCallClient(
         return factory?.createPeerConnection(config, object : PeerConnection.Observer {
             override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
+                onIceState?.invoke(state)
                 when (state) {
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> publishState("媒体连接已建立，正在确认音视频…")
@@ -173,7 +180,9 @@ internal class CloudflareSfuCallClient(
     private fun publishTracks() {
         val session = api("POST", "/v1/calls/$callId/sfu/session", JSONObject().put("purpose", "publish"))
         val sessionId = session.getString("sessionId")
-        val pc = newPeerConnection()
+        val pc = newPeerConnection(onIceState = { state ->
+            if (state == PeerConnection.IceConnectionState.CONNECTED || state == PeerConnection.IceConnectionState.COMPLETED) publishIceConnected.countDown()
+        })
         publishPc = pc
         audioTrack?.let { pc.addTrack(it, listOf("xiaxiaoji-sfu-stream")) }
         if (isVideo) localVideo?.let { pc.addTrack(it, listOf("xiaxiaoji-sfu-stream")) }
@@ -221,12 +230,15 @@ internal class CloudflareSfuCallClient(
 
         val session = api("POST", "/v1/calls/$callId/sfu/session", JSONObject().put("purpose", "subscribe"))
         val sessionId = session.getString("sessionId")
-        val pc = newPeerConnection { mid, track ->
+        val pc = newPeerConnection(onRemoteTrack = { mid, track ->
+            if (track?.kind() == "audio") remoteAudioTrackReceived.countDown()
             if (track is VideoTrack) {
                 val ownerId = synchronized(remoteOwnerByMid) { remoteOwnerByMid[mid] }
                 if (ownerId != null) mainHandler.post { if (!closed) onRemoteVideo(ownerId, track) }
             }
-        }
+        }, onIceState = { state ->
+            if (state == PeerConnection.IceConnectionState.CONNECTED || state == PeerConnection.IceConnectionState.COMPLETED) subscribeIceConnected.countDown()
+        })
         subscribePc = pc
         val offerResponse = api(
             "POST",
@@ -259,6 +271,9 @@ internal class CloudflareSfuCallClient(
                 .put("sessionId", sessionId)
                 .put("sessionDescription", JSONObject().put("type", "answer").put("sdp", gatheredAnswer.description))
         )
+        if (!publishIceConnected.await(25, TimeUnit.SECONDS)) throw IllegalStateException("本机到 Cloudflare 的媒体链路连接超时")
+        if (!subscribeIceConnected.await(25, TimeUnit.SECONDS)) throw IllegalStateException("好友媒体链路连接超时，请检查网络或稍后重试")
+        if (!remoteAudioTrackReceived.await(15, TimeUnit.SECONDS)) throw IllegalStateException("媒体链路已建立，但尚未收到好友语音轨道")
     }
 
     private fun parseLocalTrackMids(sdp: String): JSONArray {
