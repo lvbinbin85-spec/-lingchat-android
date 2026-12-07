@@ -64,7 +64,7 @@ class CallForegroundService : Service() {
             0
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
