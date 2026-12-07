@@ -3789,20 +3789,66 @@ private fun ChatScreen(
             var temporaryCopy: java.io.File? = null
             val fileName = pendingFileName.ifBlank { "attachment" }
             try {
-                val mime = pendingFileMime.ifBlank { "application/octet-stream" }
-                var uploadSize = pendingFileSize
-                if (uploadSize <= 0L) {
-                    temporaryCopy = withContext(Dispatchers.IO) {
-                        val copy = java.io.File.createTempFile("chat-upload-", ".bin", context.cacheDir)
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            copy.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
-                        } ?: throw IllegalStateException("无法读取所选文件")
-                        copy
+                val reportedMime = pendingFileMime.trim().lowercase()
+                val extension = fileName.substringAfterLast('.', "").lowercase()
+                val mime = if (reportedMime.isNotBlank() && reportedMime != "application/octet-stream" && reportedMime != "binary/octet-stream") {
+                    reportedMime
+                } else {
+                    when (extension) {
+                        "jpg", "jpeg" -> "image/jpeg"
+                        "png" -> "image/png"
+                        "webp" -> "image/webp"
+                        "gif" -> "image/gif"
+                        "heic" -> "image/heic"
+                        "heif" -> "image/heif"
+                        "mp4" -> "video/mp4"
+                        "mov" -> "video/quicktime"
+                        "m4v" -> "video/x-m4v"
+                        "3gp" -> "video/3gpp"
+                        "3g2" -> "video/3gpp2"
+                        "webm" -> "video/webm"
+                        "mkv" -> "video/x-matroska"
+                        "avi" -> "video/x-msvideo"
+                        "mpg", "mpeg" -> "video/mpeg"
+                        "mp3" -> "audio/mpeg"
+                        "m4a" -> "audio/mp4"
+                        "aac" -> "audio/aac"
+                        "ogg", "opus" -> "audio/ogg"
+                        else -> reportedMime.ifBlank { "application/octet-stream" }
                     }
-                    uploadSize = temporaryCopy!!.length()
                 }
-                if (uploadSize <= 0L || uploadSize > 100L * 1024L * 1024L) {
-                    throw IllegalStateException("文件为空或超过 100MB，请选择较小的视频")
+                // Always spool the selected URI to a cache file first. Android document providers
+                // can report an estimated/unknown size; using that value for a signed PUT can truncate
+                // the request or make Content-Length disagree with the actual bytes.
+                val uploadSize = withContext(Dispatchers.IO) {
+                    val copy = java.io.File.createTempFile("chat-upload-", ".bin", context.cacheDir)
+                    try {
+                        val source = context.contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException("无法读取所选文件")
+                        source.use { input ->
+                            copy.outputStream().use { output ->
+                                val buffer = ByteArray(64 * 1024)
+                                var total = 0L
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    if (total > 100L * 1024L * 1024L) {
+                                        throw IllegalStateException("文件超过 100MB，请选择较小的视频")
+                                    }
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                        }
+                        temporaryCopy = copy
+                        copy.length()
+                    } catch (error: Exception) {
+                        copy.delete()
+                        throw error
+                    }
+                }
+                if (uploadSize <= 0L) {
+                    throw IllegalStateException("文件为空，请重新选择")
                 }
                 val signed = cloudRequest(
                     "/v1/media/upload-url",
