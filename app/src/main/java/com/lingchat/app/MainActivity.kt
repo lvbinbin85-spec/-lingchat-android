@@ -430,6 +430,39 @@ private fun XiaXiaoJiApp() {
     SideEffect {
         prefs.edit().putString(chatCacheKey, encodeChatCache(messagesByChat)).apply()
     }
+    var loggedCallIds by remember(storagePrefix) {
+        mutableStateOf(prefs.getStringSet(storagePrefix + "_logged_call_ids", emptySet())?.toSet() ?: emptySet())
+    }
+    SideEffect { prefs.edit().putStringSet(storagePrefix + "_logged_call_ids", loggedCallIds.toSet()).apply() }
+    fun appendCallRecord(callId: String, conversationId: String, mediaType: String, fromMe: Boolean, startedAt: Long, callStatus: String, reason: String?) {
+        if (callId.isBlank() || conversationId.isBlank() || callId in loggedCallIds) return
+        loggedCallIds = loggedCallIds + callId
+        val connected = callStatus == "connected" || callStatus == "accepted"
+        val durationSeconds = if (connected) ((System.currentTimeMillis() - startedAt) / 1000L).coerceAtLeast(0) else 0L
+        val content = when (reason) {
+            "rejected" -> if (fromMe) "对方已拒绝" else "已拒绝"
+            "no_answer", "timeout" -> "未接听"
+            "cancelled" -> if (fromMe) "已取消" else "对方已取消"
+            "service_disabled", "interrupted", "failed" -> "通话中断"
+            else -> if (connected) {
+                val hours = durationSeconds / 3600
+                val minutes = (durationSeconds % 3600) / 60
+                val seconds = durationSeconds % 60
+                "通话时长 " + String.format("%02d:%02d:%02d", hours, minutes, seconds)
+            } else if (fromMe) "已取消" else "未接听"
+        }
+        val log = ChatMessage(content, fromMe, "刚刚", "local-call-$callId", if (mediaType == "VIDEO") "CALL_VIDEO" else "CALL_AUDIO")
+        messagesByChat = messagesByChat + (conversationId to ((messagesByChat[conversationId] ?: emptyList()) + log))
+        conversations = conversations.map { item ->
+            if (item.id == conversationId) item.copy(preview = if (mediaType == "VIDEO") "视频通话" else "语音通话", time = "刚刚") else item
+        }
+    }
+    fun appendActiveCallRecord(call: ActiveCall, reason: String?) {
+        appendCallRecord(call.callId, call.conversationId.ifBlank { activeChat?.id.orEmpty() }, call.mediaType, call.isCaller, call.startedAt, call.status, reason)
+    }
+    fun appendIncomingCallRecord(call: IncomingCall, reason: String?) {
+        appendCallRecord(call.callId, call.conversationId, call.mediaType, false, System.currentTimeMillis(), "ringing", reason)
+    }
     var moments by remember(storagePrefix) { mutableStateOf(loadMoments(prefs, storagePrefix + "_moments")) }
     var presenceStatus by remember(storagePrefix) { mutableStateOf(prefs.getString(storagePrefix + "_presence_status", "在线") ?: "在线") }
     var customPresenceText by remember(storagePrefix) { mutableStateOf(prefs.getString(storagePrefix + "_presence_custom", "").orEmpty()) }
