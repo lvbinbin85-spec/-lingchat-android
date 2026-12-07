@@ -315,6 +315,7 @@ private fun XiaXiaoJiApp() {
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
     var activeChat by remember { mutableStateOf<Conversation?>(null) }
     var activeCall by remember { mutableStateOf<ActiveCall?>(null) }
+    var acceptedCallIds by remember { mutableStateOf(emptySet<String>()) }
     var incomingCall by remember { mutableStateOf<IncomingCall?>(null) }
     var callNotice by remember { mutableStateOf<String?>(null) }
     var showGroupSettings by remember { mutableStateOf(false) }
@@ -407,8 +408,11 @@ private fun XiaXiaoJiApp() {
                     }
                 }
                 "call.accepted" -> {
-                    if (event.optString("callId") == latestActiveCall?.callId) {
+                    val acceptedId = event.optString("callId")
+                    if (acceptedId == latestActiveCall?.callId) {
                         activeCall = activeCall?.copy(status = "connected")
+                    } else if (acceptedId.isNotBlank()) {
+                        acceptedCallIds = acceptedCallIds + acceptedId
                     }
                 }
                 "call.rejected" -> {
@@ -597,6 +601,7 @@ private fun XiaXiaoJiApp() {
                     title = call.title,
                     mediaType = call.mediaType,
                     isCaller = call.isCaller,
+                    callStatus = call.status,
                     onEnd = endCall
                 )
             } else {
@@ -636,13 +641,16 @@ private fun XiaXiaoJiApp() {
                                         .put("conversationId", targetConversation.id)
                                         .put("mediaType", mediaType)
                                 )
+                                val newCallId = result.getString("callId")
+                                val alreadyAccepted = newCallId in acceptedCallIds
+                                acceptedCallIds = acceptedCallIds - newCallId
                                 activeCall = ActiveCall(
-                                    callId = result.getString("callId"),
+                                    callId = newCallId,
                                     roomUrl = result.optString("roomUrl"),
                                     token = result.optString("token"),
                                     title = targetConversation.name,
                                     mediaType = mediaType,
-                                    status = "ringing",
+                                    status = if (alreadyAccepted) "connected" else "ringing",
                                     transport = result.optString("transport", "LIVEKIT"),
                                     signalingUrl = result.optString("signalingUrl"),
                                     signalToken = result.optString("signalToken"),
