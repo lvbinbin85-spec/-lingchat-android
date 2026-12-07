@@ -3535,6 +3535,98 @@ private fun ChatScreen(
             "view" -> chatError = "点击消息卡片可打开附件"
         }
     }
+    fun sendLocationCard() {
+        val label = locationDraft.trim()
+        if (label.isBlank()) { chatError = "请输入地点名称或地址"; return }
+        val content = "位置：$label"
+        val localId = "local-location-" + System.currentTimeMillis()
+        val optimistic = messages + ChatMessage(content, true, "刚刚", localId, "LOCATION", deliveryStatus = "SENDING")
+        messages = optimistic
+        onSend(content, optimistic)
+        showLocationDialog = false
+        locationDraft = ""
+        scope.launch {
+            try {
+                val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST",
+                    JSONObject().put("content", content).put("type", "TEXT"))
+                val sent = response.optJSONObject("message")
+                val confirmed = messages.map { if (it.id == localId) it.copy(id = sent?.optString("id"), deliveryStatus = "SENT") else it }
+                messages = confirmed
+                onSend(content, confirmed)
+                chatError = "位置消息已发送"
+            } catch (e: Exception) {
+                chatError = e.message ?: "位置消息发送失败"
+            }
+        }
+    }
+    fun sendMusicInvite() {
+        val song = musicTitleDraft.trim()
+        val artist = musicArtistDraft.trim()
+        if (song.isBlank()) { chatError = "请先填写歌曲名称"; return }
+        val content = "一起听歌邀请：$song" + if (artist.isBlank()) "" else " · $artist"
+        val localId = "local-music-" + System.currentTimeMillis()
+        val optimistic = messages + ChatMessage(content, true, "刚刚", localId, "MUSIC_INVITE", deliveryStatus = "SENDING")
+        messages = optimistic
+        onSend(content, optimistic)
+        showMusicInviteDialog = false
+        musicTitleDraft = ""
+        musicArtistDraft = ""
+        scope.launch {
+            try {
+                val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST",
+                    JSONObject().put("content", content).put("type", "TEXT"))
+                val sent = response.optJSONObject("message")
+                val confirmed = messages.map { if (it.id == localId) it.copy(id = sent?.optString("id"), deliveryStatus = "SENT") else it }
+                messages = confirmed
+                onSend(content, confirmed)
+                chatError = "一起听歌邀请已发送；实际同步播放房间暂未接入"
+            } catch (e: Exception) { chatError = e.message ?: "邀请发送失败" }
+        }
+    }
+    fun sendCapturedPhoto(bitmap: Bitmap) {
+        if (uploading) return
+        scope.launch {
+            uploading = true
+            val fileName = "camera_${System.currentTimeMillis()}.jpg"
+            var localId: String? = null
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    java.io.ByteArrayOutputStream().use { stream ->
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 88, stream)
+                        stream.toByteArray()
+                    }
+                }
+                val signed = cloudRequest("/v1/media/upload-url", session.accessToken, "POST",
+                    JSONObject().put("fileName", fileName).put("contentType", "image/jpeg").put("size", bytes.size))
+                val key = signed.getString("key")
+                withContext(Dispatchers.IO) {
+                    val connection = java.net.URL(signed.getString("uploadUrl")).openConnection() as java.net.HttpURLConnection
+                    try {
+                        connection.requestMethod = "PUT"
+                        connection.doOutput = true
+                        connection.connectTimeout = 20000
+                        connection.readTimeout = 30000
+                        connection.setRequestProperty("Content-Type", "image/jpeg")
+                        connection.setFixedLengthStreamingMode(bytes.size)
+                        connection.outputStream.use { it.write(bytes) }
+                        if (connection.responseCode !in 200..299) throw IllegalStateException("照片上传失败")
+                    } finally { connection.disconnect() }
+                }
+                val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST",
+                    JSONObject().put("content", "[[media:$key|$fileName]]").put("type", "IMAGE"))
+                val sent = response.optJSONObject("message")
+                localId = "local-camera-" + System.currentTimeMillis()
+                val result = messages + ChatMessage("图片：$fileName", true, "刚刚", sent?.optString("id") ?: localId, "IMAGE", key)
+                messages = result
+                onSend("图片：$fileName", result)
+                chatError = "拍摄照片已发送"
+                capturedPhoto = null
+                showCapturePreview = false
+            } catch (e: Exception) {
+                chatError = e.message ?: "拍摄照片发送失败"
+            } finally { uploading = false }
+        }
+    }
     Box(
         Modifier.fillMaxSize().background(AppBg)
             .onSizeChanged { chatRootSize = it }
