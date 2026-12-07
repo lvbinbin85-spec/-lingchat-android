@@ -14,7 +14,9 @@ This architecture cannot promise that every network in mainland China can connec
 
 Therefore:
 - Treat mainland-China connectivity as a test requirement, not a guarantee.
-- Test China Telecom, China Unicom, and China Mobile where available, plus Wi-Fi and mobile data.
+- Test all four mainland mobile operators: China Mobile, China Unicom, China Telecom, and China Broadcasting Network (CBN / 中国广电), where available, plus Wi-Fi and mobile data.
+- Include CBN SIMs as a distinct operator test even though CBN shares parts of its 5G radio access network with China Mobile; its core network, subscriber routing, APN/IMS configuration, and service path are not identical to a China Mobile subscription.
+- Record the actual serving network / RAT / band when the handset exposes it; verify CBN 700 MHz (n28) handset compatibility and do not assume every handset supports it.
 - Test UDP-restricted networks and the documented TURN transports (UDP/TCP/TLS) where supported.
 - Report connection failures clearly; never imply a call is connected until media is flowing.
 - Do not claim "any distance / anywhere in China" until real-device tests establish an acceptable success rate.
@@ -43,7 +45,7 @@ Three Android clients connect independently to one Cloudflare Realtime SFU room:
 4. Implement Android SFU client lifecycle: create session, offer/answer exchange, publish audio, subscribe to remote audio, mute/unmute, optional camera publication, leave/cleanup, bounded reconnect.
 5. Add metering and protective application thresholds. These are secondary safeguards only and must never be represented as a provider-enforced billing cap.
 6. Add automated tests and build APKs through GitHub Actions.
-7. Run a 24-hour three-device voice test, then test occasional video and poor-network recovery across mainland carriers.
+7. Run a 24-hour three-device voice test, then test occasional video and poor-network recovery across China Mobile, China Unicom, China Telecom, and China Broadcasting Network (CBN / 中国广电).
 8. Only after the user explicitly approves and a hard billing stop is verified, consider deployment.
 
 ## Non-negotiable cost safety
