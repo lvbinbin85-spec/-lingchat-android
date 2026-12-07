@@ -5022,11 +5022,14 @@ private fun MessageBubble(
                 shape = RoundedCornerShape(15.dp),
                 border = if (selected) BorderStroke(1.dp, Color(0xFF7BC7FF)) else null,
                 modifier = Modifier.onGloballyPositioned { bubbleBounds = it.boundsInRoot() }
-                    .combinedClickable(
-                        onClick = {
-                            if (multiSelectMode) onToggleSelected() else if (message.type == "MUSIC_INVITE") onMusicJoin() else onOpenAttachment?.invoke()
-                        },
-                        onLongClick = { onLongPress(bubbleBounds) }
+                    .then(
+                        if (selectableText) Modifier
+                        else Modifier.combinedClickable(
+                            onClick = {
+                                if (multiSelectMode) onToggleSelected() else if (message.type == "MUSIC_INVITE") onMusicJoin() else onOpenAttachment?.invoke()
+                            },
+                            onLongClick = { onLongPress(bubbleBounds) }
+                        )
                     )
             ) {
                 when {
