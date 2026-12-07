@@ -152,13 +152,15 @@ private data class ActiveCall(
     val signalToken: String = "",
     val iceServersJson: String = "[]",
     val isCaller: Boolean = true,
-    val connectedParticipants: Int = 1
+    val connectedParticipants: Int = 1,
+    val connectedParticipantIds: Set<String> = emptySet()
 )
 private data class IncomingCall(
     val callId: String,
     val conversationId: String,
     val callerName: String,
-    val mediaType: String
+    val mediaType: String,
+    val callerId: String = ""
 )
 
 private fun parseCloudFriend(item: JSONObject): CloudFriend =
@@ -426,7 +428,8 @@ private fun XiaXiaoJiApp() {
                             callId = callId,
                             conversationId = conversationId,
                             callerName = event.optString("callerName", "好友"),
-                            mediaType = event.optString("mediaType", "AUDIO")
+                            mediaType = event.optString("mediaType", "AUDIO"),
+                            callerId = event.optString("callerId")
                         )
                     }
                 }
@@ -442,17 +445,27 @@ private fun XiaXiaoJiApp() {
                     }
                 }
                 "call.participant_joined" -> {
-                    if (event.optString("callId") == latestActiveCall?.callId) {
-                        activeCall = latestActiveCall?.copy(
+                    val current = latestActiveCall
+                    val participantId = event.optString("userId")
+                    if (event.optString("callId") == current?.callId && participantId.isNotBlank()) {
+                        val updatedIds = current.connectedParticipantIds + participantId
+                        activeCall = current.copy(
                             status = "connected",
-                            connectedParticipants = (latestActiveCall?.connectedParticipants ?: 1) + 1
+                            connectedParticipantIds = updatedIds,
+                            connectedParticipants = maxOf(current.connectedParticipants, updatedIds.size)
                         )
                     }
                 }
                 "call.participant_left" -> {
-                    if (event.optString("callId") == latestActiveCall?.callId) {
-                        activeCall = latestActiveCall?.copy(
-                            connectedParticipants = maxOf(1, (latestActiveCall?.connectedParticipants ?: 1) - 1)
+                    val current = latestActiveCall
+                    val participantId = event.optString("userId")
+                    if (event.optString("callId") == current?.callId && participantId.isNotBlank() &&
+                        participantId in current.connectedParticipantIds
+                    ) {
+                        val updatedIds = current.connectedParticipantIds - participantId
+                        activeCall = current.copy(
+                            connectedParticipantIds = updatedIds,
+                            connectedParticipants = updatedIds.size.coerceAtLeast(1)
                         )
                         callNotice = "有成员离开了通话"
                     }
@@ -565,7 +578,16 @@ private fun XiaXiaoJiApp() {
                 signalToken = reconnect.optString("signalToken"),
                 iceServersJson = reconnect.optJSONArray("iceServers")?.toString() ?: "[]",
                 isCaller = call.optString("callerId") == signedIn.userId,
-                connectedParticipants = acceptedCount
+                connectedParticipants = acceptedCount,
+                connectedParticipantIds = buildSet {
+                    for (index in 0 until participants.length()) {
+                        val item = participants.optJSONObject(index) ?: continue
+                        if (item.optString("status") == "ACCEPTED") {
+                            item.optString("userId").takeIf { it.isNotBlank() }?.let { add(it) }
+                        }
+                    }
+                    add(signedIn.userId)
+                }
             )
             callNotice = "已恢复通话，正在重新连接…"
             true
@@ -786,7 +808,8 @@ private fun XiaXiaoJiApp() {
                                 signalToken = result.optString("signalToken"),
                                 iceServersJson = result.optJSONArray("iceServers")?.toString() ?: "[]",
                                 isCaller = true,
-                                connectedParticipants = 1
+                                connectedParticipants = 1,
+                                connectedParticipantIds = setOf(signedIn.userId)
                             )
                             callNotice = null
                         } catch (e: Exception) {
@@ -937,7 +960,8 @@ private fun XiaXiaoJiApp() {
                                 signalToken = result.optString("signalToken"),
                                 iceServersJson = result.optJSONArray("iceServers")?.toString() ?: "[]",
                                 isCaller = false,
-                                connectedParticipants = result.optInt("participantCount", 2).coerceAtLeast(2)
+                                connectedParticipants = result.optInt("participantCount", 2).coerceAtLeast(2),
+                                connectedParticipantIds = setOf(signedIn.userId, pendingIncoming.callerId).filter { it.isNotBlank() }.toSet()
                             )
                             callNotice = null
                         } catch (e: Exception) {
