@@ -2455,8 +2455,14 @@ app.delete("/v1/favorites/:favoriteId", async (request, reply) => {
 
 const mediaUploadSchema = z.object({
   fileName: z.string().trim().min(1).max(180),
-  contentType: z.enum(["image/jpeg", "image/png", "image/webp", "image/gif", "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "application/pdf", "text/plain"]),
-  size: z.number().int().positive().max(20 * 1024 * 1024)
+  contentType: z.enum([
+    "image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif",
+    "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg",
+    "video/mp4", "video/quicktime", "video/webm", "video/3gpp", "video/3gpp2", "video/x-matroska",
+    "application/pdf", "text/plain"
+  ]),
+  // A 100MB ceiling allows ordinary phone videos while keeping uploads bounded.
+  size: z.number().int().positive().max(100 * 1024 * 1024)
 });
 
 function getStorageClient() {
@@ -2476,7 +2482,7 @@ app.post("/v1/media/upload-url", { config: { rateLimit: { max: 10, timeWindow: "
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const parsed = mediaUploadSchema.safeParse(request.body);
-  if (!parsed.success) return reply.code(400).send({ error: "INVALID_MEDIA", message: "文件类型不支持或文件超过 20MB。" });
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_MEDIA", message: "文件类型不支持或文件超过 100MB。" });
   const client = getStorageClient();
   const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
   if (!client || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "文件存储尚未配置。" });
