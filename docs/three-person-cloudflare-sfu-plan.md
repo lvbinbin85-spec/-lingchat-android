@@ -5,6 +5,8 @@
 - One shared room for exactly three participants.
 - Participants may be in different cities or provinces in mainland China.
 - Microphones are on by default for a continuous voice room; cameras are off by default and can be enabled occasionally.
+- The existing one-to-one friend call must remain supported and must be tested independently; the three-person room must not regress direct calls.
+- For one-to-one calls, verify the complete incoming-call path: caller starts a call, callee receives a timely incoming-call event/UI, can answer or decline, and both sides see the correct call state. Also test missed, cancelled, busy, and unreachable cases.
 - The app must not configure a payment method or deploy a billable media service until a provider-enforced hard spending cap / hard stop is verified.
 - Keep the existing one-to-one P2P implementation available until the SFU path passes device tests.
 
@@ -45,7 +47,7 @@ Three Android clients connect independently to one Cloudflare Realtime SFU room:
 4. Implement Android SFU client lifecycle: create session, offer/answer exchange, publish audio, subscribe to remote audio, mute/unmute, optional camera publication, leave/cleanup, bounded reconnect.
 5. Add metering and protective application thresholds. These are secondary safeguards only and must never be represented as a provider-enforced billing cap.
 6. Add automated tests and build APKs through GitHub Actions.
-7. Run a 24-hour three-device voice test, then test occasional video and poor-network recovery across China Mobile, China Unicom, China Telecom, and China Broadcasting Network (CBN / 中国广电).
+7. Test the one-to-one friend call flow separately, then run a 24-hour three-device voice test; test occasional video and poor-network recovery across China Mobile, China Unicom, China Telecom, and China Broadcasting Network (CBN / 中国广电).
 8. Only after the user explicitly approves and a hard billing stop is verified, consider deployment.
 
 ## Non-negotiable cost safety
@@ -61,6 +63,19 @@ Until a provider-enforced cap is confirmed:
 
 ## Acceptance criteria
 
+### One-to-one friend calls
+
+- Two friends on separate devices and networks can place and receive calls in both directions.
+- The callee receives the incoming-call notification/UI while the app is foregrounded, backgrounded, screen-locked, and after process recreation where Android permits; document platform restrictions rather than claiming unsupported delivery.
+- Answer and decline work reliably; caller sees ringing, connected, declined, cancelled, missed, busy, and failed states accurately.
+- Measure call invitation delivery latency and time-to-first-audio; do not show "connected" until audio is actually flowing.
+- Both sides can hear each other with no persistent one-way audio, severe echo, or unexplained drop.
+- Test Wi-Fi-to-mobile handoff, mobile-to-Wi-Fi handoff, temporary network loss, app backgrounding, screen off, Bluetooth/headset route changes, and reconnect.
+- Verify hang-up releases microphone/audio resources and leaves no stale ringing or phantom active-call state.
+- Test all four operators (China Mobile, China Unicom, China Telecom, China Broadcasting Network) where available, plus Wi-Fi; record device, Android version, region, access network, call delivery result, connection time, audio stability, and reconnect result.
+
+### Three-person room calls
+
 - Exactly three participants can join the same room from separate networks.
 - Each participant hears both other participants without echo/feedback under normal conditions.
 - Audio continues with screen off/background operation subject to Android foreground-service and battery policy requirements.
@@ -68,4 +83,8 @@ Until a provider-enforced cap is confirmed:
 - A participant leaving does not terminate the other two participants' room.
 - Network loss produces a visible reconnecting state and a bounded timeout/failure state.
 - Test results include carrier, access network, region, device/Android version, join success, time-to-first-audio, packet loss/jitter where measurable, reconnect result, and egress consumption.
+
+### Cost and release gate
+
 - No billing-capable production deployment occurs without a verified provider-side hard stop.
+- Passing automated tests or compiling an APK is not evidence that real-device call delivery or carrier interoperability has passed.
