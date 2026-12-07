@@ -382,10 +382,6 @@ async function restoreRtcCalls() {
         : null;
       const cloudflareExpired = Boolean(cloudflareDeadline && cloudflareDeadline.getTime() <= now);
       const stale = row.status === "ACCEPTED" && row.updatedAt.getTime() < now - 12 * 60 * 60 * 1000;
-      if (!valid || expired || stale) {
-        await prisma.rtcCall.update({ where: { callId: row.callId }, data: { status: "ENDED", expiresAt: null, endedAt: new Date() } });
-        continue;
-      }
       if (!valid || expired || cloudflareExpired || stale) {
         await prisma.rtcCall.update({ where: { callId: row.callId }, data: { status: "ENDED", expiresAt: null, endedAt: new Date() } });
         continue;
