@@ -343,32 +343,28 @@ jobs:
           printf "%s" "$reconnect" | jq -e '.transport == "LIVEKIT" and (.token | length > 20) and (.roomUrl | startswith("wss://"))'
           status=$(curl --silent --output /tmp/rtc-end.json --write-out "%{http_code}" -X POST "http://127.0.0.1:8081/v1/calls/$call_id/end" -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{}")
           test "$status" = "200"
-          # Verify a three-person group call uses the same SFU and all invitees can join.
+          # Verify the same user can call a second friend in a separate direct conversation.
           third=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/auth/register -H "Content-Type: application/json" -d '{"identifier":"rtc-third@example.test","displayName":"RTC 测试丙","password":"rtc-test-password-789"}')
           third_token=$(printf "%s" "$third" | jq -r .accessToken)
           third_id=$(printf "%s" "$third" | jq -r .user.id)
-          curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/friends/requests -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"receiverId\":\"$third_id\"}" > /dev/null
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/friends/requests -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\\"receiverId\\":\\"$third_id\\"}" > /dev/null
           third_request_id=$(curl --fail --silent http://127.0.0.1:8081/v1/friends/requests -H "Authorization: Bearer $third_token" | jq -r .requests[0].id)
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/friends/requests/$third_request_id/accept" -H "Authorization: Bearer $third_token" > /dev/null
-          group=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/conversations -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"participantIds\":[\"$second_id\",\"$third_id\"],\"title\":\"三人通话测试\"}")
+          third_conversation=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/conversations -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\\"participantIds\\":[\\"$third_id\\"]}")
+          third_conversation_id=$(printf "%s" "$third_conversation" | jq -r .conversation.id)
+          third_call=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/calls -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\\"conversationId\\":\\"$third_conversation_id\\",\\"mediaType\\":\\"VIDEO\\"}")
+          printf "%s" "$third_call" | jq -e '.transport == "LIVEKIT" and (.token | length > 20) and .participantCount == 1'
+          third_call_id=$(printf "%s" "$third_call" | jq -r .callId)
+          third_accepted=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$third_call_id/accept" -H "Authorization: Bearer $third_token" -H "Content-Type: application/json" -d "{}")
+          printf "%s" "$third_accepted" | jq -e '.transport == "LIVEKIT" and .participantCount == 2'
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$third_call_id/end" -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{}" | jq -e '.ok == true'
+          # Group chats remain available, but voice/video calls are strictly one-to-one.
+          group=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/conversations -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\\"participantIds\\":[\\"$second_id\\",\\"$third_id\\"],\\"title\\":\\"好友群聊测试\\"}")
           group_id=$(printf "%s" "$group" | jq -r .conversation.id)
-          group_call=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/calls -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"conversationId\":\"$group_id\",\"mediaType\":\"VIDEO\"}")
-          printf "%s" "$group_call" | jq -e '.transport == "LIVEKIT" and (.token | length > 20) and .participantCount == 1'
-          group_call_id=$(printf "%s" "$group_call" | jq -r .callId)
-          second_join=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$group_call_id/accept" -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d "{}")
-          printf "%s" "$second_join" | jq -e '.transport == "LIVEKIT" and .participantCount == 2'
-          third_join=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$group_call_id/accept" -H "Authorization: Bearer $third_token" -H "Content-Type: application/json" -d "{}")
-          printf "%s" "$third_join" | jq -e '.transport == "LIVEKIT" and .participantCount == 3'
-          group_active=$(curl --fail --silent --show-error http://127.0.0.1:8081/v1/calls/active -H "Authorization: Bearer $third_token")
-          printf "%s" "$group_active" | jq -e --arg call_id "$group_call_id" '.call.callId == $call_id and ([.call.participants[] | select(.status == "ACCEPTED")] | length) == 3'
-          # A non-caller leaving must remove only that member and keep the remaining pair connected.
-          curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$group_call_id/end" -H "Authorization: Bearer $third_token" -H "Content-Type: application/json" -d "{}" | jq -e '.ok == true'
-          third_active=$(curl --fail --silent --show-error http://127.0.0.1:8081/v1/calls/active -H "Authorization: Bearer $third_token")
-          printf "%s" "$third_active" | jq -e '.call == null'
-          second_active=$(curl --fail --silent --show-error http://127.0.0.1:8081/v1/calls/active -H "Authorization: Bearer $second_token")
-          printf "%s" "$second_active" | jq -e --arg call_id "$group_call_id" '.call.callId == $call_id and ([.call.participants[] | select(.status == "ACCEPTED")] | length) == 2'
-          curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$group_call_id/end" -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{}" > /dev/null
-          echo "Two-person recovery and three-person LiveKit call smoke tests passed."
+          group_status=$(curl --silent --output /tmp/group-call.json --write-out "%{http_code}" -X POST http://127.0.0.1:8081/v1/calls -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\\"conversationId\\":\\"$group_id\\",\\"mediaType\\":\\"VIDEO\\"}")
+          test "$group_status" = "400"
+          jq -e '.error == "DIRECT_FRIEND_CALL_ONLY"' /tmp/group-call.json
+          echo "Direct calls to multiple separate friends and group-call rejection smoke tests passed."
       - name: Smoke test delete conversation only for requesting account
         run: |
           set -euo pipefail
