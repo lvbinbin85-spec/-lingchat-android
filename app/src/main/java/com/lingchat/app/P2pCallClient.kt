@@ -636,8 +636,10 @@ private fun WebRtcVideoSurface(
         if (currentTrack != null && currentRenderer != null) currentTrack.addSink(currentRenderer)
         onDispose {
             if (currentTrack != null && currentRenderer != null) currentTrack.removeSink(currentRenderer)
-            currentRenderer?.release()
-            if (renderer === currentRenderer) renderer = null
         }
+    }
+    DisposableEffect(renderer) {
+        val currentRenderer = renderer
+        onDispose { currentRenderer?.release() }
     }
 }
