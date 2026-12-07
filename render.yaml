@@ -4,7 +4,7 @@ services:
     runtime: docker
     plan: free
     region: singapore
-    branch: main
+    branch: feature/one-to-one-only
     rootDir: server
     dockerfilePath: Dockerfile
     dockerContext: .
