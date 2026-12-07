@@ -65,3 +65,23 @@
 ## 结果记录模板
 
 每轮测试记录日期、测试编号、两端城市/运营商/网络、设备与系统版本、语音或视频、呼叫方向、接通耗时、候选路径（直连/relay）、通话时长、断线次数、恢复耗时、音视频质量、最终结果和缺陷链接。
+
+## 2026-12-07 部署核查记录
+
+本次只读核查了 Render API 服务 `xiaxiaoji-api-difc`：
+
+- 当前 Render 服务部署分支是 `main`，不是本功能开发分支 `feature/one-to-one-only`；因此本分支的单人通话限制和 Android TURN 日志改动尚未自动部署到该服务。
+- Render 服务变量名称列表中未看到以下 Cloudflare 配置：`CLOUDFLARE_REALTIME_APP_ID`、`CLOUDFLARE_REALTIME_APP_SECRET`、`CLOUDFLARE_TURN_KEY_ID`、`CLOUDFLARE_TURN_KEY_SECRET`。变量列表不显示变量值，也可能不包含环境组继承变量；部署前仍需在 Dashboard 核实环境组。
+- 同一变量名称列表也未看到 `LIVEKIT_URL`、`LIVEKIT_API_KEY`、`LIVEKIT_API_SECRET`。如果这些变量没有通过环境组提供，当前后端将无法选择可用的媒体通道。
+- Cloudflare TURN 凭证接口只有在 TURN Key ID 与 Secret 同时配置时才会签发短期凭证；否则接口只返回 STUN 配置，不能覆盖对称 NAT / 运营商级 NAT 等受限网络。
+- 本次没有修改 Render 服务分支、环境变量或部署，也没有创建付费 TURN 资源，以免未经确认影响当前线上服务或产生费用。
+
+### 部署前需要完成
+
+1. 在 Cloudflare Realtime 控制台创建/确认 Realtime App，并取得 App ID 与 App Secret。
+2. 创建/确认 TURN Key，并取得 Key ID 与 Key Secret；将其作为 Render Secret 保存，绝不能提交到 Git 或 APK。
+3. 在 Render Dashboard 核对是否存在环境组继承的 LiveKit/Cloudflare 变量。
+4. 先将本分支后端代码通过独立 staging 服务部署验证；不要直接把现有生产服务从 `main` 切换到开发分支。
+5. 只有确认费用和资源方案后才启用可能产生费用的媒体资源；配置完成后调用 ICE 配置接口，确认返回短期 TURN username/credential，再进行双手机 relay 实测。
+
+变量列表只证明“服务直接配置的变量名”；未验证环境组、Cloudflare 控制台凭据和实际凭证签发结果前，不应将 TURN 标记为已启用。
