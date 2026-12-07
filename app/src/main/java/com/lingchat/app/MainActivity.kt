@@ -760,7 +760,15 @@ private fun XiaXiaoJiApp() {
                         val mm = (durationSeconds % 3600) / 60
                         val ss = durationSeconds % 60
                         "通话时长 " + String.format("%02d:%02d:%02d", hh, mm, ss)
-                    } else if (call.isCaller) "已取消" else "未接听"
+                    } else {
+                        when (call.status.lowercase()) {
+                            "rejected", "declined" -> if (call.isCaller) "对方已拒绝" else "已拒绝"
+                            "cancelled", "canceled" -> if (call.isCaller) "已取消" else "对方已取消"
+                            "timeout", "missed", "no_answer" -> "未接听"
+                            "interrupted", "failed", "disconnected" -> "通话中断"
+                            else -> if (call.isCaller) "已取消" else "未接听"
+                        }
+                    }
                     val logMessage = ChatMessage(callText, call.isCaller, "刚刚", "local-call-${call.callId}", if (call.mediaType == "VIDEO") "CALL_VIDEO" else "CALL_AUDIO")
                     val nextMessages = (messagesByChat[conversationId] ?: emptyList()) + logMessage
                     messagesByChat = messagesByChat + (conversationId to nextMessages)
