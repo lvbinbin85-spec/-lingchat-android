@@ -156,6 +156,10 @@ const loginSchema = z.object({
   identifier: identifierSchema,
   password: z.string().min(1).max(128)
 });
+const pushDeviceSchema = z.object({
+  token: z.string().trim().min(20).max(4096),
+  platform: z.enum(["ANDROID"]).default("ANDROID")
+});
 const messageSchema = z.object({
   conversationId: z.string().cuid(),
   content: z.string().trim().min(1).max(10000)
@@ -301,6 +305,28 @@ app.get("/v1/me", async (request, reply) => {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) return reply.code(404).send({ error: "USER_NOT_FOUND" });
   return { user: publicUser(user) };
+});
+
+app.post("/v1/push/devices", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = pushDeviceSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_PUSH_DEVICE", message: "推送设备信息无效。" });
+  await prisma.pushDevice.upsert({
+    where: { token: parsed.data.token },
+    create: { userId, token: parsed.data.token, platform: parsed.data.platform },
+    update: { userId, platform: parsed.data.platform, lastSeenAt: new Date() }
+  });
+  return reply.code(204).send();
+});
+
+app.delete("/v1/push/devices", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = z.object({ token: z.string().trim().min(20).max(4096) }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_PUSH_DEVICE", message: "推送设备信息无效。" });
+  await prisma.pushDevice.deleteMany({ where: { userId, token: parsed.data.token } });
+  return reply.code(204).send();
 });
 
 app.get("/v1/users/:userId/avatar", async (request, reply) => {
