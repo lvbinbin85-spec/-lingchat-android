@@ -195,3 +195,25 @@ model PushDevice {
 
   @@index([userId, lastSeenAt])
 }
+
+model RtcCall {
+  callId           String   @id
+  conversationId   String
+  callerId         String
+  callerName       String
+  calleeId         String
+  calleeName       String
+  participantsJson String   @db.Text
+  mediaType        String
+  roomName         String
+  transport        String
+  status           String
+  expiresAt        DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  endedAt          DateTime?
+
+  @@index([status, expiresAt])
+  @@index([conversationId, createdAt])
+  @@index([callerId, createdAt])
+}
