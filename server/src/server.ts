@@ -1284,22 +1284,21 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
   if (!conversation || !conversation.members.some((member) => member.userId === userId)) {
     return reply.code(403).send({ error: "NOT_A_MEMBER" });
   }
-  const isGroupCall = conversation.isGroup;
-  if (isGroupCall || conversation.members.length !== 2) {
+  // Calls are deliberately fixed to one caller and one friend. Group conversations
+  // and any participant expansion are rejected at the API boundary.
+  if (conversation.isGroup || conversation.members.length !== 2) {
     return reply.code(400).send({
       error: "DIRECT_FRIEND_CALL_ONLY",
-      message: "语音和视频通话目前仅支持一对一好友会话，请从好友私聊中发起。"
+      message: "语音和视频通话仅支持两名好友之间的一对一通话。"
     });
   }
   if (await isBlockedDirectMessage(userId, conversation.id)) {
     return reply.code(403).send({ error: "CALL_BLOCKED", message: "你或对方已屏蔽此联系人，无法发起通话。" });
   }
   const caller = conversation.members.find((member) => member.userId === userId);
-  if (!caller) return reply.code(403).send({ error: "NOT_A_MEMBER" });
-  const invitees = conversation.members.filter((member) => member.userId !== userId);
-  const primaryInvitee = invitees[0];
-  if (!primaryInvitee) return reply.code(400).send({ error: "NO_CALL_RECIPIENT" });
-  const participantIds = [userId, ...invitees.map((member) => member.userId)];
+  const callee = conversation.members.find((member) => member.userId !== userId);
+  if (!caller || !callee) return reply.code(400).send({ error: "INVALID_DIRECT_CALL_MEMBERS" });
+  const participantIds = [caller.userId, callee.userId];
   const alreadyCalling = [...activeRtcCalls.values()].some((call) =>
     call.participants.some((participant) =>
       participant.status !== "REJECTED" && participantIds.includes(participant.userId)
@@ -1323,11 +1322,11 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
     conversationId: conversation.id,
     callerId: userId,
     callerName: caller.user.displayName,
-    calleeId: primaryInvitee.userId,
-    calleeName: primaryInvitee.user.displayName,
+    calleeId: callee.userId,
+    calleeName: callee.user.displayName,
     participants: [
-      { userId, displayName: caller.user.displayName, status: "ACCEPTED" },
-      ...invitees.map((member) => ({ userId: member.userId, displayName: member.user.displayName, status: "RINGING" as const }))
+      { userId: caller.userId, displayName: caller.user.displayName, status: "ACCEPTED" },
+      { userId: callee.userId, displayName: callee.user.displayName, status: "RINGING" }
     ],
     mediaType: parsed.data.mediaType,
     roomName: "xiaxiaoji-" + crypto.randomUUID(),
@@ -1340,20 +1339,18 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
     activeRtcCalls.set(call.callId, call);
     scheduleRtcCallTimeout(call);
 
-    for (const invitee of invitees) {
-      const event = {
-        type: "call.invite",
-        callId: call.callId,
-        conversationId: call.conversationId,
-        callerId: call.callerId,
-        callerName: call.callerName,
-        mediaType: call.mediaType
-      };
-      sendRealtimeEvent(invitee.userId, event);
-      void sendIncomingCallPush(call, invitee.userId).catch((error) => {
-        request.log.error({ error, callId: call.callId, recipientId: invitee.userId }, "FCM incoming call push failed");
-      });
-    }
+    const inviteEvent = {
+      type: "call.invite",
+      callId: call.callId,
+      conversationId: call.conversationId,
+      callerId: call.callerId,
+      callerName: call.callerName,
+      mediaType: call.mediaType
+    };
+    sendRealtimeEvent(callee.userId, inviteEvent);
+    void sendIncomingCallPush(call, callee.userId).catch((error) => {
+      request.log.error({ error, callId: call.callId, recipientId: callee.userId }, "FCM incoming call push failed");
+    });
 
     if (transport === "CLOUDFLARE") {
       return reply.code(201).send({
