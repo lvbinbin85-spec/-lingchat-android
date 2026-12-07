@@ -14,14 +14,16 @@
 
 1. 在 Cloudflare 免费账户中创建 Workers 项目，不选择 Workers Paid。
 2. 进入 `workers/rtc-signal` 并运行 `npm install`。
-3. 将 Render 的 `JWT_SECRET` 以 Worker Secret 方式设置为 `APP_JWT_SECRET`：
+3. 在 Render 后端生成一个独立的随机密钥 `RTC_SIGNALING_JWT_SECRET`（至少 32 个字符）。将完全相同的值以 Worker Secret 设置为 `APP_JWT_SECRET`：
 
    `npx wrangler secret put APP_JWT_SECRET`
+
+   两处使用同一随机值；不要使用 Render 主 `JWT_SECRET`，也不要将此密钥写进 APK、GitHub 或聊天记录。
 
    不要把密钥提交到仓库、APK 或聊天。
 4. 部署：`npm run deploy`。
 5. 健康检查：`https://<worker-name>.<account>.workers.dev/healthz`。
-6. 将 Render 后端环境变量 `RTC_SIGNALING_URL` 设置为 Worker HTTPS 根地址。
+6. 在 Render 后端添加 `RTC_SIGNALING_URL`（Worker HTTPS 根地址）和 `RTC_SIGNALING_JWT_SECRET`（与 Worker Secret 相同的随机值）。后端仅在这两个变量都配置正确时启用 P2P；否则会保留 LiveKit 旧通道或给出未配置提示。
 
 ## WebSocket 协议
 
