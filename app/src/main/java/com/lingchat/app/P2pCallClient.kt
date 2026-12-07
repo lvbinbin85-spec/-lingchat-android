@@ -358,7 +358,11 @@ internal class P2pCallClient(
     }
 
     private fun scheduleIceRestart() {
-        if (closed || restartScheduled || iceRestartCount >= 2) return
+        if (closed || restartScheduled) return
+        if (iceRestartCount >= 2) {
+            publishState("仍无法建立直连；当前免费配置没有 TURN 中继，请检查双方网络")
+            return
+        }
         restartScheduled = true
         mainHandler.postDelayed({
             restartScheduled = false
