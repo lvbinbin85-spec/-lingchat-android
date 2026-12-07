@@ -3612,6 +3612,188 @@ private fun ChatScreen(
 
 
 @Composable
+private fun CloudflareCallScreen(
+    call: ActiveCall,
+    accessToken: String,
+    onEnd: () -> Unit
+) {
+    val context = LocalContext.current
+    val requiredPermissions = remember(call.mediaType) {
+        if (call.mediaType == "VIDEO") arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+        else arrayOf(Manifest.permission.RECORD_AUDIO)
+    }
+    var permissionsGranted by remember(call.callId) { mutableStateOf(false) }
+    var permissionMessage by remember(call.callId) { mutableStateOf("需要麦克风权限才能开始通话") }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        permissionsGranted = requiredPermissions.all {
+            result[it] == true || ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (!permissionsGranted) permissionMessage = "未获得通话所需权限，请在系统设置中允许麦克风" +
+            if (call.mediaType == "VIDEO") "和摄像头" else ""
+    }
+    LaunchedEffect(call.callId, call.status) {
+        if (call.status == "ringing") return@LaunchedEffect
+        val missing = requiredPermissions.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) permissionsGranted = true
+        else permissionLauncher.launch(missing.toTypedArray())
+    }
+
+    var connectionMessage by remember(call.callId) {
+        mutableStateOf(if (call.status == "ringing") "正在呼叫，等待好友接听…" else "正在连接 Cloudflare 音视频服务…")
+    }
+    var micEnabled by remember(call.callId) { mutableStateOf(true) }
+    var cameraEnabled by remember(call.callId) { mutableStateOf(call.mediaType == "VIDEO") }
+    var speakerEnabled by remember(call.callId) { mutableStateOf(call.mediaType == "VIDEO") }
+    var localVideo by remember(call.callId) { mutableStateOf<VideoTrack?>(null) }
+    var remoteVideo by remember(call.callId) { mutableStateOf<VideoTrack?>(null) }
+
+    val client = remember(call.callId) {
+        CloudflareSfuCallClient(
+            context = context.applicationContext,
+            apiBaseUrl = API_BASE_URL,
+            accessToken = accessToken,
+            callId = call.callId,
+            isVideo = call.mediaType == "VIDEO",
+            onState = { connectionMessage = it },
+            onLocalVideo = { localVideo = it },
+            onRemoteVideo = { _, track -> remoteVideo = track }
+        )
+    }
+    LaunchedEffect(client, call.status, permissionsGranted) {
+        if (permissionsGranted && call.status != "ringing") client.start()
+    }
+    DisposableEffect(client) {
+        onDispose { client.close() }
+    }
+    LaunchedEffect(call.callId, permissionsGranted, call.status) {
+        val serviceIntent = Intent(context, CallForegroundService::class.java)
+        if (permissionsGranted && call.status != "ringing") {
+            serviceIntent.putExtra(CallForegroundService.EXTRA_TITLE, call.title)
+            serviceIntent.putExtra(CallForegroundService.EXTRA_MEDIA_TYPE, call.mediaType)
+            runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
+        } else {
+            context.stopService(serviceIntent)
+        }
+    }
+    DisposableEffect(call.callId) {
+        onDispose { context.stopService(Intent(context, CallForegroundService::class.java)) }
+    }
+    BackHandler { onEnd() }
+
+    if (!permissionsGranted && call.status != "ringing") {
+        Column(
+            Modifier.fillMaxSize().background(AppBg).safeDrawingPadding().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(if (call.mediaType == "VIDEO") "视频通话需要麦克风和摄像头权限" else "语音通话需要麦克风权限", color = Ink, fontSize = 18.sp)
+            Spacer(Modifier.height(12.dp))
+            Text(permissionMessage, color = Sub, fontSize = 13.sp, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = { permissionLauncher.launch(requiredPermissions) }) { Text("重新授权") }
+            TextButton(onClick = onEnd) { Text("结束通话") }
+        }
+    } else {
+        Column(
+            Modifier.fillMaxSize().background(AppBg).safeDrawingPadding().padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(18.dp))
+            Text(if (call.mediaType == "VIDEO") "好友视频通话" else "好友语音通话", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Text(call.title, color = Sub, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
+            Text(connectionMessage, color = Green, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp))
+            Spacer(Modifier.height(18.dp))
+            if (call.mediaType == "VIDEO") {
+                Box(
+                    Modifier.weight(1f).fillMaxWidth().background(Color(0xFF20262D), RoundedCornerShape(18.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (remoteVideo != null) {
+                        CloudflareVideoSurface(track = remoteVideo, client = client, mirror = false, modifier = Modifier.fillMaxSize())
+                    } else {
+                        Text("等待好友画面…", color = Sub, fontSize = 14.sp)
+                    }
+                    if (localVideo != null) {
+                        Box(
+                            Modifier.align(Alignment.TopEnd).padding(12.dp).width(112.dp).height(160.dp)
+                                .clip(RoundedCornerShape(12.dp)).background(Color(0xFF30363D))
+                        ) {
+                            CloudflareVideoSurface(track = localVideo, client = client, mirror = true, modifier = Modifier.fillMaxSize())
+                        }
+                    }
+                }
+            } else {
+                Spacer(Modifier.weight(1f))
+                Box(Modifier.size(140.dp).background(Color(0xFF253D35), CircleShape), contentAlignment = Alignment.Center) {
+                    Text(call.title.take(1).ifBlank { "友" }, color = Green, fontSize = 56.sp, fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.weight(1f))
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilledTonalButton(onClick = {
+                    micEnabled = !micEnabled
+                    client.setMicrophoneEnabled(micEnabled)
+                }) { Text(if (micEnabled) "静音" else "开麦") }
+                if (call.mediaType == "VIDEO") {
+                    FilledTonalButton(onClick = {
+                        cameraEnabled = !cameraEnabled
+                        client.setCameraEnabled(cameraEnabled)
+                    }) { Text(if (cameraEnabled) "关摄像头" else "开摄像头") }
+                }
+                FilledTonalButton(onClick = {
+                    speakerEnabled = !speakerEnabled
+                    client.setSpeakerEnabled(speakerEnabled)
+                }) { Text(if (speakerEnabled) "听筒" else "扬声器") }
+                Button(onClick = onEnd, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFCE3F4B))) {
+                    Text("挂断")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudflareVideoSurface(
+    track: VideoTrack?,
+    client: CloudflareSfuCallClient,
+    mirror: Boolean,
+    modifier: Modifier = Modifier
+) {
+    var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    AndroidView(
+        modifier = modifier,
+        factory = { viewContext ->
+            SurfaceViewRenderer(viewContext).apply {
+                init(client.eglContext, null)
+                setEnableHardwareScaler(true)
+                setMirror(mirror)
+                renderer = this
+            }
+        },
+        update = { view -> view.setMirror(mirror) }
+    )
+    DisposableEffect(renderer, track) {
+        val currentRenderer = renderer
+        if (currentRenderer != null && track != null) track.addSink(currentRenderer)
+        onDispose {
+            if (currentRenderer != null) {
+                if (track != null) track.removeSink(currentRenderer)
+                currentRenderer.release()
+                if (renderer === currentRenderer) renderer = null
+            }
+        }
+    }
+}
+
+@Composable
 private fun LiveCallScreen(call: ActiveCall, onEnd: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
