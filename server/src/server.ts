@@ -164,9 +164,10 @@ async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
 }
 
 function cloudflareRealtimeEnabled() {
-  // Explicit "false" is an emergency cost-control switch. It defaults on
-  // for backwards compatibility when the credentials are provisioned.
-  return process.env.CLOUDFLARE_REALTIME_ENABLED !== "false";
+  // Billable media relay is opt-in. Keep it disabled unless the operator
+  // explicitly enables it after reviewing Cloudflare's free quota and
+  // overage pricing.
+  return process.env.CLOUDFLARE_REALTIME_ENABLED === "true";
 }
 
 function cloudflareRealtimeIsConfigured() {
@@ -1357,14 +1358,16 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
   );
   if (alreadyCalling) return reply.code(409).send({ error: "CALL_BUSY", message: "你或好友正在另一通电话中。" });
 
-  // Prefer Cloudflare Realtime SFU when its backend-only credentials are configured.
-  // Fall back to the existing LiveKit room path until the Cloudflare secrets are provisioned.
+  // Zero-overage default: use direct peer-to-peer media with the free
+  // signaling Worker and Cloudflare STUN. Billable SFU relay is only used
+  // when the operator explicitly sets CLOUDFLARE_REALTIME_ENABLED=true.
   const transport: ActiveRtcCall["transport"] | null =
-    cloudflareRealtimeIsConfigured() ? "CLOUDFLARE" : liveKitIsConfigured() ? "LIVEKIT" : null;
+    cloudflareRealtimeIsConfigured() ? "CLOUDFLARE" :
+    rtcSignalingIsConfigured() ? "P2P" : null;
   if (!transport) {
     return reply.code(503).send({
       error: "RTC_NOT_CONFIGURED",
-      message: "通话服务尚未配置，请先配置 Cloudflare Realtime SFU 服务端凭据。"
+      message: "免费直连通话尚未配置，请先部署 Cloudflare Workers 免费信令服务，并设置 RTC_SIGNALING_URL 和 RTC_SIGNALING_JWT_SECRET。"
     });
   }
 
