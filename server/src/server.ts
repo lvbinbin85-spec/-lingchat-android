@@ -284,7 +284,7 @@ async function restoreRtcCalls() {
   for (const row of rows) {
     try {
       const participants = JSON.parse(row.participantsJson) as ActiveRtcCall["participants"];
-      const valid = Array.isArray(participants) && participants.length >= 2 && participants.length <= 16 &&
+      const valid = Array.isArray(participants) && participants.length >= 2 && participants.length <= 2 &&
         participants.every((entry) => typeof entry.userId === "string" &&
           typeof entry.displayName === "string" &&
           ["RINGING", "ACCEPTED", "REJECTED"].includes(entry.status));
@@ -1013,7 +1013,7 @@ app.post("/v1/calls/:callId/sfu/session", async (request, reply) => {
   }
   if (parsed.data.purpose === "subscribe") {
     const peers = call.participants.filter((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
-    if (peers.length === 0) return reply.code(409).send({ error: "NO_ACCEPTED_REMOTE_PARTICIPANTS" });
+    if (peers.length !== 1) return reply.code(409).send({ error: "REMOTE_FRIEND_NOT_ACCEPTED" });
   }
   try {
     const result = await cloudflareRealtimeRequest<{ sessionId?: string }>("/sessions/new", { method: "POST", body: {} });
@@ -1112,8 +1112,8 @@ app.post("/v1/calls/:callId/sfu/subscribe", async (request, reply) => {
     entry.cloudflarePublishSessionId && entry.cloudflareAudioTrackName
   );
   const expectedPeers = call.participants.filter((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
-  if (peers.length === 0 || peers.length !== expectedPeers.length) {
-    return reply.code(409).send({ error: "REMOTE_AUDIO_PUBLICATION_NOT_READY" });
+  if (expectedPeers.length !== 1 || peers.length !== 1) {
+    return reply.code(409).send({ error: "REMOTE_FRIEND_AUDIO_NOT_READY" });
   }
   const tracks: Array<{ location: "remote"; sessionId: string; trackName: string; userId: string }> = [];
   for (const peer of peers) {
@@ -1228,11 +1228,10 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
     return reply.code(403).send({ error: "NOT_A_MEMBER" });
   }
   const isGroupCall = conversation.isGroup;
-  if ((!isGroupCall && conversation.members.length !== 2) ||
-      (isGroupCall && (conversation.members.length < 2 || conversation.members.length > 16))) {
+  if (isGroupCall || conversation.members.length !== 2) {
     return reply.code(400).send({
-      error: "CALL_PARTICIPANT_LIMIT",
-      message: isGroupCall ? "当前版本最多支持16人同时通话（包含发起人）。" : "好友通话成员信息无效。"
+      error: "DIRECT_FRIEND_CALL_ONLY",
+      message: "语音和视频通话目前仅支持一对一好友会话，请从好友私聊中发起。"
     });
   }
   if (await isBlockedDirectMessage(userId, conversation.id)) {
