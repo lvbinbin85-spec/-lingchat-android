@@ -42,7 +42,9 @@ import android.content.pm.PackageManager
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import livekit.org.webrtc.Camera1Enumerator
 import livekit.org.webrtc.Camera2Enumerator
+import livekit.org.webrtc.CameraEnumerator
 import livekit.org.webrtc.CameraVideoCapturer
 import livekit.org.webrtc.DefaultVideoDecoderFactory
 import livekit.org.webrtc.DefaultVideoEncoderFactory
@@ -61,6 +63,8 @@ import livekit.org.webrtc.SessionDescription
 import io.livekit.android.renderer.TextureViewRenderer
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.SurfaceTextureHelper
+import livekit.org.webrtc.VideoFrame
+import livekit.org.webrtc.VideoSink
 import livekit.org.webrtc.VideoTrack
 import livekit.org.webrtc.audio.JavaAudioDeviceModule
 import okhttp3.OkHttpClient
@@ -72,6 +76,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 private val CallBg = Color(0xFF111418)
 private val CallText = Color(0xFFF2F4F5)
@@ -112,6 +117,22 @@ internal class P2pCallClient(
     private var localTrack: VideoTrack? = null
     private var cameraCapturer: livekit.org.webrtc.VideoCapturer? = null
     private var textureHelper: SurfaceTextureHelper? = null
+    private var monitoredRemoteVideo: VideoTrack? = null
+    private val localCameraFrames = AtomicLong(0)
+    private val remoteVideoFrames = AtomicLong(0)
+    private val localFrameMonitor = object : VideoSink {
+        override fun onFrame(frame: VideoFrame) {
+            if (localCameraFrames.incrementAndGet() == 1L) publishState("本机摄像头已采集到视频帧")
+        }
+    }
+    private val remoteFrameMonitor = object : VideoSink {
+        override fun onFrame(frame: VideoFrame) {
+            if (remoteVideoFrames.incrementAndGet() == 1L) publishState("已收到对方视频帧")
+        }
+    }
+    private var videoStatsMonitoring = false
+    private var videoStatsStartedAt = 0L
+    private var videoStatsDiagnosticReported = false
     private var socket: WebSocket? = null
     private var closed = false
     private var started = false
@@ -243,20 +264,47 @@ internal class P2pCallClient(
     }
 
     private fun createCameraTrack() {
-        val enumerator = Camera2Enumerator(appContext)
-        val cameraName = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
-            ?: enumerator.deviceNames.firstOrNull()
-            ?: throw IllegalStateException("未找到可用摄像头")
-        cameraCapturer = enumerator.createCapturer(cameraName, null)
-            ?: throw IllegalStateException("无法打开摄像头")
-        videoSource = factory?.createVideoSource(false)
-            ?: throw IllegalStateException("无法创建视频源")
-        textureHelper = SurfaceTextureHelper.create("XiaXiaoJiCamera", egl.eglBaseContext)
-        cameraCapturer?.initialize(textureHelper, appContext, videoSource?.capturerObserver)
-        cameraCapturer?.startCapture(640, 480, 24)
-        localTrack = factory?.createVideoTrack("xiaxiaoji-video", videoSource)
-        localTrack?.setEnabled(true)
-        mainHandler.post { onLocalVideo(localTrack) }
+        val mediaFactory = factory ?: throw IllegalStateException("视频引擎尚未初始化")
+        val source = mediaFactory.createVideoSource(false)
+        videoSource = source
+        // Attach the track before starting capture so the first frames have a live sink.
+        val track = mediaFactory.createVideoTrack("xiaxiaoji-video", source)
+        localTrack = track
+        track.setEnabled(true)
+        track.addSink(localFrameMonitor)
+        mainHandler.post { onLocalVideo(track) }
+
+        val camera2 = Camera2Enumerator(appContext)
+        val camera1 = Camera1Enumerator(true)
+        val enumerators: List<CameraEnumerator> = listOf(camera2, camera1)
+        var lastCameraError: String? = null
+        for (enumerator in enumerators) {
+            val names = enumerator.deviceNames.sortedByDescending { enumerator.isFrontFacing(it) }
+            for (name in names) {
+                val capturer = runCatching { enumerator.createCapturer(name, null) }.getOrNull() ?: continue
+                val helper = runCatching { SurfaceTextureHelper.create("XiaXiaoJiCamera", egl.eglBaseContext) }.getOrNull()
+                if (helper == null) {
+                    runCatching { capturer.dispose() }
+                    continue
+                }
+                try {
+                    capturer.initialize(helper, appContext, source.capturerObserver)
+                    capturer.startCapture(640, 480, 24)
+                    cameraCapturer = capturer
+                    textureHelper = helper
+                    publishState("摄像头已启动，正在采集画面…")
+                    return
+                } catch (error: Exception) {
+                    lastCameraError = error.message ?: error.javaClass.simpleName
+                    runCatching { capturer.stopCapture() }
+                    runCatching { capturer.dispose() }
+                    runCatching { helper.dispose() }
+                }
+            }
+        }
+        throw IllegalStateException(
+            "前后摄像头均无法启动" + (lastCameraError?.let { "：$it" } ?: "，请检查系统摄像头权限")
+        )
     }
 
     private fun createPeerObserver() = object : PeerConnection.Observer {
@@ -270,6 +318,7 @@ internal class P2pCallClient(
                     restartRequested = false
                     publishState("通话已接通")
                     startAudioStatsMonitoring()
+                    if (isVideo) startVideoStatsMonitoring()
                 }
                 PeerConnection.IceConnectionState.DISCONNECTED -> {
                     stopAudioStatsMonitoring()
@@ -314,10 +363,16 @@ internal class P2pCallClient(
     }
 
     private fun setRemoteVideo(track: VideoTrack?) {
+        if (monitoredRemoteVideo !== track) {
+            monitoredRemoteVideo?.removeSink(remoteFrameMonitor)
+            monitoredRemoteVideo = track
+            track?.setEnabled(true)
+            track?.addSink(remoteFrameMonitor)
+        }
         remoteVideoTrack = track
         mainHandler.post {
             onRemoteVideo(track)
-            if (track != null) onState("已收到对方视频轨道，正在显示画面…")
+            if (track != null) onState("已收到对方视频轨道，正在等待视频帧…")
         }
     }
 
@@ -529,6 +584,71 @@ internal class P2pCallClient(
         mainHandler.removeCallbacks(audioStatsPoll)
     }
 
+    private val videoStatsPoll = object : Runnable {
+        override fun run() {
+            if (closed || !videoStatsMonitoring) return
+            val pc = peerConnection ?: return
+            pc.getStats(object : StatsObserver {
+                override fun onComplete(reports: Array<StatsReport>) {
+                    var inboundBytes = 0L
+                    var inboundFrames = 0L
+                    var outboundBytes = 0L
+                    var outboundFrames = 0L
+                    reports.filter { it.type == "ssrc" || it.type == "inbound-rtp" || it.type == "outbound-rtp" }
+                        .forEach { report ->
+                            var isVideo = false
+                            report.values.forEach { value ->
+                                if (value.name == "mediaType" || value.name == "kind") {
+                                    isVideo = value.value.toString().equals("video", ignoreCase = true)
+                                }
+                            }
+                            if (!isVideo) return@forEach
+                            report.values.forEach { value ->
+                                val number = value.value.toString().toLongOrNull() ?: 0L
+                                when (value.name) {
+                                    "bytesReceived" -> inboundBytes += number
+                                    "framesReceived", "framesDecoded" -> inboundFrames = maxOf(inboundFrames, number)
+                                    "bytesSent" -> outboundBytes += number
+                                    "framesEncoded" -> outboundFrames = maxOf(outboundFrames, number)
+                                }
+                            }
+                        }
+                    mainHandler.post {
+                        if (closed || !videoStatsMonitoring) return@post
+                        val elapsed = android.os.SystemClock.elapsedRealtime() - videoStatsStartedAt
+                        if (!videoStatsDiagnosticReported && elapsed >= 12_000L) {
+                            videoStatsDiagnosticReported = true
+                            val diagnostic = when {
+                                localCameraFrames.get() == 0L ->
+                                    "视频诊断：本机摄像头没有输出画面帧，请检查摄像头权限或是否被其他应用占用"
+                                outboundBytes == 0L && outboundFrames == 0L ->
+                                    "视频诊断：本机摄像头已采集画面，但没有视频数据发出"
+                                inboundBytes == 0L && inboundFrames == 0L ->
+                                    "视频诊断：本机视频已采集并发送，但尚未收到对方视频数据"
+                                inboundFrames == 0L ->
+                                    "视频诊断：已收到对方视频数据，但解码器尚未输出画面"
+                                remoteVideoFrames.get() == 0L ->
+                                    "视频诊断：对方视频已解码，但画面渲染器没有显示首帧"
+                                else -> "视频诊断：本机和对方视频帧均已收到"
+                            }
+                            onState(diagnostic)
+                        }
+                        mainHandler.postDelayed(videoStatsPoll, 3_000L)
+                    }
+                }
+            }, null)
+        }
+    }
+
+    private fun startVideoStatsMonitoring() {
+        if (closed || videoStatsMonitoring) return
+        videoStatsMonitoring = true
+        videoStatsStartedAt = android.os.SystemClock.elapsedRealtime()
+        videoStatsDiagnosticReported = false
+        mainHandler.removeCallbacks(videoStatsPoll)
+        mainHandler.postDelayed(videoStatsPoll, 3_000L)
+    }
+
     private fun publishState(message: String) {
         mainHandler.post { if (!closed) onState(message) }
     }
@@ -542,7 +662,12 @@ internal class P2pCallClient(
         runCatching { socket?.close(1000, "Call ended") }
         socket = null
         audioStatsMonitoring = false
+        videoStatsMonitoring = false
         mainHandler.removeCallbacks(audioStatsPoll)
+        mainHandler.removeCallbacks(videoStatsPoll)
+        monitoredRemoteVideo?.removeSink(remoteFrameMonitor)
+        monitoredRemoteVideo = null
+        localTrack?.removeSink(localFrameMonitor)
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { cameraCapturer?.stopCapture() }
         runCatching { cameraCapturer?.dispose() }
@@ -734,7 +859,7 @@ internal fun P2pCallScreen(
                         FilledTonalButton(onClick = { activeClient.switchCamera() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("切换前后摄像头") }
                     }
                     Button(onClick = onEnd, modifier = Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp)) { Text("挂断") }
-                    Text("点对点连接；当前版本仅配置免费 STUN，部分网络可能需要 TURN 中继", color = CallSub, fontSize = 10.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+                    Text("视频状态：本机 ${if (localTrack == null) "摄像头未就绪" else "摄像头轨道已建立"} · 对方 ${if (remoteTrack == null) "等待视频轨道" else "视频轨道已收到"}", color = CallSub, fontSize = 10.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
                 }
             }
         }
@@ -763,7 +888,8 @@ private fun WebRtcVideoSurface(
                     override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
                 })
                 setMirror(mirror)
-                setEnableHardwareScaler(true)
+                // Some vendor TextureView implementations render black with fixed-size hardware scaling enabled.
+                setEnableHardwareScaler(false)
                 setScalingType(scalingType)
                 renderer = this
             }
