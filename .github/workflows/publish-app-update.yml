@@ -2,6 +2,12 @@ name: Publish signed Xia Xiao Ji app updates
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Only enable this after the first-install migration has been approved'
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -117,8 +123,18 @@ jobs:
           echo "version_name=$version_name" >> "$GITHUB_OUTPUT"
           cp "$APK" xiaxiaoji-release.apk
 
-      - name: Publish signed APK and update manifest
+      - name: Upload signed APK for private validation
         if: steps.signing.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaxiaoji-signed-validation-apk
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            xiaxiaoji-update.json
+          if-no-files-found: error
+
+      - name: Publish signed APK and update manifest
+        if: steps.signing.outputs.ready == 'true' && inputs.publish_release == true
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
