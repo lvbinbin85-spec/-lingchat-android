@@ -74,6 +74,7 @@ internal class CloudflareSfuCallClient(
     @Volatile private var publishIceConnected = CountDownLatch(1)
     @Volatile private var subscribeIceConnected = CountDownLatch(1)
     @Volatile private var remoteAudioTrackReceived = CountDownLatch(1)
+    @Volatile private var remoteVideoTrackReceived = CountDownLatch(1)
     private var configuredIceServers: List<PeerConnection.IceServer> = emptyList()
     @Volatile private var turnRelayAvailable = false
     @Volatile private var closed = false
@@ -98,6 +99,7 @@ internal class CloudflareSfuCallClient(
                         publishIceConnected = CountDownLatch(1)
                         subscribeIceConnected = CountDownLatch(1)
                         remoteAudioTrackReceived = CountDownLatch(1)
+                        remoteVideoTrackReceived = CountDownLatch(1)
                         Thread.sleep(attempt * 1500L)
                     } else {
                         publishState("正在获取安全网络连接配置…")
@@ -322,7 +324,13 @@ internal class CloudflareSfuCallClient(
             if (track?.kind() == "audio") remoteAudioTrackReceived.countDown()
             if (track is VideoTrack) {
                 val ownerId = synchronized(remoteOwnerByMid) { remoteOwnerByMid[mid] }
-                if (ownerId != null) mainHandler.post { if (!closed) onRemoteVideo(ownerId, track) }
+                if (ownerId != null) {
+                    track.setEnabled(true)
+                    remoteVideoTrackReceived.countDown()
+                    mainHandler.post { if (!closed) onRemoteVideo(ownerId, track) }
+                } else {
+                    Log.e(RTC_LOG_TAG, "Received remote video track without a publication MID mapping: mid=$mid")
+                }
             }
         }, onIceState = { state ->
             if (state == PeerConnection.IceConnectionState.CONNECTED || state == PeerConnection.IceConnectionState.COMPLETED) subscribeIceConnected.countDown()
@@ -362,6 +370,9 @@ internal class CloudflareSfuCallClient(
         if (!publishIceConnected.await(25, TimeUnit.SECONDS)) throw IllegalStateException("本机到 Cloudflare 的媒体链路连接超时")
         if (!subscribeIceConnected.await(25, TimeUnit.SECONDS)) throw IllegalStateException("好友媒体链路连接超时，请检查网络或稍后重试")
         if (!remoteAudioTrackReceived.await(15, TimeUnit.SECONDS)) throw IllegalStateException("媒体链路已建立，但尚未收到好友语音轨道")
+        if (isVideo && !remoteVideoTrackReceived.await(20, TimeUnit.SECONDS)) {
+            throw IllegalStateException("媒体连接已建立，但未收到好友摄像头视频轨道；请检查摄像头发布状态")
+        }
     }
 
     private fun parseLocalTrackMids(sdp: String): JSONArray {
