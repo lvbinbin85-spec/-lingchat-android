@@ -39,7 +39,7 @@ internal class CloudflareWebRtcPeer(
                 override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
                 override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
                 override fun onIceCandidate(candidate: IceCandidate) {
-                    onIceCandidate(candidate)
+                    this@CloudflareWebRtcPeer.onIceCandidate(candidate)
                 }
                 override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
                 override fun onAddStream(stream: org.webrtc.MediaStream) = Unit
