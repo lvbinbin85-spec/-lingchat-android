@@ -2,7 +2,7 @@ name: Android Validation and Release APK
 
 on:
   push:
-    branches: [ "main", "feature/one-to-one-only" ]
+    branches: [ "main", "feature/one-to-one-only", "feature/local-data-safe-migration" ]
   pull_request:
   workflow_dispatch:
 
