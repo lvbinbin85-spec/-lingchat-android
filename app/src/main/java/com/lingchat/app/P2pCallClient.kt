@@ -62,7 +62,7 @@ import livekit.org.webrtc.StatsObserver
 import livekit.org.webrtc.StatsReport
 import livekit.org.webrtc.SdpObserver
 import livekit.org.webrtc.SessionDescription
-import io.livekit.android.renderer.TextureViewRenderer
+import livekit.org.webrtc.SurfaceViewRenderer
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.SurfaceTextureHelper
 import livekit.org.webrtc.VideoFrame
@@ -275,7 +275,6 @@ internal class P2pCallClient(
         localTrack = track
         track.setEnabled(true)
         track.addSink(localFrameMonitor)
-        mainHandler.post { onLocalVideo(track) }
 
         val camera2 = Camera2Enumerator(appContext)
         val camera1 = Camera1Enumerator(true)
@@ -295,6 +294,7 @@ internal class P2pCallClient(
                     capturer.startCapture(640, 480, 24)
                     cameraCapturer = capturer
                     textureHelper = helper
+                    mainHandler.post { if (!closed) onLocalVideo(track) }
                     publishState("摄像头已启动，正在采集画面…")
                     return
                 } catch (error: Exception) {
@@ -923,12 +923,12 @@ private fun WebRtcVideoSurface(
     onFirstFrameRendered: (() -> Unit)? = null
 ) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
     val scalingType = if (mirror) RendererCommon.ScalingType.SCALE_ASPECT_FIT
         else RendererCommon.ScalingType.SCALE_ASPECT_FILL
     AndroidView(
         factory = { viewContext ->
-            TextureViewRenderer(viewContext).apply {
+            SurfaceViewRenderer(viewContext).apply {
                 init(eglContext, object : RendererCommon.RendererEvents {
                     override fun onFirstFrameRendered() {
                         onFirstFrameRendered?.let { callback -> mainHandler.post(callback) }
@@ -936,8 +936,9 @@ private fun WebRtcVideoSurface(
                     override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
                 })
                 setMirror(mirror)
-                // Some vendor TextureView implementations render black with fixed-size hardware scaling enabled.
-                setEnableHardwareScaler(false)
+                // Put the local preview above the remote SurfaceView without obscuring it.
+                setZOrderMediaOverlay(mirror)
+                setEnableHardwareScaler(true)
                 setScalingType(scalingType)
                 renderer = this
             }
