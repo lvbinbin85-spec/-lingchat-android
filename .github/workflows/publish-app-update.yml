@@ -116,7 +116,12 @@ jobs:
           test -n "$version_name"
           test -n "$version_code"
           tag="xiaxiaoji-v${version_name}-${version_code}"
-          apk_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/xiaxiaoji-release.apk"
+          if [ "${{ inputs.publish_release }}" = "true" ]; then
+            apk_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/xiaxiaoji-release.apk"
+          else
+            # Private validation artifacts are not published at the public release URL.
+            apk_url=""
+          fi
           notes=$(awk -v heading="## $version_name" 'index($0, heading) == 1 { found=1; next } /^## / && found { exit } found { print }' CHANGELOG.md)
           if [ -z "$notes" ]; then
             echo "Release notes for $version_name are missing from CHANGELOG.md"
