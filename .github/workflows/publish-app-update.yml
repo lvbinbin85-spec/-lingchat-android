@@ -1,12 +1,6 @@
 name: Publish signed Xia Xiao Ji app updates
 
 on:
-  push:
-    branches: ["feature/one-to-one-only"]
-    paths:
-      - "app/**"
-      - "CHANGELOG.md"
-      - ".github/workflows/publish-app-update.yml"
   workflow_dispatch:
 
 permissions:
