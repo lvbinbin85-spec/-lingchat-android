@@ -57,7 +57,7 @@ class CallForegroundService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
 
-        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
                 if (mediaType == "VIDEO") ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
         } else {
