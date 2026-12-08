@@ -201,6 +201,64 @@ async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
   }));
 }
 
+async function sendNewMessagePush(
+  message: { id: string; conversationId: string; senderId: string; content: string; type: string; sender: { displayName: string } },
+  recipientId: string
+) {
+  const account = getFirebaseServiceAccount();
+  if (!account) return;
+  const devices = await prisma.pushDevice.findMany({
+    where: { userId: recipientId },
+    select: { token: true }
+  });
+  if (devices.length === 0) return;
+
+  const accessToken = await getFirebaseAccessToken(account);
+  const endpoint = "https://fcm.googleapis.com/v1/projects/" + encodeURIComponent(account.project_id) + "/messages:send";
+  const senderName = message.sender.displayName || "好友";
+  const preview = message.type === "IMAGE" ? "给你发了一张图片"
+    : message.type === "VIDEO" ? "给你发了一段视频"
+    : message.type === "VOICE" ? "给你发了一条语音"
+    : message.type === "FILE" ? "给你发了一个文件"
+    : message.content.replace(/[\\r\\n]+/g, " ").slice(0, 120);
+
+  await Promise.all(devices.map(async ({ token }) => {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + accessToken,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({
+        message: {
+          token,
+          data: {
+            type: "message.new",
+            messageId: message.id,
+            conversationId: message.conversationId,
+            senderId: message.senderId,
+            senderName,
+            messageType: message.type,
+            preview
+          },
+          android: { priority: "HIGH", ttl: "86400s" }
+        }
+      })
+    });
+    if (!response.ok) {
+      const errorBody = await response.json().catch(() => ({})) as {
+        error?: { details?: Array<{ errorCode?: string }> }
+      };
+      const unregistered = errorBody.error?.details?.some((detail) => detail.errorCode === "UNREGISTERED");
+      if (unregistered || response.status === 404) {
+        await prisma.pushDevice.deleteMany({ where: { token, userId: recipientId } });
+      } else {
+        app.log.warn({ status: response.status, recipientId }, "FCM new message push failed");
+      }
+    }
+  }));
+}
+
 function cloudflareRealtimeEnabled() {
   // Billable media relay is opt-in. Keep it disabled unless the operator
   // explicitly enables it after reviewing Cloudflare's free quota and
@@ -1539,6 +1597,15 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
     const sockets = connectedSockets.get(entry.userId);
     if (!sockets) continue;
     for (const socket of sockets) if (socket.readyState === 1) socket.send(event);
+  }
+  for (const recipient of members) {
+    if (recipient.userId === userId) continue;
+    void sendNewMessagePush(message, recipient.userId).catch((error) => {
+      request.log.error(
+        { error, messageId: message.id, recipientId: recipient.userId },
+        "FCM new message push failed"
+      );
+    });
   }
   if (!message) return reply.code(403).send({ error: "NOT_A_MEMBER" });
   return reply.code(201).send({

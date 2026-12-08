@@ -109,8 +109,43 @@ private val White = Color(0xFF1A2025)
 private val PanelRaised = Color(0xFF232A30)
 
 class MainActivity : ComponentActivity() {
+    private fun applyIncomingCallWindow(intent: Intent?) {
+        if (intent?.getBooleanExtra("incoming_call_notification", false) != true) return
+        val callId = intent.getStringExtra("incoming_call_id").orEmpty()
+        val conversationId = intent.getStringExtra("incoming_conversation_id").orEmpty()
+        if (callId.isBlank() || conversationId.isBlank()) return
+        PushNotifications.pendingIncomingCall.value = PendingCallNotification(
+            callId = callId,
+            conversationId = conversationId,
+            callerName = intent.getStringExtra("incoming_caller_name").orEmpty().ifBlank { "好友" },
+            mediaType = intent.getStringExtra("incoming_media_type").orEmpty().ifBlank { "AUDIO" },
+            callerId = intent.getStringExtra("incoming_caller_id").orEmpty()
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun saveNotificationIntent(intent: Intent?) {
+        val conversationId = intent?.getStringExtra("open_conversation_id").orEmpty()
+        if (conversationId.isNotBlank()) {
+            getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
+                .edit().putString(PushNotifications.PREF_OPEN_CONVERSATION, conversationId).apply()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyIncomingCallWindow(intent)
+        saveNotificationIntent(intent)
         window.statusBarColor = android.graphics.Color.rgb(16, 19, 22)
         window.navigationBarColor = android.graphics.Color.rgb(16, 19, 22)
         window.decorView.systemUiVisibility = 0
@@ -135,6 +170,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyIncomingCallWindow(intent)
+        saveNotificationIntent(intent)
     }
 }
 
@@ -339,6 +381,23 @@ private val initialMessages = mapOf(
 private fun XiaXiaoJiApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
+    val notificationIncomingCall by PushNotifications.pendingIncomingCall.collectAsState()
+    var fullScreenIntentAllowed by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < 34 || runCatching {
+                (context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                    .canUseFullScreenIntent()
+            }.getOrDefault(false)
+        )
+    }
+    val fullScreenIntentSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        fullScreenIntentAllowed = Build.VERSION.SDK_INT < 34 || runCatching {
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                .canUseFullScreenIntent()
+        }.getOrDefault(false)
+    }
     var activeAccount by remember { mutableStateOf(loadCloudSession(prefs)) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
     var aiPrefill by remember { mutableStateOf("") }
@@ -377,6 +436,20 @@ private fun XiaXiaoJiApp() {
             }
         )
         return
+    }
+
+    LaunchedEffect(notificationIncomingCall?.callId, signedIn.userId) {
+        val pushedCall = notificationIncomingCall ?: return@LaunchedEffect
+        if (pushedCall.callId.isNotBlank() && pushedCall.conversationId.isNotBlank()) {
+            incomingCall = IncomingCall(
+                callId = pushedCall.callId,
+                conversationId = pushedCall.conversationId,
+                callerName = pushedCall.callerName,
+                mediaType = pushedCall.mediaType,
+                callerId = pushedCall.callerId
+            )
+        }
+        PushNotifications.pendingIncomingCall.value = null
     }
 
     LaunchedEffect(signedIn.userId) {
@@ -424,6 +497,16 @@ private fun XiaXiaoJiApp() {
     }
     SideEffect {
         prefs.edit().putString(cloudConversationsKey, encodeConversations(conversations)).apply()
+    }
+    LaunchedEffect(conversations) {
+        val targetConversationId = prefs.getString(PushNotifications.PREF_OPEN_CONVERSATION, null)
+        if (!targetConversationId.isNullOrBlank()) {
+            val targetConversation = conversations.firstOrNull { it.id == targetConversationId }
+            if (targetConversation != null) {
+                activeChat = targetConversation
+                prefs.edit().remove(PushNotifications.PREF_OPEN_CONVERSATION).apply()
+            }
+        }
     }
     var pinnedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_pinned_conversations", emptySet())?.toSet() ?: emptySet()) }
     var mutedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_muted_conversations", emptySet())?.toSet() ?: emptySet()) }
@@ -566,6 +649,9 @@ private fun XiaXiaoJiApp() {
     val appRealtimeClient = remember { OkHttpClient() }
     val hostActivity = LocalContext.current as? ComponentActivity
     val appLifecycle = hostActivity?.lifecycle
+    SideEffect {
+        prefs.edit().putString(PushNotifications.PREF_ACTIVE_CONVERSATION, activeChat?.id.orEmpty()).apply()
+    }
 
     suspend fun refreshCloudConversations() {
         try {
@@ -754,15 +840,18 @@ private fun XiaXiaoJiApp() {
                 })
             }
         }
+        val pushPrefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     foreground = true
+                    pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, true).apply()
                     scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
                     connect()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     foreground = false
+                    pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, false).apply()
                     closeSocket()
                 }
                 else -> Unit
@@ -770,12 +859,14 @@ private fun XiaXiaoJiApp() {
         }
         appLifecycle?.addObserver(observer)
         if (foreground) {
+            pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, true).apply()
             scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
             connect()
         }
         onDispose {
             disposed = true
             foreground = false
+            pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, false).apply()
             closeSocket()
             appLifecycle?.removeObserver(observer)
         }
@@ -1020,7 +1111,27 @@ private fun XiaXiaoJiApp() {
                 }
             },
             title = { Text(if (pendingIncoming.mediaType == "VIDEO") "视频通话邀请" else "语音通话邀请") },
-            text = { Text("${pendingIncoming.callerName} 正在呼叫你") },
+            text = {
+                Column {
+                    Text("${pendingIncoming.callerName} 正在呼叫你")
+                    if (Build.VERSION.SDK_INT >= 34 && !fullScreenIntentAllowed) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "系统尚未允许夏小集显示锁屏全屏来电。普通通知仍可点击接听；开启此权限后，来电时更容易直接显示接听界面。",
+                            color = Sub,
+                            fontSize = 12.sp
+                        )
+                        TextButton(onClick = {
+                            val settingsIntent = Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT
+                            ).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                            }
+                            fullScreenIntentSettingsLauncher.launch(settingsIntent)
+                        }) { Text("开启锁屏全屏提醒") }
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     incomingCall = null
