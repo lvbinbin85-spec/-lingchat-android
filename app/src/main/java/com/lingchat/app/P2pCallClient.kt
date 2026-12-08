@@ -723,12 +723,20 @@ internal fun P2pCallScreen(
     }
     // Android 17 gates Wi-Fi/Ethernet LAN peer connections behind a runtime permission.
     // Keep it optional: public STUN/TURN paths should still be attempted when declined.
-    val requestedPermissions = remember(mediaType) {
-        if (Build.VERSION.SDK_INT >= 37 && context.applicationInfo.targetSdkVersion >= 37) {
+    val shouldRequestLocalNetworkPermission =
+        Build.VERSION.SDK_INT >= 37 && context.applicationInfo.targetSdkVersion >= 37
+    val requestedPermissions = remember(mediaType, shouldRequestLocalNetworkPermission) {
+        if (shouldRequestLocalNetworkPermission) {
             requiredPermissions + "android.permission.ACCESS_LOCAL_NETWORK"
         } else {
             requiredPermissions
         }
+    }
+    var localNetworkPermissionGranted by remember(callId) {
+        mutableStateOf(
+            !shouldRequestLocalNetworkPermission ||
+                ContextCompat.checkSelfPermission(context, "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED
+        )
     }
     var permissionsGranted by remember(callId) { mutableStateOf(false) }
     var permissionMessage by remember(callId) { mutableStateOf("通话需要麦克风权限") }
@@ -738,12 +746,11 @@ internal fun P2pCallScreen(
         permissionsGranted = requiredPermissions.all {
             result[it] == true || ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
         }
+        localNetworkPermissionGranted = !shouldRequestLocalNetworkPermission ||
+            result["android.permission.ACCESS_LOCAL_NETWORK"] == true ||
+            ContextCompat.checkSelfPermission(context, "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED
         if (!permissionsGranted) {
             permissionMessage = "未获得麦克风或摄像头权限，请在系统设置中允许后重试"
-        } else if (Build.VERSION.SDK_INT >= 37 && context.applicationInfo.targetSdkVersion >= 37 &&
-            ContextCompat.checkSelfPermission(context, "android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED
-        ) {
-            permissionMessage = "本地网络权限未开启，将优先尝试公网连接；同一 Wi-Fi 下的直连可能受限"
         }
     }
     LaunchedEffect(callId, callAccepted) {
@@ -850,6 +857,15 @@ internal fun P2pCallScreen(
                     Text(if (mediaType == "VIDEO") "视频通话" else "语音通话", color = CallText, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                     Text(title, color = CallSub, fontSize = 14.sp, modifier = Modifier.padding(top = 5.dp))
                     Text(connectionState, color = if (connectionState == "通话已接通") CallAccent else CallSub, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+                    if (!localNetworkPermissionGranted) {
+                        Text(
+                            "本地网络权限未开启，同一 Wi-Fi 直连可能受限；仍会尝试公网连接",
+                            color = CallSub,
+                            fontSize = 11.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 5.dp)
+                        )
+                    }
                     if (elapsedSeconds > 0) Text(String.format(Locale.getDefault(), "%02d:%02d", elapsedSeconds / 60, elapsedSeconds % 60), color = CallSub, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
                     if (mediaType == "VIDEO") {
                         Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 14.dp)) {
