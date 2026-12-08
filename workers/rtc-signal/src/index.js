@@ -59,7 +59,7 @@ export default {
     if (!/^[0-9a-f-]{36}$/i.test(callId)) return json({ error: "INVALID_CALL_ID" }, 400);
     const authorization = request.headers.get("Authorization") ?? "";
     const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
-    const claims = await verifyTicket(token, env.APP_JWT_SECRET, callId);
+    const claims = await verifyTicket(token, env.RTC_SIGNALING_JWT_SECRET, callId);
     if (!claims) return json({ error: "INVALID_SIGNAL_TICKET" }, 401);
 
     const room = env.CALL_ROOMS.get(env.CALL_ROOMS.idFromName(callId));
