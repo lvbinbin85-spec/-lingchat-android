@@ -2667,6 +2667,7 @@ app.get("/v1/media/download", async (request, reply) => {
   const message = await prisma.message.findFirst({
     where: {
       content: { contains: query.data },
+      deletions: { none: { userId } },
       conversation: { members: { some: { userId } } }
     }
   });
@@ -2698,6 +2699,7 @@ app.get("/v1/media/download-url", async (request, reply) => {
   const message = await prisma.message.findFirst({
     where: {
       content: { contains: query.data },
+      deletions: { none: { userId } },
       conversation: { members: { some: { userId } } }
     }
   });
