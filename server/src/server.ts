@@ -157,12 +157,18 @@ async function getFirebaseAccessToken(account: FirebaseServiceAccount) {
 
 async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
   const account = getFirebaseServiceAccount();
-  if (!account) return;
+  if (!account) {
+    app.log.warn({ callId: call.callId }, "FCM incoming call push skipped: Firebase service account is not configured");
+    return;
+  }
   const devices = await prisma.pushDevice.findMany({
     where: { userId: recipientId },
     select: { token: true }
   });
-  if (devices.length === 0) return;
+  if (devices.length === 0) {
+    app.log.warn({ callId: call.callId, recipientId }, "FCM incoming call push skipped: recipient has no registered device");
+    return;
+  }
   const accessToken = await getFirebaseAccessToken(account);
   const endpoint = "https://fcm.googleapis.com/v1/projects/" + encodeURIComponent(account.project_id) + "/messages:send";
   await Promise.all(devices.map(async ({ token }) => {
@@ -189,14 +195,22 @@ async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
     });
     if (!response.ok) {
       const errorBody = await response.json().catch(() => ({})) as {
-        error?: { details?: Array<{ errorCode?: string }> }
+        error?: { details?: Array<{ errorCode?: string }>; status?: string; message?: string }
       };
       const unregistered = errorBody.error?.details?.some((detail) => detail.errorCode === "UNREGISTERED");
       if (unregistered || response.status === 404) {
         await prisma.pushDevice.deleteMany({ where: { token, userId: recipientId } });
+        app.log.warn({ callId: call.callId, recipientId }, "FCM removed an unregistered device token");
       } else {
-        app.log.warn({ status: response.status, recipientId }, "FCM incoming call push failed");
+        app.log.warn({
+          callId: call.callId,
+          recipientId,
+          status: response.status,
+          fcmStatus: errorBody.error?.status
+        }, "FCM incoming call push failed");
       }
+    } else {
+      app.log.info({ callId: call.callId, recipientId }, "FCM incoming call push accepted");
     }
   }));
 }
