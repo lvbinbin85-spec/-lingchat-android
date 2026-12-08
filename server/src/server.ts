@@ -86,44 +86,61 @@ type FirebaseServiceAccount = { project_id: string; client_email: string; privat
 let firebaseAccessToken: string | null = null;
 let firebaseAccessTokenExpiresAt = 0;
 
-function getFirebaseServiceAccount(): FirebaseServiceAccount | null {
+function inspectFirebaseServiceAccount(): { account: FirebaseServiceAccount | null; status: string } {
   const direct = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
   const encoded = process.env.FIREBASE_SERVICE_ACCOUNT_JSON_BASE64?.trim();
   const raw = direct || (encoded ? Buffer.from(encoded, "base64").toString("utf8") : "");
-  if (!raw.trim()) return null;
+  if (!raw.trim()) return { account: null, status: "missing" };
+
+  let parsed: unknown;
   try {
-    let parsed: unknown = JSON.parse(raw.trim());
+    parsed = JSON.parse(raw.trim());
     if (typeof parsed === "string") parsed = JSON.parse(parsed);
-    if (!parsed || typeof parsed !== "object") return null;
-    const value = parsed as Partial<FirebaseServiceAccount>;
-    if (typeof value.project_id !== "string" || !value.project_id ||
-        typeof value.client_email !== "string" || !value.client_email ||
-        typeof value.private_key !== "string" || !value.private_key) return null;
-
-    // Normalize PEMs copied into a single-line Render secret. Accept both
-    // normal JSON newlines and over-escaped \\n sequences; never log the key.
-    let privateKey = value.private_key.trim();
-    if (privateKey.startsWith('"') && privateKey.endsWith('"')) {
-      privateKey = privateKey.slice(1, -1);
-    }
-    privateKey = privateKey
-      .replace(/\\+r\\+n/g, "\n")
-      .replace(/\\+n/g, "\n")
-      .replace(/\r\n/g, "\n")
-      .replace(/\r/g, "\n");
-    if (!privateKey.includes("-----BEGIN")) {
-      const decoded = Buffer.from(privateKey, "base64").toString("utf8").trim();
-      if (decoded.startsWith("-----BEGIN")) privateKey = decoded;
-    }
-
-    const parsedKey = createPrivateKey(privateKey);
-    if (parsedKey.asymmetricKeyType !== "rsa") return null;
-    return { ...value, private_key: privateKey } as FirebaseServiceAccount;
   } catch {
-    return null;
+    return { account: null, status: "invalid_json" };
   }
+  if (!parsed || typeof parsed !== "object") return { account: null, status: "invalid_json" };
+  const value = parsed as Partial<FirebaseServiceAccount>;
+  if (typeof value.project_id !== "string" || !value.project_id) {
+    return { account: null, status: "missing_project_id" };
+  }
+  if (typeof value.client_email !== "string" || !value.client_email) {
+    return { account: null, status: "missing_client_email" };
+  }
+  if (typeof value.private_key !== "string" || !value.private_key) {
+    return { account: null, status: "missing_private_key" };
+  }
+
+  // Normalize PEMs copied into a single-line Render secret. Accept both
+  // normal JSON newlines and over-escaped newline sequences; never log the key.
+  let privateKey = value.private_key.trim();
+  if (privateKey.startsWith('"') && privateKey.endsWith('"')) {
+    privateKey = privateKey.slice(1, -1);
+  }
+  privateKey = privateKey
+    .replace(/\\+r\\+n/g, "\n")
+    .replace(/\\+n/g, "\n")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+  if (!privateKey.includes("-----BEGIN")) {
+    const decoded = Buffer.from(privateKey, "base64").toString("utf8").trim();
+    if (decoded.startsWith("-----BEGIN")) privateKey = decoded;
+  }
+
+  try {
+    const parsedKey = createPrivateKey(privateKey);
+    if (parsedKey.asymmetricKeyType !== "rsa") {
+      return { account: null, status: "unsupported_key_type" };
+    }
+  } catch {
+    return { account: null, status: "invalid_private_key" };
+  }
+  return { account: { ...value, private_key: privateKey } as FirebaseServiceAccount, status: "ready" };
 }
 
+function getFirebaseServiceAccount(): FirebaseServiceAccount | null {
+  return inspectFirebaseServiceAccount().account;
+}
 function firebasePushIsConfigured() {
   return getFirebaseServiceAccount() !== null;
 }
@@ -3205,8 +3222,12 @@ try {
   await ensureCloudflareUsageTable();
   await pollCloudflareTurnUsage();
   // Log only a boolean readiness signal; never emit Firebase private-key material.
+  const firebaseAdminStatus = inspectFirebaseServiceAccount();
   app.log.info(
-    { firebaseAdminCredentialsConfigured: firebasePushIsConfigured() },
+    {
+      firebaseAdminCredentialsConfigured: firebaseAdminStatus.account !== null,
+      firebaseAdminCredentialsStatus: firebaseAdminStatus.status
+    },
     "Firebase Admin configuration status"
   );
   const usagePollTimer = setInterval(() => { void pollCloudflareTurnUsage(); }, 5 * 60 * 1000);
