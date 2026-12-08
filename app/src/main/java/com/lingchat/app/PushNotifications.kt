@@ -10,6 +10,8 @@ import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -25,8 +27,13 @@ private const val PUSH_API_BASE = "https://xiaxiaoji-api-difc.onrender.com"
 private const val PUSH_PREFS = "xia_xiao_ji_local"
 private const val PUSH_TOKEN_KEY = "fcm_device_token"
 private const val CALL_CHANNEL_ID = "incoming_calls"
+private const val MESSAGE_CHANNEL_ID = "chat_messages"
 
 object PushNotifications {
+    const val PREF_APP_FOREGROUND = "push_app_foreground"
+    const val PREF_ACTIVE_CONVERSATION = "push_active_conversation_id"
+    const val PREF_OPEN_CONVERSATION = "push_open_conversation_id"
+
     fun registerCurrentToken(
         context: Context,
         accessToken: String,
@@ -131,6 +138,7 @@ class XiaXiaoJiMessagingService : FirebaseMessagingService() {
                 val validatedCall = fetchValidatedIncomingCall(callId, conversationId) ?: return
                 showIncomingCall(validatedCall)
             }
+            "message.new" -> showNewMessageNotification(data)
             "cloudflare.usage" -> showCloudflareUsageAlert(data)
         }
     }
@@ -243,5 +251,65 @@ class XiaXiaoJiMessagingService : FirebaseMessagingService() {
         ) return
         if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) return
         runCatching { NotificationManagerCompat.from(this).notify(callId.hashCode(), notification) }
+    }
+
+    private fun showNewMessageNotification(data: Map<String, String>) {
+        val conversationId = data["conversationId"].orEmpty()
+        if (conversationId.isBlank()) return
+
+        val prefs = getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+        val appForeground = prefs.getBoolean(PushNotifications.PREF_APP_FOREGROUND, false)
+        val activeConversation = prefs.getString(PushNotifications.PREF_ACTIVE_CONVERSATION, "").orEmpty()
+        if (appForeground && activeConversation == conversationId) return
+
+        val senderName = data["senderName"].orEmpty().ifBlank { "好友" }
+        val preview = data["preview"].orEmpty().ifBlank { "给你发来一条新消息" }
+        val notificationId = conversationId.hashCode().let { if (it == 0) 1 else it }
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(MESSAGE_CHANNEL_ID, "聊天消息", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "好友发来新消息时提醒你"
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                    enableVibration(true)
+                    setSound(
+                        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                        AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build()
+                    )
+                }
+            )
+        }
+
+        val openConversation = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra("open_conversation_id", conversationId)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this, notificationId, openConversation,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val genericLockScreen = NotificationCompat.Builder(this, MESSAGE_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.sym_action_chat)
+            .setContentTitle("夏小集")
+            .setContentText("你收到一条新消息")
+            .build()
+        val notification = NotificationCompat.Builder(this, MESSAGE_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.sym_action_chat)
+            .setContentTitle(senderName)
+            .setContentText(preview)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(genericLockScreen)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) return
+        runCatching { NotificationManagerCompat.from(this).notify(notificationId, notification) }
     }
 }
