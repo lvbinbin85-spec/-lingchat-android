@@ -32,7 +32,21 @@ jobs:
       - name: Compile Android app without packaging APK
         run: gradle --no-daemon :app:compileDebugKotlin
       - name: Run Android lint checks
-        run: gradle --no-daemon :app:lintDebug
+        run: |
+          gradle --no-daemon :app:lintDebug || {
+            echo "----- Android Lint report -----"
+            cat app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt || true
+            exit 1
+          }
+      - name: Upload Android lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-lint-report
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+          if-no-files-found: ignore
 
   release:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
