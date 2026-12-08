@@ -804,8 +804,8 @@ internal fun P2pCallScreen(
     }
     var remoteTrack by remember(callId) { mutableStateOf<VideoTrack?>(null) }
     var localTrack by remember(callId) { mutableStateOf<VideoTrack?>(null) }
-    var remoteRendererFrameRendered by remember(callId) { mutableStateOf(false) }
-    var localRendererFrameRendered by remember(callId) { mutableStateOf(false) }
+    var remoteTexturePixels by remember(callId) { mutableStateOf("等待采样") }
+    var localTexturePixels by remember(callId) { mutableStateOf("等待采样") }
     var micOn by remember(callId) { mutableStateOf(true) }
     var speakerOn by remember(callId) { mutableStateOf(mediaType == "VIDEO") }
     var cameraOn by remember(callId) { mutableStateOf(mediaType == "VIDEO") }
@@ -915,9 +915,9 @@ internal fun P2pCallScreen(
                                     eglContext = activeClient.eglContext,
                                     mirror = false,
                                     modifier = Modifier.fillMaxSize(),
+                                    onRenderedPixels = { remoteTexturePixels = it },
                                     onFirstFrameRendered = {
-                                        remoteRendererFrameRendered = true
-                                        connectionState = "对方渲染器已收到首帧"
+                                        connectionState = "对方视频帧已提交，正在检查实际纹理像素"
                                     }
                                 )
                             } else {
@@ -933,7 +933,10 @@ internal fun P2pCallScreen(
                                         activeClient.eglContext,
                                         mirror = true,
                                         modifier = Modifier.fillMaxSize(),
-                                        onFirstFrameRendered = { localRendererFrameRendered = true }
+                                        onRenderedPixels = { localTexturePixels = it },
+                                        onFirstFrameRendered = {
+                                            connectionState = "本机视频帧已提交，正在检查实际纹理像素"
+                                        }
                                     )
                                 }
                             }
@@ -957,7 +960,7 @@ internal fun P2pCallScreen(
                     }
                     Button(onClick = onEnd, modifier = Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp)) { Text("挂断") }
                     Text(
-                        "视频状态：本机 ${if (localTrack == null) "摄像头未就绪" else if (localRendererFrameRendered) "渲染器已收到首帧" else "等待渲染首帧"} · 对方 ${if (remoteTrack == null) "等待视频轨道" else if (remoteRendererFrameRendered) "渲染器已收到首帧" else "等待渲染首帧"}",
+                        "实际纹理采样：本机 $localTexturePixels · 对方 $remoteTexturePixels",
                         color = CallSub,
                         fontSize = 10.sp,
                         textAlign = TextAlign.Center,
@@ -975,35 +978,53 @@ private fun WebRtcVideoSurface(
     eglContext: EglBase.Context,
     mirror: Boolean,
     modifier: Modifier = Modifier,
-    onFirstFrameRendered: (() -> Unit)? = null
+    onFirstFrameRendered: (() -> Unit)? = null,
+    onRenderedPixels: ((String) -> Unit)? = null
 ) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val latestFirstFrameCallback = rememberUpdatedState(onFirstFrameRendered)
+    val latestPixelCallback = rememberUpdatedState(onRenderedPixels)
     var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
     val scalingType = if (mirror) RendererCommon.ScalingType.SCALE_ASPECT_FIT
         else RendererCommon.ScalingType.SCALE_ASPECT_FILL
+
     AndroidView(
         factory = { viewContext ->
-            TextureViewRenderer(viewContext).apply {
-                init(eglContext, object : RendererCommon.RendererEvents {
-                    override fun onFirstFrameRendered() {
-                        onFirstFrameRendered?.let { callback -> mainHandler.post(callback) }
-                    }
-                    override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
-                })
-                setMirror(mirror)
-                // A TextureView composes inside Jetpack Compose and avoids SurfaceView's
-                // separate-window black/occlusion behavior on several phone vendors.
-                setEnableHardwareScaler(false)
-                setScalingType(scalingType)
-                renderer = this
+            // Mirror LiveKit's Compose renderer hierarchy: FrameLayout owns a full-size
+            // TextureView child, rather than using TextureView as the AndroidView root.
+            android.widget.FrameLayout(viewContext).apply {
+                clipChildren = true
+                clipToPadding = true
+                val videoView = TextureViewRenderer(viewContext).apply {
+                    init(eglContext, object : RendererCommon.RendererEvents {
+                        override fun onFirstFrameRendered() {
+                            latestFirstFrameCallback.value?.let { callback -> mainHandler.post(callback) }
+                        }
+                        override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
+                    })
+                    setMirror(mirror)
+                    setEnableHardwareScaler(false)
+                    setScalingType(scalingType)
+                    renderer = this
+                }
+                addView(
+                    videoView,
+                    android.widget.FrameLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
             }
         },
-        update = { view ->
-            view.setMirror(mirror)
-            view.setScalingType(scalingType)
+        update = { container ->
+            (container.getChildAt(0) as? TextureViewRenderer)?.let { view ->
+                view.setMirror(mirror)
+                view.setScalingType(scalingType)
+            }
         },
         modifier = modifier
     )
+
     DisposableEffect(track, renderer) {
         val currentTrack = track
         val currentRenderer = renderer
@@ -1012,8 +1033,66 @@ private fun WebRtcVideoSurface(
             if (currentTrack != null && currentRenderer != null) currentTrack.removeSink(currentRenderer)
         }
     }
+
     DisposableEffect(renderer) {
         val currentRenderer = renderer
-        onDispose { currentRenderer?.release() }
+        var disposed = false
+        val pixelSampler = object : Runnable {
+            override fun run() {
+                if (disposed) return
+                val view = currentRenderer
+                val result = when {
+                    view == null -> "渲染视图未创建"
+                    !view.isAvailable -> "纹理表面未就绪"
+                    view.width <= 0 || view.height <= 0 -> "纹理尺寸为0"
+                    else -> {
+                        val bitmap = runCatching { view.getBitmap(64, 64) }.getOrNull()
+                        if (bitmap == null) {
+                            "无法读取纹理"
+                        } else {
+                            try {
+                                var minLuma = 255
+                                var maxLuma = 0
+                                var brightPixels = 0
+                                val sampledWidth = (bitmap.width + 3) / 4
+                                val sampledHeight = (bitmap.height + 3) / 4
+                                for (y in 0 until bitmap.height step 4) {
+                                    for (x in 0 until bitmap.width step 4) {
+                                        val pixel = bitmap.getPixel(x, y)
+                                        val red = android.graphics.Color.red(pixel)
+                                        val green = android.graphics.Color.green(pixel)
+                                        val blue = android.graphics.Color.blue(pixel)
+                                        val luma = (red * 299 + green * 587 + blue * 114) / 1000
+                                        minLuma = minOf(minLuma, luma)
+                                        maxLuma = maxOf(maxLuma, luma)
+                                        if (luma > 24) brightPixels++
+                                    }
+                                }
+                                val sampled = sampledWidth * sampledHeight
+                                val brightPercent = if (sampled > 0) brightPixels * 100 / sampled else 0
+                                when {
+                                    maxLuma <= 12 || brightPercent == 0 ->
+                                        "纹理近乎全黑($minLuma-$maxLuma)"
+                                    maxLuma - minLuma <= 8 ->
+                                        "纹理亮度单一($minLuma-$maxLuma)"
+                                    else ->
+                                        "纹理有图像($brightPercent%亮像素)"
+                                }
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        }
+                    }
+                }
+                latestPixelCallback.value?.invoke(result)
+                mainHandler.postDelayed(this, 2500L)
+            }
+        }
+        mainHandler.postDelayed(pixelSampler, 1200L)
+        onDispose {
+            disposed = true
+            mainHandler.removeCallbacks(pixelSampler)
+            currentRenderer?.release()
+        }
     }
 }
