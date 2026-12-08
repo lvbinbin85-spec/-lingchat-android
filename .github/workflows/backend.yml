@@ -662,6 +662,146 @@ jobs:
           jq -e '.error == "RATE_LIMITED"' /tmp/xiaxiaoji-rate-limit-body.json
           grep -Eqi '^retry-after: [0-9]+' /tmp/xiaxiaoji-rate-limit-headers.txt
           echo "Forwarded client IP buckets and HTTP 429/Retry-After behavior passed."
+      - name: Verify Firebase new-message push delivery
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+          JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
+          FIREBASE_MESSAGING_API_BASE_URL: http://127.0.0.1:8099/v1/projects
+          PORT: "8086"
+          HOST: 0.0.0.0
+        run: |
+          set -euo pipefail
+
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/xiaxiaoji-fcm-ci-key.pem 2>/dev/null
+          private_key="$(cat /tmp/xiaxiaoji-fcm-ci-key.pem)"
+          service_account=$(jq -nc \
+            --arg private_key "$private_key" \
+            '{project_id:"xiaxiaoji-ci",client_email:"fcm-ci@example.test",private_key:$private_key,token_uri:"http://127.0.0.1:8099/oauth2/token"}')
+          export FIREBASE_SERVICE_ACCOUNT_JSON="$service_account"
+
+          # Local Firebase OAuth/FCM stub: exercise the real JWT signing and
+          # FCM HTTP payload without sending anything to Google's production API.
+          node --input-type=module > /tmp/xiaxiaoji-fcm-mock.log 2>&1 <<'NODE' &
+          import http from "node:http";
+          const deliveries = [];
+          const server = http.createServer(async (request, response) => {
+            const chunks = [];
+            for await (const chunk of request) chunks.push(chunk);
+            const body = Buffer.concat(chunks).toString("utf8");
+            response.setHeader("content-type", "application/json");
+            if (request.method === "POST" && request.url === "/oauth2/token") {
+              const fields = new URLSearchParams(body);
+              if (!fields.get("assertion")) {
+                response.writeHead(400).end(JSON.stringify({ error: "missing_assertion" }));
+                return;
+              }
+              response.writeHead(200).end(JSON.stringify({ access_token: "ci-fcm-access-token", expires_in: 3600 }));
+              return;
+            }
+            if (request.method === "POST" && request.url === "/v1/projects/xiaxiaoji-ci/messages:send") {
+              if (request.headers.authorization !== "Bearer ci-fcm-access-token") {
+                response.writeHead(401).end(JSON.stringify({ error: "invalid_test_token" }));
+                return;
+              }
+              deliveries.push(JSON.parse(body));
+              response.writeHead(200).end(JSON.stringify({ name: "projects/xiaxiaoji-ci/messages/" + deliveries.length }));
+              return;
+            }
+            if (request.method === "GET" && request.url === "/deliveries") {
+              response.writeHead(200).end(JSON.stringify(deliveries));
+              return;
+            }
+            response.writeHead(404).end(JSON.stringify({ error: "not_found" }));
+          });
+          server.listen(8099, "127.0.0.1");
+          NODE
+          mock_pid=$!
+
+          npm start > /tmp/xiaxiaoji-message-push-api.log 2>&1 &
+          push_api_pid=$!
+          trap 'kill "$push_api_pid" "$mock_pid" 2>/dev/null || true' EXIT
+
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8099/deliveries > /dev/null && \
+               curl --fail --silent http://127.0.0.1:8086/healthz > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:8086/healthz > /dev/null
+
+          sender=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8086/v1/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"fcm-sender@example.test","displayName":"CI 推送发送者","password":"fcm-sender-password-123"}')
+          sender_token=$(printf '%s' "$sender" | jq -r '.accessToken')
+          recipient=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8086/v1/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"fcm-recipient@example.test","displayName":"CI 推送接收者","password":"fcm-recipient-password-123"}')
+          recipient_token=$(printf '%s' "$recipient" | jq -r '.accessToken')
+          recipient_id=$(printf '%s' "$recipient" | jq -r '.user.id')
+
+          request=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8086/v1/friends/requests \
+            -H "Authorization: Bearer $sender_token" -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg id "$recipient_id" '{receiverId:$id}')")
+          request_id=$(printf '%s' "$request" | jq -r '.request.id')
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8086/v1/friends/requests/$request_id/accept" \
+            -H "Authorization: Bearer $recipient_token" > /dev/null
+
+          conversation=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8086/v1/conversations \
+            -H "Authorization: Bearer $sender_token" -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg id "$recipient_id" '{participantIds:[$id]}')")
+          conversation_id=$(printf '%s' "$conversation" | jq -r '.conversation.id')
+
+          sender_device="ci-fcm-sender-device-token-0000000001"
+          recipient_device="ci-fcm-recipient-device-token-0000001"
+          for token in "$sender_device" "$recipient_device"; do
+            if [ "$token" = "$sender_device" ]; then auth_token="$sender_token"; else auth_token="$recipient_token"; fi
+            curl --fail --silent --show-error -X POST http://127.0.0.1:8086/v1/push/devices \
+              -H "Authorization: Bearer $auth_token" -H "Content-Type: application/json" \
+              -d "$(jq -nc --arg token "$token" '{token:$token,platform:"ANDROID"}')" > /dev/null
+          done
+
+          text_content=
+      - name: Report API log on failure
+        if: failure()
+        run: cat /tmp/xiaxiaoji-api.log || true
+  validate-rtc-worker:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: workers/rtc-signal
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Worker tooling
+        run: npm install
+      - name: Check Worker JavaScript syntax
+        run: node --check src/index.js
+      - name: Validate Cloudflare Worker deployment bundle
+        run: npx wrangler deploy --dry-run
+通知预览第一行\n第二行'
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8086/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $sender_token" -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg content "$text_content" '{content:$content,type:"TEXT"}')" | jq -e '.message.type == "TEXT"'
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8086/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $sender_token" -H "Content-Type: application/json" \
+            -d '{"content":"[[media:users/ci/video.mp4|video.mp4]]","type":"VIDEO"}' | jq -e '.message.type == "VIDEO"'
+
+          for attempt in $(seq 1 30); do
+            deliveries=$(curl --fail --silent --show-error http://127.0.0.1:8099/deliveries)
+            if printf '%s' "$deliveries" | jq -e 'length == 2' > /dev/null; then break; fi
+            sleep 0.5
+          done
+          printf '%s' "$deliveries" | jq -e --arg recipient "$recipient_device" '
+            length == 2 and
+            all(.[]; .message.token == $recipient and .message.data.type == "message.new") and
+            any(.[]; .message.data.messageType == "TEXT" and .message.data.preview == "通知预览第一行 第二行" and .message.data.senderName == "CI 推送发送者") and
+            any(.[]; .message.data.messageType == "VIDEO" and .message.data.preview == "给你发了一段视频")
+          '
+          echo "Firebase new-message push reached only the recipient device with text/media previews."
+          kill "$push_api_pid" "$mock_pid" 2>/dev/null || true
       - name: Build deployment Docker image
         run: docker build -t xiaxiaoji-api:ci .
       - name: Report API log on failure
