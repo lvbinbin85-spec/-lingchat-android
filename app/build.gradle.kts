@@ -11,7 +11,7 @@ if (file("google-services.json").exists()) {
 
 android {
     namespace = "com.lingchat.app"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.lingchat.app"
