@@ -83,10 +83,11 @@ internal object AppUpdateManager {
         .retryOnConnectionFailure(true)
         .build()
 
+    @Suppress("DEPRECATION")
     fun installedVersion(context: Context): InstalledAppVersion {
         @Suppress("DEPRECATION")
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
-        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
         return InstalledAppVersion(info.versionName.orEmpty(), code)
     }
 
@@ -116,7 +117,10 @@ internal object AppUpdateManager {
             signerSha256 = normalizeFingerprint(json.getString("signerSha256"))
         )
         require(release.packageName == context.packageName) { "更新包不属于夏小集，已拒绝更新" }
-        require(release.versionCode > 0L && release.versionName.isNotBlank()) { "更新版本信息无效" }
+        require(release.versionCode > 0L && release.minSupportedVersionCode >= 1L &&
+            release.minSupportedVersionCode <= release.versionCode && release.versionName.isNotBlank()) {
+            "更新版本信息无效"
+        }
         require(release.apkUrl.startsWith("https://")) { "更新下载地址不安全" }
         require(release.sha256.matches(Regex("[a-f0-9]{64}"))) { "更新清单缺少有效的 SHA-256" }
         require(release.signerSha256.matches(Regex("[a-f0-9]{64}"))) { "更新清单缺少有效的签名指纹" }
@@ -237,8 +241,9 @@ internal object AppUpdateManager {
     private fun normalizeFingerprint(value: String): String =
         value.trim().replace(":", "").replace(" ", "").lowercase()
 
+    @Suppress("DEPRECATION")
     private fun versionCode(info: PackageInfo): Long =
-        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
 
     @Suppress("DEPRECATION")
     private fun signerFingerprints(info: PackageInfo): Set<String> {
@@ -329,6 +334,10 @@ internal class AppUpdateInstallStatusReceiver : BroadcastReceiver() {
             }
         }
         prefs.edit().putString(KEY_LAST_INSTALL_RESULT, result).apply()
+        if (status == PackageInstaller.STATUS_SUCCESS) {
+            File(context.filesDir, "app-updates/xiaxiaoji-update.apk").delete()
+            File(context.filesDir, "app-updates/xiaxiaoji-update.apk.part").delete()
+        }
     }
 
     companion object {
