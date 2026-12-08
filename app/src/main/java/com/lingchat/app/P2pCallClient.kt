@@ -1026,8 +1026,8 @@ private fun WebRtcVideoSurface(
                 addView(
                     videoView,
                     android.widget.FrameLayout.LayoutParams(
-                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                         android.view.Gravity.CENTER
                     )
                 )
