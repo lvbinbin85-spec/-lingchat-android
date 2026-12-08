@@ -3071,7 +3071,7 @@ app.post("/v1/ai/chat", { config: { rateLimit: { max: 20, timeWindow: "1 minute"
 });
 app.setErrorHandler((error, request, reply) => {
   if (reply.sent) return;
-  const handledError = error instanceof Error
+  const handledError: Error & { statusCode?: number } = error instanceof Error
     ? error as Error & { statusCode?: number }
     : new Error("Unknown server error");
   const statusCode = typeof handledError.statusCode === "number" &&
