@@ -98,7 +98,9 @@ internal class P2pCallClient(
     private val onState: (String) -> Unit,
     private val onRemoteEnded: () -> Unit,
     private val onRemoteVideo: (VideoTrack?) -> Unit,
-    private val onLocalVideo: (VideoTrack?) -> Unit
+    private val onLocalVideo: (VideoTrack?) -> Unit,
+    private val onLocalVideoDiagnostic: (String) -> Unit,
+    private val onRemoteVideoDiagnostic: (String) -> Unit
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -129,7 +131,8 @@ internal class P2pCallClient(
             val count = localCameraFrames.incrementAndGet()
             if (count == 1L) publishState("本机摄像头开始输出视频帧")
             if (count == 30L || count == 90L) {
-                publishState("本机视频帧诊断：${describeVideoFrame(frame)}")
+                val diagnostic = describeVideoFrame(frame)
+                mainHandler.post { if (!closed) onLocalVideoDiagnostic(diagnostic) }
             }
         }
     }
@@ -138,7 +141,8 @@ internal class P2pCallClient(
             val count = remoteVideoFrames.incrementAndGet()
             if (count == 1L) publishState("已收到对方视频帧")
             if (count == 30L || count == 90L) {
-                publishState("对方视频帧诊断：${describeVideoFrame(frame)}")
+                val diagnostic = describeVideoFrame(frame)
+                mainHandler.post { if (!closed) onRemoteVideoDiagnostic(diagnostic) }
             }
         }
     }
@@ -807,6 +811,8 @@ internal fun P2pCallScreen(
     var localTrack by remember(callId) { mutableStateOf<VideoTrack?>(null) }
     var remoteTexturePixels by remember(callId) { mutableStateOf("等待采样") }
     var localTexturePixels by remember(callId) { mutableStateOf("等待采样") }
+    var localRawFramePixels by remember(callId) { mutableStateOf("等待摄像头帧") }
+    var remoteRawFramePixels by remember(callId) { mutableStateOf("等待对方视频帧") }
     var micOn by remember(callId) { mutableStateOf(true) }
     var speakerOn by remember(callId) { mutableStateOf(mediaType == "VIDEO") }
     var cameraOn by remember(callId) { mutableStateOf(mediaType == "VIDEO") }
@@ -824,7 +830,9 @@ internal fun P2pCallScreen(
                 onState = { connectionState = it },
                 onRemoteEnded = onEnd,
                 onRemoteVideo = { remoteTrack = it },
-                onLocalVideo = { localTrack = it }
+                onLocalVideo = { localTrack = it },
+                onLocalVideoDiagnostic = { localRawFramePixels = it },
+                onRemoteVideoDiagnostic = { remoteRawFramePixels = it }
             )
         } else null
     }
@@ -961,11 +969,18 @@ internal fun P2pCallScreen(
                     }
                     Button(onClick = onEnd, modifier = Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp)) { Text("挂断") }
                     Text(
-                        "实际纹理采样：本机 $localTexturePixels · 对方 $remoteTexturePixels",
+                        "原始帧亮度：本机 $localRawFramePixels · 对方 $remoteRawFramePixels",
                         color = CallSub,
                         fontSize = 10.sp,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(top = 8.dp)
+                    )
+                    Text(
+                        "屏幕纹理采样：本机 $localTexturePixels · 对方 $remoteTexturePixels",
+                        color = CallSub,
+                        fontSize = 10.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 3.dp)
                     )
                 }
             }
