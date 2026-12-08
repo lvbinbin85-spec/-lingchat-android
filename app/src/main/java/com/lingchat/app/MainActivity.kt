@@ -566,7 +566,7 @@ private fun XiaXiaoJiApp() {
         }
     }
     val appRealtimeClient = remember { OkHttpClient() }
-    val hostActivity = LocalActivity.current
+    val hostActivity = LocalActivity.current as? ComponentActivity
     val appLifecycle = hostActivity?.lifecycle
 
     suspend fun refreshCloudConversations() {
