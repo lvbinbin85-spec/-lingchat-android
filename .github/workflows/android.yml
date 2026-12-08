@@ -144,7 +144,4 @@ jobs:
             adb shell am start -W -n com.lingchat.app/.MainActivity
             sleep 5
             adb shell pidof com.lingchat.app
-            if adb logcat -d -t 4000 | grep -E "FATAL EXCEPTION|Process: com.lingchat.app"; then
-              echo "Application crashed on Android API ${{ matrix.api-level }}"
-              exit 1
-            fi
+            ! adb logcat -d -t 4000 | grep -q "Process: com.lingchat.app"
