@@ -111,6 +111,16 @@ private val PanelRaised = Color(0xFF232A30)
 class MainActivity : ComponentActivity() {
     private fun applyIncomingCallWindow(intent: Intent?) {
         if (intent?.getBooleanExtra("incoming_call_notification", false) != true) return
+        val callId = intent.getStringExtra("incoming_call_id").orEmpty()
+        val conversationId = intent.getStringExtra("incoming_conversation_id").orEmpty()
+        if (callId.isBlank() || conversationId.isBlank()) return
+        PushNotifications.pendingIncomingCall.value = PendingCallNotification(
+            callId = callId,
+            conversationId = conversationId,
+            callerName = intent.getStringExtra("incoming_caller_name").orEmpty().ifBlank { "好友" },
+            mediaType = intent.getStringExtra("incoming_media_type").orEmpty().ifBlank { "AUDIO" },
+            callerId = intent.getStringExtra("incoming_caller_id").orEmpty()
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -371,6 +381,23 @@ private val initialMessages = mapOf(
 private fun XiaXiaoJiApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
+    val notificationIncomingCall by PushNotifications.pendingIncomingCall.collectAsState()
+    var fullScreenIntentAllowed by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < 34 || runCatching {
+                (context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                    .canUseFullScreenIntent()
+            }.getOrDefault(false)
+        )
+    }
+    val fullScreenIntentSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        fullScreenIntentAllowed = Build.VERSION.SDK_INT < 34 || runCatching {
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                .canUseFullScreenIntent()
+        }.getOrDefault(false)
+    }
     var activeAccount by remember { mutableStateOf(loadCloudSession(prefs)) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
     var aiPrefill by remember { mutableStateOf("") }
@@ -409,6 +436,20 @@ private fun XiaXiaoJiApp() {
             }
         )
         return
+    }
+
+    LaunchedEffect(notificationIncomingCall?.callId, signedIn.userId) {
+        val pushedCall = notificationIncomingCall ?: return@LaunchedEffect
+        if (pushedCall.callId.isNotBlank() && pushedCall.conversationId.isNotBlank()) {
+            incomingCall = IncomingCall(
+                callId = pushedCall.callId,
+                conversationId = pushedCall.conversationId,
+                callerName = pushedCall.callerName,
+                mediaType = pushedCall.mediaType,
+                callerId = pushedCall.callerId
+            )
+        }
+        PushNotifications.pendingIncomingCall.value = null
     }
 
     LaunchedEffect(signedIn.userId) {
@@ -1070,7 +1111,27 @@ private fun XiaXiaoJiApp() {
                 }
             },
             title = { Text(if (pendingIncoming.mediaType == "VIDEO") "视频通话邀请" else "语音通话邀请") },
-            text = { Text("${pendingIncoming.callerName} 正在呼叫你") },
+            text = {
+                Column {
+                    Text("${pendingIncoming.callerName} 正在呼叫你")
+                    if (Build.VERSION.SDK_INT >= 34 && !fullScreenIntentAllowed) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "系统尚未允许夏小集显示锁屏全屏来电。普通通知仍可点击接听；开启此权限后，来电时更容易直接显示接听界面。",
+                            color = Sub,
+                            fontSize = 12.sp
+                        )
+                        TextButton(onClick = {
+                            val settingsIntent = Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT
+                            ).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                            }
+                            fullScreenIntentSettingsLauncher.launch(settingsIntent)
+                        }) { Text("开启锁屏全屏提醒") }
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     incomingCall = null
