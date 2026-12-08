@@ -8,6 +8,8 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -25,34 +27,61 @@ private const val PUSH_TOKEN_KEY = "fcm_device_token"
 private const val CALL_CHANNEL_ID = "incoming_calls"
 
 object PushNotifications {
-    fun registerCurrentToken(context: Context, accessToken: String) {
-        if (FirebaseApp.getApps(context).isEmpty()) return
-        runCatching {
-            FirebaseMessaging.getInstance().token
-                .addOnSuccessListener { token ->
-                    context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
-                        .edit().putString(PUSH_TOKEN_KEY, token).apply()
-                    sendDeviceRequest(context, accessToken, token, "POST")
+    fun registerCurrentToken(
+        context: Context,
+        accessToken: String,
+        onResult: ((Boolean, String?) -> Unit)? = null
+    ) {
+        fun report(success: Boolean, detail: String?) {
+            onResult?.let { callback -> Handler(Looper.getMainLooper()).post { callback(success, detail) } }
+        }
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            report(false, "应用未加载 Firebase 配置")
+            return
+        }
+        try {
+            FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                if (!task.isSuccessful) {
+                    report(false, task.exception?.message ?: "无法获取 FCM 设备令牌")
+                    return@addOnCompleteListener
                 }
+                val token = task.result?.takeIf { it.isNotBlank() }
+                if (token == null) {
+                    report(false, "Firebase 返回空设备令牌")
+                    return@addOnCompleteListener
+                }
+                context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+                    .edit().putString(PUSH_TOKEN_KEY, token).apply()
+                sendDeviceRequest(context, accessToken, token, "POST", report)
+            }
+        } catch (error: Exception) {
+            report(false, error.message ?: "Firebase 初始化失败")
         }
     }
 
     fun unregisterCurrentToken(context: Context, accessToken: String) {
         val token = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
             .getString(PUSH_TOKEN_KEY, null) ?: return
-        Thread { sendDeviceRequest(context, accessToken, token, "DELETE") }.start()
+        sendDeviceRequest(context, accessToken, token, "DELETE", null)
     }
 
     fun onNewToken(context: Context, token: String) {
         val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
         prefs.edit().putString(PUSH_TOKEN_KEY, token).apply()
         val accessToken = prefs.getString("cloud_access_token", null) ?: return
-        Thread { sendDeviceRequest(context, accessToken, token, "POST") }.start()
+        sendDeviceRequest(context, accessToken, token, "POST", null)
     }
 
-    private fun sendDeviceRequest(context: Context, accessToken: String, token: String, method: String) {
+    private fun sendDeviceRequest(
+        context: Context,
+        accessToken: String,
+        token: String,
+        method: String,
+        onResult: ((Boolean, String?) -> Unit)?
+    ) {
         Thread {
-            runCatching {
+            var result: Pair<Boolean, String?> = false to "设备登记请求未完成"
+            try {
                 val connection = (URL("$PUSH_API_BASE/v1/push/devices").openConnection() as HttpURLConnection)
                 try {
                     connection.requestMethod = method
@@ -64,10 +93,24 @@ object PushNotifications {
                     connection.outputStream.use {
                         it.write(JSONObject().put("token", token).put("platform", "ANDROID").toString().toByteArray(Charsets.UTF_8))
                     }
-                    connection.responseCode
+                    val code = connection.responseCode
+                    if (code in 200..299) {
+                        result = true to null
+                    } else {
+                        val detail = runCatching {
+                            (connection.errorStream ?: connection.inputStream)
+                                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        }.getOrNull()?.take(240)
+                        result = false to ("服务器拒绝设备登记（HTTP $code）" + if (detail.isNullOrBlank()) "" else "：$detail")
+                    }
                 } finally {
                     connection.disconnect()
                 }
+            } catch (error: Exception) {
+                result = false to (error.message ?: "连接推送登记服务失败")
+            }
+            onResult?.let { callback ->
+                Handler(Looper.getMainLooper()).post { callback(result.first, result.second) }
             }
         }.start()
     }
