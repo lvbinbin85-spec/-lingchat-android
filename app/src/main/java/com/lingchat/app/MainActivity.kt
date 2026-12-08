@@ -5281,9 +5281,10 @@ private fun MessageBubble(
                 val digest = java.security.MessageDigest.getInstance("SHA-256")
                     .digest(key.toByteArray(Charsets.UTF_8))
                     .take(12).joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
-                val cacheFile = java.io.File(mediaContext.cacheDir, "chat-media-$digest.bin")
+                // Version the cache so any previously cached partial downloads are not reused.
+                val cacheFile = java.io.File(mediaContext.cacheDir, "chat-media-v2-$digest.bin")
                 if (!cacheFile.exists() || cacheFile.length() <= 0L) {
-                    val partialFile = java.io.File(mediaContext.cacheDir, "chat-media-$digest.part")
+                    val partialFile = java.io.File(mediaContext.cacheDir, "chat-media-v2-$digest.part")
                     partialFile.delete()
                     val encodedKey = java.net.URLEncoder.encode(key, "UTF-8")
                     val connection = (java.net.URL(API_BASE_URL + "/v1/media/download?key=" + encodedKey).openConnection() as java.net.HttpURLConnection)
@@ -5295,7 +5296,8 @@ private fun MessageBubble(
                         connection.setRequestProperty("Accept", if (message.type == "VIDEO") "video/*" else "image/*")
                         val code = connection.responseCode
                         if (code !in 200..299) throw IllegalStateException("媒体下载失败（HTTP $code）")
-                        if (connection.contentLengthLong > 100L * 1024L * 1024L) throw IllegalStateException("媒体超过 100MB，暂不支持预览")
+                        val expectedLength = connection.contentLengthLong
+                        if (expectedLength > 100L * 1024L * 1024L) throw IllegalStateException("媒体超过 100MB，暂不支持预览")
                         var received = 0L
                         connection.inputStream.use { input ->
                             partialFile.outputStream().use { output ->
@@ -5310,36 +5312,51 @@ private fun MessageBubble(
                             }
                         }
                         if (received <= 0L) throw IllegalStateException("媒体文件为空")
+                        if (expectedLength > 0L && received != expectedLength) {
+                            throw IllegalStateException("媒体下载不完整（收到 $received / $expectedLength 字节），请重试")
+                        }
                         if (!partialFile.renameTo(cacheFile)) {
                             partialFile.copyTo(cacheFile, overwrite = true)
                             partialFile.delete()
                         }
+                    } catch (error: Exception) {
+                        partialFile.delete()
+                        throw error
                     } finally {
                         connection.disconnect()
                     }
                 }
-                if (message.type == "IMAGE") {
-                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath, bounds)
-                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalStateException("图片格式无法识别")
-                    var sample = 1
-                    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1400) sample *= 2
-                    val options = android.graphics.BitmapFactory.Options().apply {
-                        inSampleSize = sample
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                try {
+                    if (message.type == "IMAGE") {
+                        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath, bounds)
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                            throw IllegalStateException("图片格式无法识别")
+                        }
+                        var sample = 1
+                        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1400) sample *= 2
+                        val options = android.graphics.BitmapFactory.Options().apply {
+                            inSampleSize = sample
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        val bitmap = android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath, options)
+                            ?: throw IllegalStateException("图片解码失败")
+                        Pair(bitmap, null as java.io.File?)
+                    } else {
+                        val retriever = android.media.MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(cacheFile.absolutePath)
+                            val frame = retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                ?: throw IllegalStateException("视频封面解码失败，请重试")
+                            Pair(frame, cacheFile)
+                        } finally {
+                            retriever.release()
+                        }
                     }
-                    val bitmap = android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath, options)
-                        ?: throw IllegalStateException("图片解码失败")
-                    Pair(bitmap, null as java.io.File?)
-                } else {
-                    val retriever = android.media.MediaMetadataRetriever()
-                    try {
-                        retriever.setDataSource(cacheFile.absolutePath)
-                        val frame = retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        Pair(frame, cacheFile)
-                    } finally {
-                        retriever.release()
-                    }
+                } catch (error: Exception) {
+                    // Do not keep a corrupt cached file; the next retry must fetch it again.
+                    cacheFile.delete()
+                    throw error
                 }
             }
             mediaPreviewBitmap = decoded.first
