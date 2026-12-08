@@ -14,6 +14,7 @@ import android.os.Looper
 import android.net.Uri
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.LocalActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -564,7 +565,7 @@ private fun XiaXiaoJiApp() {
         }
     }
     val appRealtimeClient = remember { OkHttpClient() }
-    val hostActivity = LocalContext.current as? ComponentActivity
+    val hostActivity = LocalActivity.current
     val appLifecycle = hostActivity?.lifecycle
 
     suspend fun refreshCloudConversations() {
@@ -2099,7 +2100,7 @@ private fun ContactsScreen(
         },
         dismissButton = { TextButton(onClick = { showCreateGroup = false }) { Text("取消") } }
     )
-        if (profileTarget != null) {
+    if (profileTarget != null) {
         AlertDialog(
             onDismissRequest = { profileTarget = null },
             title = { Text("好友资料设置") },
