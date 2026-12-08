@@ -62,7 +62,7 @@ import livekit.org.webrtc.StatsObserver
 import livekit.org.webrtc.StatsReport
 import livekit.org.webrtc.SdpObserver
 import livekit.org.webrtc.SessionDescription
-import livekit.org.webrtc.SurfaceViewRenderer
+import io.livekit.android.renderer.TextureViewRenderer
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.SurfaceTextureHelper
 import livekit.org.webrtc.VideoFrame
@@ -632,7 +632,7 @@ internal class P2pCallClient(
                                     "视频诊断：已收到对方视频数据，但解码器尚未输出画面"
                                 remoteVideoFrames.get() == 0L ->
                                     "视频诊断：对方视频已解码，但画面渲染器没有显示首帧"
-                                else -> "视频诊断：本机和对方视频帧均已收到"
+                                else -> "视频诊断：本机和对方媒体帧已到达，仍需确认渲染器实际显示画面"
                             }
                             onState(diagnostic)
                         }
@@ -766,6 +766,8 @@ internal fun P2pCallScreen(
     }
     var remoteTrack by remember(callId) { mutableStateOf<VideoTrack?>(null) }
     var localTrack by remember(callId) { mutableStateOf<VideoTrack?>(null) }
+    var remoteRendererFrameRendered by remember(callId) { mutableStateOf(false) }
+    var localRendererFrameRendered by remember(callId) { mutableStateOf(false) }
     var micOn by remember(callId) { mutableStateOf(true) }
     var speakerOn by remember(callId) { mutableStateOf(mediaType == "VIDEO") }
     var cameraOn by remember(callId) { mutableStateOf(mediaType == "VIDEO") }
@@ -875,7 +877,10 @@ internal fun P2pCallScreen(
                                     eglContext = activeClient.eglContext,
                                     mirror = false,
                                     modifier = Modifier.fillMaxSize(),
-                                    onFirstFrameRendered = { connectionState = "已显示对方画面" }
+                                    onFirstFrameRendered = {
+                                        remoteRendererFrameRendered = true
+                                        connectionState = "对方画面已显示"
+                                    }
                                 )
                             } else {
                                 Box(Modifier.fillMaxSize().background(Color(0xFF20262D), RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
@@ -885,7 +890,13 @@ internal fun P2pCallScreen(
                             val local = localTrack
                             if (local != null) {
                                 Box(Modifier.align(Alignment.TopEnd).size(width = 112.dp, height = 156.dp).background(Color(0xFF252B31), RoundedCornerShape(14.dp))) {
-                                    WebRtcVideoSurface(local, activeClient.eglContext, mirror = true, modifier = Modifier.fillMaxSize())
+                                    WebRtcVideoSurface(
+                                        local,
+                                        activeClient.eglContext,
+                                        mirror = true,
+                                        modifier = Modifier.fillMaxSize(),
+                                        onFirstFrameRendered = { localRendererFrameRendered = true }
+                                    )
                                 }
                             }
                         }
@@ -907,7 +918,13 @@ internal fun P2pCallScreen(
                         FilledTonalButton(onClick = { activeClient.switchCamera() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("切换前后摄像头") }
                     }
                     Button(onClick = onEnd, modifier = Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp)) { Text("挂断") }
-                    Text("视频状态：本机 ${if (localTrack == null) "摄像头未就绪" else "摄像头轨道已建立"} · 对方 ${if (remoteTrack == null) "等待视频轨道" else "视频轨道已收到"}", color = CallSub, fontSize = 10.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+                    Text(
+                        "视频状态：本机 ${if (localTrack == null) "摄像头未就绪" else if (localRendererFrameRendered) "画面已显示" else "轨道已建立、等待预览"} · 对方 ${if (remoteTrack == null) "等待视频轨道" else if (remoteRendererFrameRendered) "画面已显示" else "帧已到达、等待显示"}",
+                        color = CallSub,
+                        fontSize = 10.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
                 }
             }
         }
@@ -923,12 +940,12 @@ private fun WebRtcVideoSurface(
     onFirstFrameRendered: (() -> Unit)? = null
 ) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
     val scalingType = if (mirror) RendererCommon.ScalingType.SCALE_ASPECT_FIT
         else RendererCommon.ScalingType.SCALE_ASPECT_FILL
     AndroidView(
         factory = { viewContext ->
-            SurfaceViewRenderer(viewContext).apply {
+            TextureViewRenderer(viewContext).apply {
                 init(eglContext, object : RendererCommon.RendererEvents {
                     override fun onFirstFrameRendered() {
                         onFirstFrameRendered?.let { callback -> mainHandler.post(callback) }
@@ -936,9 +953,9 @@ private fun WebRtcVideoSurface(
                     override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
                 })
                 setMirror(mirror)
-                // Put the local preview above the remote SurfaceView without obscuring it.
-                setZOrderMediaOverlay(mirror)
-                setEnableHardwareScaler(true)
+                // A TextureView composes inside Jetpack Compose and avoids SurfaceView's
+                // separate-window black/occlusion behavior on several phone vendors.
+                setEnableHardwareScaler(false)
                 setScalingType(scalingType)
                 renderer = this
             }
