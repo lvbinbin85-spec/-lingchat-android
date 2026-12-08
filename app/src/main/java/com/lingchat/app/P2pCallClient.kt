@@ -125,12 +125,50 @@ internal class P2pCallClient(
     private val remoteVideoFrames = AtomicLong(0)
     private val localFrameMonitor = object : VideoSink {
         override fun onFrame(frame: VideoFrame) {
-            if (localCameraFrames.incrementAndGet() == 1L) publishState("本机摄像头已采集到视频帧")
+            val count = localCameraFrames.incrementAndGet()
+            if (count == 1L) publishState("本机摄像头开始输出视频帧")
+            if (count == 30L || count == 90L) {
+                publishState("本机视频帧诊断：${describeVideoFrame(frame)}")
+            }
         }
     }
     private val remoteFrameMonitor = object : VideoSink {
         override fun onFrame(frame: VideoFrame) {
-            if (remoteVideoFrames.incrementAndGet() == 1L) publishState("已收到对方视频帧")
+            val count = remoteVideoFrames.incrementAndGet()
+            if (count == 1L) publishState("已收到对方视频帧")
+            if (count == 30L || count == 90L) {
+                publishState("对方视频帧诊断：${describeVideoFrame(frame)}")
+            }
+        }
+    }
+
+    private fun describeVideoFrame(frame: VideoFrame): String {
+        val buffer = runCatching { frame.buffer.toI420() }.getOrNull()
+            ?: return "收到帧但无法读取像素"
+        return try {
+            val width = buffer.width
+            val height = buffer.height
+            val yPlane = buffer.dataY
+            val stride = buffer.strideY
+            if (width <= 0 || height <= 0 || stride < width) {
+                return "分辨率无效 ${width}x${height}"
+            }
+            var total = 0L
+            var samples = 0
+            // Sample a small grid from the luma plane to detect a black source/decoder.
+            for (row in 1..7) {
+                for (column in 1..7) {
+                    val x = (width * column / 8).coerceIn(0, width - 1)
+                    val y = (height * row / 8).coerceIn(0, height - 1)
+                    total += yPlane.get(y * stride + x).toInt() and 0xFF
+                    samples++
+                }
+            }
+            val averageLuma = if (samples == 0) 0 else (total / samples).toInt()
+            val imageState = if (averageLuma <= 18) "像素接近全黑" else "像素有亮度"
+            "${width}x${height}，平均亮度 ${averageLuma}/255，${imageState}"
+        } finally {
+            buffer.release()
         }
     }
     private var videoStatsMonitoring = false
@@ -879,7 +917,7 @@ internal fun P2pCallScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     onFirstFrameRendered = {
                                         remoteRendererFrameRendered = true
-                                        connectionState = "对方画面已显示"
+                                        connectionState = "对方渲染器已收到首帧"
                                     }
                                 )
                             } else {
@@ -919,7 +957,7 @@ internal fun P2pCallScreen(
                     }
                     Button(onClick = onEnd, modifier = Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp)) { Text("挂断") }
                     Text(
-                        "视频状态：本机 ${if (localTrack == null) "摄像头未就绪" else if (localRendererFrameRendered) "画面已显示" else "轨道已建立、等待预览"} · 对方 ${if (remoteTrack == null) "等待视频轨道" else if (remoteRendererFrameRendered) "画面已显示" else "帧已到达、等待显示"}",
+                        "视频状态：本机 ${if (localTrack == null) "摄像头未就绪" else if (localRendererFrameRendered) "渲染器已收到首帧" else "等待渲染首帧"} · 对方 ${if (remoteTrack == null) "等待视频轨道" else if (remoteRendererFrameRendered) "渲染器已收到首帧" else "等待渲染首帧"}",
                         color = CallSub,
                         fontSize = 10.sp,
                         textAlign = TextAlign.Center,
