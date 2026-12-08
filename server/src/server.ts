@@ -760,7 +760,10 @@ function createP2pSignalTicket(call: ActiveRtcCall, userId: string, peerId: stri
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const unsigned = [
     encode({ alg: "HS256", typ: "JWT" }),
-    encode({ sub: userId, peerId, callId: call.callId, purpose: "rtc-signal", iat: now, exp: now + 15 * 60 })
+    // This ticket is scoped to one active call and the exact peer pair. A longer
+    // lifetime lets mobile WebSocket reconnects recover during long calls; the
+    // signaling route still rejects the ticket immediately once the call ends.
+    encode({ sub: userId, peerId, callId: call.callId, purpose: "rtc-signal", iat: now, exp: now + 24 * 60 * 60 })
   ].join(".");
   const signature = createHmac("sha256", secret).update(unsigned).digest("base64url");
   return unsigned + "." + signature;
@@ -3201,6 +3204,11 @@ try {
   await restoreRtcCalls();
   await ensureCloudflareUsageTable();
   await pollCloudflareTurnUsage();
+  // Log only a boolean readiness signal; never emit Firebase private-key material.
+  app.log.info(
+    { firebaseAdminCredentialsConfigured: firebasePushIsConfigured() },
+    "Firebase Admin configuration status"
+  );
   const usagePollTimer = setInterval(() => { void pollCloudflareTurnUsage(); }, 5 * 60 * 1000);
   usagePollTimer.unref?.();
   await app.listen({ port, host });
