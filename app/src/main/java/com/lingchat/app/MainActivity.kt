@@ -25,6 +25,12 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okhttp3.MediaType
+import okhttp3.RequestBody
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okio.Buffer
+import okio.BufferedSink
+import okio.source
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import android.content.Context
@@ -102,6 +108,7 @@ import io.livekit.android.compose.ui.VideoTrackView
 import livekit.org.webrtc.SurfaceViewRenderer
 import livekit.org.webrtc.VideoTrack
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 private val AppBg = Color(0xFF101316)
 private val Ink = Color(0xFFE9EEF0)
@@ -110,6 +117,40 @@ private val Line = Color(0xFF293138)
 private val Green = Color(0xFF39C982)
 private val White = Color(0xFF1A2025)
 private val PanelRaised = Color(0xFF232A30)
+
+private val mediaUploadHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(180, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+}
+
+private class ProgressFileRequestBody(
+    private val file: java.io.File,
+    private val mediaType: MediaType?,
+    private val onProgress: (Long, Long) -> Unit
+) : RequestBody() {
+    override fun contentType(): MediaType? = mediaType
+    override fun contentLength(): Long = file.length()
+
+    override fun writeTo(sink: BufferedSink) {
+        val total = contentLength()
+        var written = 0L
+        file.inputStream().source().use { source ->
+            val buffer = Buffer()
+            while (true) {
+                val count = source.read(buffer, 32 * 1024L)
+                if (count < 0L) break
+                sink.write(buffer, count)
+                written += count
+                onProgress(written, total)
+            }
+        }
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -3082,6 +3123,7 @@ private fun ChatScreen(
     }
     var sending by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
+    var uploadStatus by remember(conversation.id) { mutableStateOf("") }
     var isRecording by remember { mutableStateOf(false) }
     var voiceMode by remember { mutableStateOf(false) }
     var recordingStartedAt by remember { mutableLongStateOf(0L) }
@@ -3804,6 +3846,7 @@ private fun ChatScreen(
         if (uploading) return
         scope.launch {
             uploading = true
+            uploadStatus = "正在读取文件…"
             var localId: String? = null
             var temporaryCopy: java.io.File? = null
             val fileName = pendingFileName.ifBlank { "attachment" }
@@ -3869,6 +3912,7 @@ private fun ChatScreen(
                 if (uploadSize <= 0L) {
                     throw IllegalStateException("文件为空，请重新选择")
                 }
+                uploadStatus = "正在申请上传地址…"
                 val signed = cloudRequest(
                     "/v1/media/upload-url",
                     session.accessToken,
@@ -3876,26 +3920,37 @@ private fun ChatScreen(
                     JSONObject().put("fileName", fileName).put("contentType", mime).put("size", uploadSize)
                 )
                 val key = signed.getString("key")
+                val uploadUrl = signed.getString("uploadUrl")
+                val fileToUpload = temporaryCopy ?: throw IllegalStateException("临时文件不存在，请重新选择")
+                if (fileToUpload.length() != uploadSize) throw IllegalStateException("本地文件大小发生变化，请重新选择")
+                uploadStatus = "正在上传视频：0%"
                 withContext(Dispatchers.IO) {
-                    val connection = java.net.URL(signed.getString("uploadUrl")).openConnection() as java.net.HttpURLConnection
-                    try {
-                        connection.requestMethod = "PUT"
-                        connection.connectTimeout = 30000
-                        connection.readTimeout = 120000
-                        connection.doOutput = true
-                        connection.setRequestProperty("Content-Type", mime)
-                        connection.setFixedLengthStreamingMode(uploadSize)
-                        val source = temporaryCopy?.let { java.io.FileInputStream(it) }
-                            ?: (context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("无法读取所选文件"))
-                        val copied = source.use { input ->
-                            connection.outputStream.use { output -> input.copyTo(output, 64 * 1024) }
+                    var lastReportedPercent = -1
+                    val body = ProgressFileRequestBody(fileToUpload, mime.toMediaTypeOrNull()) { sent, total ->
+                        val percent = if (total > 0L) ((sent * 100L) / total).toInt().coerceIn(0, 100) else 0
+                        if (percent != lastReportedPercent) {
+                            lastReportedPercent = percent
+                            val label = if (mime.startsWith("video/")) "正在上传视频" else "正在上传文件"
+                            Handler(Looper.getMainLooper()).post {
+                                uploadStatus = "$label：$percent%"
+                            }
                         }
-                        if (copied != uploadSize) throw IllegalStateException("文件读取不完整，请重新选择")
-                        if (connection.responseCode !in 200..299) throw IllegalStateException("文件上传失败")
-                    } finally {
-                        connection.disconnect()
+                    }
+                    val request = Request.Builder()
+                        .url(uploadUrl)
+                        .put(body)
+                        .build()
+                    mediaUploadHttpClient.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            val detail = response.body?.string().orEmpty().take(240)
+                            throw IllegalStateException(
+                                "文件上传失败（HTTP ${response.code}）" +
+                                    if (detail.isBlank()) "" else "：$detail"
+                            )
+                        }
                     }
                 }
+                uploadStatus = "上传完成，正在保存聊天消息…"
                 val sizeLabel = when {
                     uploadSize < 1024L -> "${uploadSize} B"
                     uploadSize < 1024L * 1024L -> String.format(Locale.getDefault(), "%.1f KB", uploadSize / 1024f)
@@ -3927,6 +3982,7 @@ private fun ChatScreen(
                 messages = confirmed
                 onSend(messageText, confirmed)
                 chatError = if (kind == "VIDEO") "视频已发送" else if (kind == "IMAGE") "图片已发送" else "文件已发送"
+                uploadStatus = ""
                 pendingFileUri = null
                 pendingFileName = ""
                 pendingFileMime = ""
@@ -3937,7 +3993,9 @@ private fun ChatScreen(
                     messages = failed
                     onSend("文件：$fileName", failed)
                 }
-                chatError = error.message ?: "文件发送失败"
+                val detail = error.message ?: "文件发送失败"
+                uploadStatus = "发送失败：$detail"
+                chatError = detail
             } finally {
                 temporaryCopy?.delete()
                 uploading = false
@@ -4671,6 +4729,14 @@ private fun ChatScreen(
                     Text(pendingFileName, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text("$extension · $sizeText", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
                     Text("文件将发送给当前聊天对象。", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+                    if (uploadStatus.isNotBlank()) {
+                        Text(
+                            uploadStatus,
+                            color = if (uploadStatus.startsWith("发送失败")) Color(0xFFFF9A8D) else Green,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    }
                 }
             },
             confirmButton = {
