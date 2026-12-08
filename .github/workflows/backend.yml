@@ -679,8 +679,8 @@ jobs:
             '{project_id:"xiaxiaoji-ci",client_email:"fcm-ci@example.test",private_key:$private_key,token_uri:"http://127.0.0.1:8099/oauth2/token"}')
           export FIREBASE_SERVICE_ACCOUNT_JSON="$service_account"
 
-          # Local Firebase OAuth/FCM stub: exercise the real JWT signing and
-          # FCM HTTP payload without sending anything to Google's production API.
+          # Local Firebase OAuth/FCM stub: exercise real JWT signing and FCM payloads
+          # without sending anything to Google's production API.
           node --input-type=module > /tmp/xiaxiaoji-fcm-mock.log 2>&1 <<'NODE' &
           import http from "node:http";
           const deliveries = [];
@@ -759,29 +759,7 @@ jobs:
               -d "$(jq -nc --arg token "$token" '{token:$token,platform:"ANDROID"}')" > /dev/null
           done
 
-          text_content=
-      - name: Report API log on failure
-        if: failure()
-        run: cat /tmp/xiaxiaoji-api.log || true
-  validate-rtc-worker:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: workers/rtc-signal
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Install Worker tooling
-        run: npm install
-      - name: Check Worker JavaScript syntax
-        run: node --check src/index.js
-      - name: Validate Cloudflare Worker deployment bundle
-        run: npx wrangler deploy --dry-run
-通知预览第一行\n第二行'
+          printf -v text_content '通知预览第一行\n第二行'
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8086/v1/conversations/$conversation_id/messages" \
             -H "Authorization: Bearer $sender_token" -H "Content-Type: application/json" \
             -d "$(jq -nc --arg content "$text_content" '{content:$content,type:"TEXT"}')" | jq -e '.message.type == "TEXT"'
