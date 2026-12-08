@@ -107,7 +107,7 @@ internal object AppUpdateManager {
 
     suspend fun checkLatest(context: Context): AppRelease? = withContext(Dispatchers.IO) {
         val latestUrl = "https://api.github.com/repos/$REPOSITORY/releases/latest"
-        val releaseJson = getJson(latestUrl)
+        val releaseJson = getJson(latestUrl) ?: return@withContext null
         val assets = releaseJson.optJSONArray("assets") ?: throw IllegalStateException("更新发布记录缺少附件列表")
         var manifestUrl: String? = null
         for (index in 0 until assets.length()) {
@@ -118,7 +118,7 @@ internal object AppUpdateManager {
             }
         }
         val url = manifestUrl ?: throw IllegalStateException("最新版本尚未提供安全更新清单")
-        val json = getJson(url)
+        val json = getJson(url) ?: throw IllegalStateException("更新版本清单暂时无法读取")
         val release = AppRelease(
             packageName = json.getString("packageName"),
             versionName = json.getString("versionName"),
@@ -136,12 +136,12 @@ internal object AppUpdateManager {
             "更新版本信息无效"
         }
         require(release.apkUrl.startsWith("https://")) { "更新下载地址不安全" }
-        require(release.sha256.matches(Regex("[a-f0-9]{64}"))) { "更新清单缺少有效的 SHA-256" }
-        require(release.signerSha256.matches(Regex("[a-f0-9]{64}"))) { "更新清单缺少有效的签名指纹" }
+        require(AppUpdatePolicy.isValidSha256(release.sha256)) { "更新清单缺少有效的 SHA-256" }
+        require(AppUpdatePolicy.isValidSha256(release.signerSha256)) { "更新清单缺少有效的签名指纹" }
         release
     }
 
-    private fun getJson(url: String): JSONObject {
+    private fun getJson(url: String): JSONObject? {
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/vnd.github+json")
@@ -149,6 +149,7 @@ internal object AppUpdateManager {
             .header("User-Agent", "XiaXiaoJi-Android-Updater")
             .build()
         http.newCall(request).execute().use { response ->
+            if (response.code == 404) return null
             if (!response.isSuccessful) throw IllegalStateException("检查更新失败（HTTP ${response.code}）")
             val text = response.body?.string().orEmpty()
             if (text.isBlank()) throw IllegalStateException("更新服务器返回了空内容")
@@ -385,8 +386,9 @@ internal fun AppUpdateSettingsSection() {
             notice = "正在检查最新版本…"
             try {
                 release = AppUpdateManager.checkLatest(context)
-                val latest = release!!
+                val latest = release
                 notice = when {
+                    latest == null -> "尚未发布可安全安装的正式更新包"
                     !AppUpdatePolicy.isNewer(installed.versionCode, latest.versionCode) -> "当前已是最新版本"
                     AppUpdatePolicy.requiresMandatoryUpdate(installed.versionCode, latest.minSupportedVersionCode) -> "当前版本已停止支持，必须更新"
                     else -> "发现新版本，可以下载更新"
@@ -400,7 +402,10 @@ internal fun AppUpdateSettingsSection() {
         }
     }
 
-    LaunchedEffect(Unit) { check() }
+    LaunchedEffect(Unit) {
+        File(context.filesDir, "app-updates/xiaxiaoji-update.apk.part").delete()
+        check()
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
