@@ -31,7 +31,7 @@ jobs:
             exit 1
           fi
           printf 'y\n%.0s' {1..100} | "$SDKMANAGER" --licenses >/dev/null
-          SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           "$SDKMANAGER" "platforms;android-37.0" "build-tools;36.0.0"
           # sdkmanager publishes API 37.0 under android-37.0, while AGP resolves compileSdk 37 as android-37.
           if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
@@ -87,7 +87,7 @@ jobs:
             exit 1
           fi
           printf 'y\n%.0s' {1..100} | "$SDKMANAGER" --licenses >/dev/null
-          SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           "$SDKMANAGER" "platforms;android-37.0" "build-tools;36.0.0"
           # sdkmanager publishes API 37.0 under android-37.0, while AGP resolves compileSdk 37 as android-37.
           if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
