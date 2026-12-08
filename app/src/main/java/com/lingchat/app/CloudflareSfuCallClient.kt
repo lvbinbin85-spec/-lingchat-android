@@ -109,6 +109,13 @@ internal class CloudflareSfuCallClient(
                     initializeMedia()
                     setAudioRoute(speakerEnabled)
                     publishTracks()
+                    // Cloudflare's connection pattern requires the publisher session
+                    // to reach connected before advertising its tracks to subscribers.
+                    // Publishing HTTP success alone only allocates the track; it does
+                    // not prove that media is flowing through the SFU yet.
+                    if (!publishIceConnected.await(25, TimeUnit.SECONDS)) {
+                        throw IllegalStateException("本机视频发布连接超时，尚未向好友开放媒体轨道")
+                    }
                     subscribeToPeer()
                     publishState("好友音视频媒体链路已建立")
                     monitorConnection()
