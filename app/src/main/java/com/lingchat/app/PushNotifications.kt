@@ -17,6 +17,7 @@ import com.google.firebase.messaging.RemoteMessage
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.flow.MutableStateFlow
 
 private const val PUSH_API_BASE = "https://xiaxiaoji-api-difc.onrender.com"
 private const val PUSH_PREFS = "xia_xiao_ji_local"
@@ -24,7 +25,16 @@ private const val PUSH_TOKEN_KEY = "fcm_device_token"
 private const val CALL_CHANNEL_ID = "incoming_calls_v2"
 private const val MESSAGE_CHANNEL_ID = "chat_messages_v2"
 
+data class PendingCallNotification(
+    val callId: String,
+    val conversationId: String,
+    val callerName: String,
+    val mediaType: String,
+    val callerId: String
+)
+
 object PushNotifications {
+    val pendingIncomingCall = MutableStateFlow<PendingCallNotification?>(null)
     const val PREF_APP_FOREGROUND = "push_app_foreground"
     const val PREF_ACTIVE_CONVERSATION = "push_active_conversation_id"
     const val PREF_OPEN_CONVERSATION = "push_open_conversation_id"
@@ -148,30 +158,40 @@ class XiaXiaoJiMessagingService : FirebaseMessagingService() {
             )
         }
 
+        val callerName = data["callerName"].orEmpty().ifBlank { "好友" }
+        val mediaType = data["mediaType"].orEmpty().ifBlank { "AUDIO" }
+        val callerId = data["callerId"].orEmpty()
         val openApp = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra("incoming_call_notification", true)
             putExtra("incoming_call_id", callId)
             putExtra("incoming_conversation_id", conversationId)
+            putExtra("incoming_caller_name", callerName)
+            putExtra("incoming_media_type", mediaType)
+            putExtra("incoming_caller_id", callerId)
         }
         val pendingIntent = PendingIntent.getActivity(
             this, callId.hashCode(), openApp,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val callerName = data["callerName"].orEmpty().ifBlank { "好友" }
-        val mediaLabel = if (data["mediaType"] == "VIDEO") "视频来电" else "语音来电"
-        val notification = NotificationCompat.Builder(this, CALL_CHANNEL_ID)
+        val mediaLabel = if (mediaType == "VIDEO") "视频来电" else "语音来电"
+        val notificationBuilder = NotificationCompat.Builder(this, CALL_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.sym_call_incoming)
             .setContentTitle(callerName + " 邀请你通话")
             .setContentText(mediaLabel)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setFullScreenIntent(pendingIntent, true)
             .setTimeoutAfter(45_000L)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
+
+        // Android 14+ may withhold full-screen intent access. Keep a high-priority
+        // heads-up notification as the fallback instead of assuming permission.
+        if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) {
+            notificationBuilder.setFullScreenIntent(pendingIntent, true)
+        }
+        val notification = notificationBuilder.build()
         runCatching { NotificationManagerCompat.from(this).notify(callId.hashCode(), notification) }
     }
 
