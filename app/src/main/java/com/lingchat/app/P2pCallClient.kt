@@ -29,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -992,7 +993,7 @@ private fun WebRtcVideoSurface(
         factory = { viewContext ->
             // Mirror LiveKit's Compose renderer hierarchy: FrameLayout owns a full-size
             // TextureView child, rather than using TextureView as the AndroidView root.
-            android.widget.FrameLayout(viewContext).apply {
+            val container = android.widget.FrameLayout(viewContext).apply {
                 clipChildren = true
                 clipToPadding = true
                 val videoView = TextureViewRenderer(viewContext).apply {
@@ -1015,8 +1016,9 @@ private fun WebRtcVideoSurface(
                     )
                 )
             }
+            container
         },
-        update = { container ->
+        update = { container: android.widget.FrameLayout ->
             (container.getChildAt(0) as? TextureViewRenderer)?.let { view ->
                 view.setMirror(mirror)
                 view.setScalingType(scalingType)
