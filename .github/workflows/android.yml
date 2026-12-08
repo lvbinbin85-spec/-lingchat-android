@@ -30,7 +30,7 @@ jobs:
             echo "Android SDK Manager not found"
             exit 1
           fi
-          yes | "$SDKMANAGER" --licenses >/dev/null
+          printf 'y\n%.0s' {1..100} | "$SDKMANAGER" --licenses >/dev/null
           "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0"
       - name: Add Firebase Android configuration when configured
         env:
@@ -81,7 +81,7 @@ jobs:
             echo "Android SDK Manager not found"
             exit 1
           fi
-          yes | "$SDKMANAGER" --licenses >/dev/null
+          printf 'y\n%.0s' {1..100} | "$SDKMANAGER" --licenses >/dev/null
           "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0"
       - name: Add Firebase Android configuration when configured
         env:
