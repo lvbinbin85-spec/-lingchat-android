@@ -327,6 +327,25 @@ jobs:
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"fileName":"test.png","contentType":"image/png","size":100}')
           test "$media_status" = "503"
           jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/media-response.json
+
+          # New media policy accepts common video MIME types up to exactly 100 MiB.
+          # With storage intentionally unconfigured in CI, a valid request reaches
+          # the expected fail-closed 503 rather than being rejected by validation.
+          video_media_status=$(curl --silent --output /tmp/video-media-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/media/upload-url \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d '{"fileName":"test.mp4","contentType":"video/mp4","size":20971519}')
+          test "$video_media_status" = "503"
+          jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/video-media-response.json
+          max_video_status=$(curl --silent --output /tmp/max-video-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/media/upload-url \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d '{"fileName":"test.mp4","contentType":"video/mp4","size":104857600}')
+          test "$max_video_status" = "503"
+          jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/max-video-response.json
+          oversized_video_status=$(curl --silent --output /tmp/oversized-video-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/media/upload-url \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d '{"fileName":"too-large.mp4","contentType":"video/mp4","size":104857601}')
+          test "$oversized_video_status" = "400"
+          jq -e '.error == "INVALID_MEDIA"' /tmp/oversized-video-response.json
           video_status=$(curl --silent --output /tmp/video-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/ai/video \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"prompt":"测试视频生成","duration":5,"aspectRatio":"16:9"}')
           test "$video_status" = "503"
