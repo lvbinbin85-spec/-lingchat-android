@@ -1,7 +1,9 @@
 package com.lingchat.app
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.BackHandler
@@ -719,6 +721,12 @@ internal fun P2pCallScreen(
         if (mediaType == "VIDEO") arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
         else arrayOf(Manifest.permission.RECORD_AUDIO)
     }
+    // Android 17 gates Wi-Fi/Ethernet LAN peer connections behind a runtime permission.
+    // Keep it optional: public STUN/TURN paths should still be attempted when declined.
+    val requestedPermissions = remember(mediaType) {
+        if (Build.VERSION.SDK_INT >= 37) requiredPermissions + "android.permission.ACCESS_LOCAL_NETWORK"
+        else requiredPermissions
+    }
     var permissionsGranted by remember(callId) { mutableStateOf(false) }
     var permissionMessage by remember(callId) { mutableStateOf("通话需要麦克风权限") }
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -727,11 +735,17 @@ internal fun P2pCallScreen(
         permissionsGranted = requiredPermissions.all {
             result[it] == true || ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
         }
-        if (!permissionsGranted) permissionMessage = "未获得麦克风或摄像头权限，请在系统设置中允许后重试"
+        if (!permissionsGranted) {
+            permissionMessage = "未获得麦克风或摄像头权限，请在系统设置中允许后重试"
+        } else if (Build.VERSION.SDK_INT >= 37 &&
+            ContextCompat.checkSelfPermission(context, "android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED
+        ) {
+            permissionMessage = "本地网络权限未开启，将优先尝试公网连接；同一 Wi-Fi 下的直连可能受限"
+        }
     }
     LaunchedEffect(callId, callAccepted) {
         if (!callAccepted) return@LaunchedEffect
-        val missing = requiredPermissions.filter {
+        val missing = requestedPermissions.filter {
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty()) permissionsGranted = true else permissionLauncher.launch(missing.toTypedArray())
@@ -765,6 +779,20 @@ internal fun P2pCallScreen(
     }
     LaunchedEffect(callAccepted) {
         connectionState = if (callAccepted) "正在初始化点对点通话…" else "正在呼叫，等待对方接听…"
+    }
+    LaunchedEffect(callId, callAccepted, permissionsGranted, mediaType, title) {
+        val serviceIntent = Intent(context, CallForegroundService::class.java)
+        if (callAccepted && permissionsGranted) {
+            serviceIntent.putExtra(CallForegroundService.EXTRA_TITLE, title)
+            serviceIntent.putExtra(CallForegroundService.EXTRA_MEDIA_TYPE, mediaType)
+            runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
+                .onFailure { connectionState = "后台通话服务启动失败：${it.message ?: "未知错误"}" }
+        } else {
+            context.stopService(serviceIntent)
+        }
+    }
+    DisposableEffect(callId) {
+        onDispose { context.stopService(Intent(context, CallForegroundService::class.java)) }
     }
     BackHandler { onEnd() }
     DisposableEffect(client) {
@@ -801,7 +829,7 @@ internal fun P2pCallScreen(
             ) {
                 Text("需要通话权限", color = CallText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                 Text(permissionMessage, color = CallSub, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp))
-                Button(onClick = { permissionLauncher.launch(requiredPermissions) }, modifier = Modifier.padding(top = 20.dp)) { Text("重新授权") }
+                Button(onClick = { permissionLauncher.launch(requestedPermissions) }, modifier = Modifier.padding(top = 20.dp)) { Text("重新授权") }
                 FilledTonalButton(onClick = onEnd, modifier = Modifier.padding(top = 8.dp)) { Text("结束通话") }
             }
         }
