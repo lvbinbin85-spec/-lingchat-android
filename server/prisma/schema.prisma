@@ -16,6 +16,7 @@ enum FriendRequestStatus {
 enum MessageType {
   TEXT
   IMAGE
+  VIDEO
   VOICE
   FILE
   SYSTEM
@@ -42,6 +43,7 @@ model User {
   favorites              Favorite[]
   videoGenerationJobs    VideoGenerationJob[]
   pushDevices            PushDevice[]
+  messageDeletions       MessageDeletion[]
 }
 
 model FriendRequest {
@@ -111,9 +113,21 @@ model Message {
   createdAt      DateTime     @default(now())
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User         @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  deletions      MessageDeletion[]
 
   @@index([conversationId, createdAt])
   @@index([senderId, createdAt])
+}
+
+model MessageDeletion {
+  messageId String
+  userId    String
+  deletedAt DateTime @default(now())
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId])
+  @@index([userId, deletedAt])
 }
 
 model Moment {

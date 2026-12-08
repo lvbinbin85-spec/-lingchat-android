@@ -123,6 +123,36 @@ jobs:
           curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations" \
             -H "Authorization: Bearer $second_token" | jq --arg id "$conversation_id" -e 'any(.conversations[]; .id == $id and .unreadCount == 0)'
 
+          # Regression guard: API and PostgreSQL enum both accept VIDEO messages.
+          video_message=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d '{"content":"[[media:users/first/video.mp4|video.mp4]]","type":"VIDEO"}')
+          printf '%s' "$video_message" | jq -e '.message.type == "VIDEO"'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $second_token" | jq -e 'any(.messages[]; .type == "VIDEO" and (.content | contains("video.mp4")))'
+
+          # "Delete" on one account is a persistent per-user hide, not a local
+          # list edit and not a global recall for the other conversation member.
+          hidden_one=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d '{"content":"message-hide-regression-one"}')
+          hidden_one_id=$(printf '%s' "$hidden_one" | jq -r '.message.id')
+          hidden_two=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d '{"content":"message-hide-regression-two"}')
+          hidden_two_id=$(printf '%s' "$hidden_two" | jq -r '.message.id')
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/messages/hide \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg a "$hidden_one_id" --arg b "$hidden_two_id" '{messageIds:[$a,$b]}')" | jq -e '.ok == true and .hiddenCount == 2'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $first_token" | jq --arg a "$hidden_one_id" --arg b "$hidden_two_id" -e 'all(.messages[]; .id != $a and .id != $b)'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $second_token" | jq --arg a "$hidden_one_id" --arg b "$hidden_two_id" -e 'any(.messages[]; .id == $a) and any(.messages[]; .id == $b)'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/messages/search?q=message-hide-regression" \
+            -H "Authorization: Bearer $first_token" | jq -e '.results | length == 0'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/messages/search?q=message-hide-regression" \
+            -H "Authorization: Bearer $second_token" | jq -e '.results | length == 2'
+
           echo "FIRST_TOKEN=$first_token" >> "$GITHUB_ENV"
           echo "FIRST_ID=$first_id" >> "$GITHUB_ENV"
           echo "SECOND_TOKEN=$second_token" >> "$GITHUB_ENV"
@@ -297,6 +327,25 @@ jobs:
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"fileName":"test.png","contentType":"image/png","size":100}')
           test "$media_status" = "503"
           jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/media-response.json
+
+          # New media policy accepts common video MIME types up to exactly 100 MiB.
+          # With storage intentionally unconfigured in CI, a valid request reaches
+          # the expected fail-closed 503 rather than being rejected by validation.
+          video_media_status=$(curl --silent --output /tmp/video-media-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/media/upload-url \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d '{"fileName":"test.mp4","contentType":"video/mp4","size":20971519}')
+          test "$video_media_status" = "503"
+          jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/video-media-response.json
+          max_video_status=$(curl --silent --output /tmp/max-video-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/media/upload-url \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d '{"fileName":"test.mp4","contentType":"video/mp4","size":104857600}')
+          test "$max_video_status" = "503"
+          jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/max-video-response.json
+          oversized_video_status=$(curl --silent --output /tmp/oversized-video-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/media/upload-url \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d '{"fileName":"too-large.mp4","contentType":"video/mp4","size":104857601}')
+          test "$oversized_video_status" = "400"
+          jq -e '.error == "INVALID_MEDIA"' /tmp/oversized-video-response.json
           video_status=$(curl --silent --output /tmp/video-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/ai/video \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"prompt":"测试视频生成","duration":5,"aspectRatio":"16:9"}')
           test "$video_status" = "503"
@@ -406,6 +455,19 @@ jobs:
             callee.close();
           }
           NODE
+          # The WebSocket hangup must end the persisted call even if the client-side
+          # HTTP /end request never makes it to the API.
+          for attempt in $(seq 1 20); do
+            active_after_hangup=$(curl --fail --silent --show-error http://127.0.0.1:8081/v1/calls/active -H "Authorization: Bearer $second_token")
+            if printf "%s" "$active_after_hangup" | jq -e '.call == null' > /dev/null; then break; fi
+            sleep 0.25
+          done
+          printf "%s" "$active_after_hangup" | jq -e '.call == null'
+          # Create a fresh accepted call for the independent process-restart recovery test.
+          call=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/calls -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "$(jq -nc --arg id "$conversation_id" '{conversationId:$id,mediaType:"AUDIO"}')")
+          call_id=$(printf "%s" "$call" | jq -r .callId)
+          accepted=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$call_id/accept" -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d "{}")
+          printf "%s" "$accepted" | jq -e '.transport == "P2P" and .participantCount == 2'
           # Restart the API process to prove active call state survives a server restart.
           kill "$api_pid"
           wait "$api_pid" 2>/dev/null || true
@@ -536,6 +598,33 @@ jobs:
             -H "Authorization: Bearer $SECOND_TOKEN" | jq --arg id "$CONVERSATION_ID" -e 'any(.conversations[]; .id == $id)'
           curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
             -H "Authorization: Bearer $SECOND_TOKEN" | jq -e '.messages | length > 0'
+
+          # Recreating a direct chat after deleting it for one account must
+          # reuse the friend's remaining conversation, not create a duplicate.
+          reopened=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/conversations \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg id "$SECOND_ID" '{participantIds:[$id]}')")
+          reopened_id=$(printf '%s' "$reopened" | jq -r '.conversation.id')
+          test "$reopened_id" = "$CONVERSATION_ID"
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq --arg id "$CONVERSATION_ID" -e '([.conversations[] | select(.id == $id)] | length) == 1 and ([.conversations[] | select(.id == $id)][0].messages | length) == 0'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.messages | length == 0'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
+            -H "Authorization: Bearer $SECOND_TOKEN" | jq -e '.messages | length >= 2'
+          search_q=$(jq -rn --arg q "两台账号" '$q | @uri')
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/messages/search?q=$search_q" \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.results | length == 0'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/messages/search?q=$search_q" \
+            -H "Authorization: Bearer $SECOND_TOKEN" | jq -e '.results | length > 0'
+
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d '{"content":"重新联系后的新消息"}' | jq -e '.message.content == "重新联系后的新消息"'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.messages | length == 1 and .[0].content == "重新联系后的新消息"'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
+            -H "Authorization: Bearer $SECOND_TOKEN" | jq -e 'any(.messages[]; .content == "重新联系后的新消息")'
       - name: Build deployment Docker image
         run: docker build -t xiaxiaoji-api:ci .
       - name: Report API log on failure

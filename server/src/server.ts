@@ -8,7 +8,7 @@ import bcrypt from "bcryptjs";
 import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
-import { createHash, createHmac, createSign } from "node:crypto";
+import { createHash, createHmac, createSign, createPrivateKey } from "node:crypto";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AccessToken } from "livekit-server-sdk";
@@ -76,12 +76,38 @@ let firebaseAccessToken: string | null = null;
 let firebaseAccessTokenExpiresAt = 0;
 
 function getFirebaseServiceAccount(): FirebaseServiceAccount | null {
-  const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-  if (!raw) return null;
+  const direct = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  const encoded = process.env.FIREBASE_SERVICE_ACCOUNT_JSON_BASE64?.trim();
+  const raw = direct || (encoded ? Buffer.from(encoded, "base64").toString("utf8") : "");
+  if (!raw.trim()) return null;
   try {
-    const value = JSON.parse(raw) as Partial<FirebaseServiceAccount>;
-    if (!value.project_id || !value.client_email || !value.private_key) return null;
-    return value as FirebaseServiceAccount;
+    let parsed: unknown = JSON.parse(raw.trim());
+    if (typeof parsed === "string") parsed = JSON.parse(parsed);
+    if (!parsed || typeof parsed !== "object") return null;
+    const value = parsed as Partial<FirebaseServiceAccount>;
+    if (typeof value.project_id !== "string" || !value.project_id ||
+        typeof value.client_email !== "string" || !value.client_email ||
+        typeof value.private_key !== "string" || !value.private_key) return null;
+
+    // Normalize PEMs copied into a single-line Render secret. Accept both
+    // normal JSON newlines and over-escaped \\n sequences; never log the key.
+    let privateKey = value.private_key.trim();
+    if (privateKey.startsWith('"') && privateKey.endsWith('"')) {
+      privateKey = privateKey.slice(1, -1);
+    }
+    privateKey = privateKey
+      .replace(/\\+r\\+n/g, "\n")
+      .replace(/\\+n/g, "\n")
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n");
+    if (!privateKey.includes("-----BEGIN")) {
+      const decoded = Buffer.from(privateKey, "base64").toString("utf8").trim();
+      if (decoded.startsWith("-----BEGIN")) privateKey = decoded;
+    }
+
+    const parsedKey = createPrivateKey(privateKey);
+    if (parsedKey.asymmetricKeyType !== "rsa") return null;
+    return { ...value, private_key: privateKey } as FirebaseServiceAccount;
   } catch {
     return null;
   }
@@ -102,9 +128,17 @@ async function getFirebaseAccessToken(account: FirebaseServiceAccount) {
     iat: now,
     exp: now + 3600
   });
+  // Parse the normalized service-account PEM once per token refresh. Using
+  // a KeyObject also makes malformed/unsupported credentials fail here rather
+  // than later in the HTTP request path, without ever logging key material.
+  const privateKey = createPrivateKey(account.private_key);
+  if (privateKey.asymmetricKeyType !== "rsa") {
+    throw new Error("FIREBASE_SERVICE_ACCOUNT_KEY_MUST_BE_RSA");
+  }
   const signer = createSign("RSA-SHA256");
   signer.update(unsigned);
-  const assertion = unsigned + "." + signer.sign(account.private_key.replace(/\\n/g, "\n"), "base64url");
+  signer.end();
+  const assertion = unsigned + "." + signer.sign(privateKey, "base64url");
   const response = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -738,6 +772,21 @@ async function clearRtcCall(callId: string) {
   const cloudflareTimeout = cloudflareCallTimeouts.get(callId);
   if (cloudflareTimeout) clearTimeout(cloudflareTimeout);
   cloudflareCallTimeouts.delete(callId);
+
+  // A call is no longer allowed to relay signaling once its durable state is
+  // ended, regardless of whether it ended through REST, WebSocket, timeout,
+  // or the Cloudflare cost-control switch.
+  rtcSignalPending.delete(callId);
+  const signalingSockets = rtcSignalSockets.get(callId);
+  rtcSignalSockets.delete(callId);
+  for (const entry of signalingSockets ?? []) {
+    try {
+      if (entry.socket.readyState === 1 || entry.socket.readyState === 0) {
+        entry.socket.close(1000, "Call ended");
+      }
+    } catch {}
+  }
+
   activeRtcCalls.delete(callId);
   await prisma.rtcCall.updateMany({
     where: { callId, status: { in: ["RINGING", "ACCEPTED"] } },
@@ -1176,15 +1225,60 @@ app.post("/v1/conversations", async (request, reply) => {
     where: { blocked: true, OR: others.map((id) => ({ ownerId: userId, friendId: id })).concat(others.map((id) => ({ ownerId: id, friendId: userId }))) }
   });
   if (blocked) return reply.code(403).send({ error: "BLOCKED_CONTACT", message: "你或对方已屏蔽此联系人，无法创建会话。" });
-  const conversation = await prisma.conversation.create({
-    data: {
-      title: parsed.data.title,
-      isGroup: participantIds.length > 2,
-      members: { create: participantIds.map((memberId) => ({ userId: memberId, role: memberId === userId ? "ADMIN" : "MEMBER" })) }
-    },
-    include: {
-      members: { include: { user: { select: { id: true, displayName: true, avatarUrl: true } } } }
+  const conversation = await prisma.$transaction(async (tx) => {
+    if (participantIds.length === 2 && others.length === 1) {
+      // Serialize creation/re-entry for this exact friend pair so simultaneous
+      // taps cannot create multiple direct conversations.
+      const directPairLockKey = [...participantIds].sort().join(":");
+      const lockUserId = [...participantIds].sort()[0];
+      await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "User" WHERE "id" = ${lockUserId} FOR UPDATE`;
+
+      // A direct conversation may still exist for the friend after the current
+      // user deleted it from their own list. Reuse that row instead of creating
+      // a duplicate chat on the friend's account.
+      const existing = await tx.conversation.findFirst({
+        where: {
+          isGroup: false,
+          members: {
+            some: { userId: others[0] },
+            every: { userId: { in: participantIds } }
+          }
+        },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }]
+      });
+      if (existing) {
+        // Rejoining creates a fresh membership boundary. The user's previous
+        // chat history stays hidden to them, while the other participant keeps
+        // their existing history in this same conversation.
+        await tx.conversationMember.upsert({
+          where: { conversationId_userId: { conversationId: existing.id, userId } },
+          create: {
+            conversationId: existing.id,
+            userId,
+            role: "MEMBER",
+            joinedAt: new Date()
+          },
+          update: {}
+        });
+        return tx.conversation.findUniqueOrThrow({
+          where: { id: existing.id },
+          include: {
+            members: { include: { user: { select: { id: true, displayName: true, avatarUrl: true } } } }
+          }
+        });
+      }
     }
+
+    return tx.conversation.create({
+      data: {
+        title: parsed.data.title,
+        isGroup: participantIds.length > 2,
+        members: { create: participantIds.map((memberId) => ({ userId: memberId, role: memberId === userId ? "ADMIN" : "MEMBER" })) }
+      },
+      include: {
+        members: { include: { user: { select: { id: true, displayName: true, avatarUrl: true } } } }
+      }
+    });
   });
   return reply.code(201).send({ conversation });
 });
@@ -1196,22 +1290,34 @@ app.get("/v1/conversations", async (request, reply) => {
     where: { members: { some: { userId } } },
     include: {
       members: { include: { user: { select: { id: true, displayName: true, avatarUrl: true } } } },
-      messages: { orderBy: { createdAt: "desc" }, take: 1 }
+      messages: {
+        where: { deletions: { none: { userId } } },
+        orderBy: { createdAt: "desc" },
+        take: 1
+      }
     },
     orderBy: { updatedAt: "desc" },
     take: 100
   });
   const withUnreadCounts = await Promise.all(conversations.map(async (conversation) => {
     const currentMember = conversation.members.find((member) => member.userId === userId);
-    const readBoundary = currentMember?.lastReadAt ?? currentMember?.joinedAt;
+    const readBoundary = currentMember
+      ? new Date(Math.max(currentMember.joinedAt.getTime(), currentMember.lastReadAt?.getTime() ?? 0))
+      : null;
     const unreadCount = await prisma.message.count({
       where: {
         conversationId: conversation.id,
         senderId: { not: userId },
+        deletions: { none: { userId } },
         ...(readBoundary ? { createdAt: { gte: readBoundary } } : {})
       }
     });
-    return { ...conversation, unreadCount };
+    // The latest message may predate a user's re-entry. Do not leak its
+    // preview back into a chat they deliberately deleted for themselves.
+    const visibleMessages = currentMember
+      ? conversation.messages.filter((message) => message.createdAt >= currentMember.joinedAt)
+      : [];
+    return { ...conversation, messages: visibleMessages, unreadCount };
   }));
   return { conversations: withUnreadCounts };
 });
@@ -1262,6 +1368,41 @@ app.delete("/v1/conversations/:conversationId", async (request, reply) => {
   return result;
 });
 
+app.post("/v1/messages/hide", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = z.object({
+    messageIds: z.array(z.string().min(1).max(128)).min(1).max(100)
+  }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_MESSAGE_IDS" });
+
+  const messageIds = [...new Set(parsed.data.messageIds)];
+  const messages = await prisma.message.findMany({
+    where: { id: { in: messageIds } },
+    select: { id: true, conversationId: true }
+  });
+  if (messages.length !== messageIds.length) return reply.code(404).send({ error: "MESSAGE_NOT_FOUND" });
+
+  const memberships = await prisma.conversationMember.findMany({
+    where: {
+      userId,
+      conversationId: { in: [...new Set(messages.map((message) => message.conversationId))] }
+    },
+    select: { conversationId: true }
+  });
+  const allowedConversationIds = new Set(memberships.map((membership) => membership.conversationId));
+  if (messages.some((message) => !allowedConversationIds.has(message.conversationId))) {
+    return reply.code(403).send({ error: "NOT_A_MESSAGE_RECIPIENT" });
+  }
+
+  await prisma.messageDeletion.createMany({
+    data: messages.map((message) => ({ messageId: message.id, userId })),
+    skipDuplicates: true
+  });
+  sendRealtimeEvent(userId, { type: "message.hidden", messageIds });
+  return { ok: true, deletedForMe: true, hiddenCount: messageIds.length };
+});
+
 app.get("/v1/conversations/:conversationId/messages", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
@@ -1279,7 +1420,11 @@ app.get("/v1/conversations/:conversationId/messages", async (request, reply) => 
   const messages = await prisma.message.findMany({
     where: {
       conversationId,
-      ...(query.before ? { createdAt: { lt: new Date(query.before) } } : {})
+      createdAt: {
+        gte: member.joinedAt,
+        ...(query.before ? { lt: new Date(query.before) } : {})
+      },
+      deletions: { none: { userId } }
     },
     include: { sender: { select: { id: true, displayName: true } } },
     orderBy: { createdAt: "desc" },
@@ -1302,11 +1447,20 @@ app.get("/v1/messages/search", async (request, reply) => {
   if (!userId) return;
   const query = z.string().trim().min(1).max(100).safeParse((request.query as { q?: string }).q ?? "");
   if (!query.success) return reply.code(400).send({ error: "INVALID_SEARCH", message: "请输入 1 到 100 个字符的搜索内容。" });
+  const memberships = await prisma.conversationMember.findMany({
+    where: { userId },
+    select: { conversationId: true, joinedAt: true }
+  });
+  if (memberships.length === 0) return { results: [] };
   const messages = await prisma.message.findMany({
     where: {
       content: { contains: query.data, mode: "insensitive" },
       recalledAt: null,
-      conversation: { members: { some: { userId } } }
+      deletions: { none: { userId } },
+      OR: memberships.map((membership) => ({
+        conversationId: membership.conversationId,
+        createdAt: { gte: membership.joinedAt }
+      }))
     },
     include: {
       sender: { select: { id: true, displayName: true } },
@@ -1368,7 +1522,7 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
   const conversationId = (request.params as { conversationId: string }).conversationId;
   const parsed = z.object({
     content: z.string().trim().min(1).max(10000),
-    type: z.enum(["TEXT", "IMAGE", "VOICE", "FILE"]).default("TEXT")
+    type: z.enum(["TEXT", "IMAGE", "VIDEO", "VOICE", "FILE"]).default("TEXT")
   }).safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
   const member = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId } } });
@@ -2093,10 +2247,20 @@ app.get("/ws/:callId", { websocket: true }, (socket, request) => {
 
     if (input.type === "hangup") {
       rtcSignalPending.delete(callId);
+      const currentCall = activeRtcCalls.get(callId);
+      if (currentCall) {
+        notifyRtcCallEnded(currentCall, "hangup");
+      }
       for (const entry of [...(rtcSignalSockets.get(callId) ?? [])]) {
         try { entry.socket.close(1000, "Call ended"); } catch {}
       }
       rtcSignalSockets.delete(callId);
+      // The signaling hangup is itself an authoritative end-of-call signal.
+      // Do not depend only on a second HTTP request from a client that may be
+      // backgrounded, killed, or disconnected immediately after sending it.
+      void clearRtcCall(callId).catch((error) => {
+        app.log.error({ error, callId }, "Failed to persist P2P signaling hangup");
+      });
     }
   });
 
@@ -2503,6 +2667,7 @@ app.get("/v1/media/download", async (request, reply) => {
   const message = await prisma.message.findFirst({
     where: {
       content: { contains: query.data },
+      deletions: { none: { userId } },
       conversation: { members: { some: { userId } } }
     }
   });
@@ -2534,6 +2699,7 @@ app.get("/v1/media/download-url", async (request, reply) => {
   const message = await prisma.message.findFirst({
     where: {
       content: { contains: query.data },
+      deletions: { none: { userId } },
       conversation: { members: { some: { userId } } }
     }
   });

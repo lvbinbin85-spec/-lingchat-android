@@ -220,8 +220,11 @@ private fun mergeChatMessages(existing: List<ChatMessage>, incoming: List<ChatMe
             continue
         }
         val optimistic = if (message.fromMe) merged.indexOfFirst {
+            val sameAttachment = !message.attachmentKey.isNullOrBlank() &&
+                it.attachmentKey == message.attachmentKey
             it.fromMe && it.id?.startsWith("local-") == true &&
-                it.text == message.text && it.type == message.type &&
+                it.type == message.type &&
+                (sameAttachment || it.text == message.text) &&
                 it.deliveryStatus in setOf("SENDING", "FAILED")
         } else -1
         if (optimistic >= 0) merged[optimistic] = message.copy(deliveryStatus = "SENT")
@@ -735,7 +738,7 @@ private fun XiaXiaoJiApp() {
                     handler.post {
                         if (!disposed && foreground) {
                             realtimeEvents.tryEmit(text)
-                            if (eventType in setOf("message.created", "message.recalled", "conversation.read")) {
+                            if (eventType in setOf("message.created", "message.recalled", "message.hidden", "conversation.read")) {
                                 scope.launch { refreshCloudConversations() }
                             }
                         }
@@ -3325,75 +3328,6 @@ private fun ChatScreen(
             }.getOrNull()
         }
     }
-    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null && !uploading) {
-            scope.launch {
-                uploading = true
-                var pendingLocalId: String? = null
-                var pendingText = ""
-                try {
-                    val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                    val fileName = uri.lastPathSegment?.substringAfterLast("/")?.take(100)?.ifBlank { "attachment" } ?: "attachment"
-                    val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("无法读取所选文件") }
-                    if (bytes.isEmpty() || bytes.size > 100 * 1024 * 1024) throw IllegalStateException("文件为空或超过 100MB")
-                    val allowed = setOf("image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif", "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "video/mp4", "video/quicktime", "video/webm", "video/3gpp", "video/3gpp2", "video/x-matroska", "application/pdf", "text/plain")
-                    if (mime !in allowed) throw IllegalStateException("暂不支持该文件格式")
-                    val signed = cloudRequest("/v1/media/upload-url", session.accessToken, "POST", JSONObject().put("fileName", fileName).put("contentType", mime).put("size", bytes.size))
-                    val uploadUrl = signed.getString("uploadUrl")
-                    val key = signed.getString("key")
-                    withContext(Dispatchers.IO) {
-                        val connection = java.net.URL(uploadUrl).openConnection() as java.net.HttpURLConnection
-                        try {
-                            connection.requestMethod = "PUT"
-                            connection.connectTimeout = 20000
-                            connection.readTimeout = 30000
-                            connection.doOutput = true
-                            connection.setRequestProperty("Content-Type", mime)
-                            connection.setFixedLengthStreamingMode(bytes.size)
-                            connection.outputStream.use { it.write(bytes) }
-                            if (connection.responseCode !in 200..299) throw IllegalStateException("文件上传失败")
-                        } finally { connection.disconnect() }
-                    }
-                    val kind = when {
-                        mime.startsWith("image/") -> "IMAGE"
-                        mime.startsWith("video/") -> "VIDEO"
-                        mime.startsWith("audio/") -> "VOICE"
-                        else -> "FILE"
-                    }
-                    val label = when (kind) { "IMAGE" -> "图片"; "VOICE" -> "语音"; else -> "文件" }
-                    val messageText = "$label：$fileName"
-                    pendingText = messageText
-                    val storedContent = "[[media:$key|$fileName]]"
-                    val localId = "local-file-" + java.util.UUID.randomUUID().toString()
-                    pendingLocalId = localId
-                    val optimistic = messages + ChatMessage(messageText, true, "刚刚", localId, kind, key, "SENDING")
-                    messages = optimistic
-                    onSend(messageText, optimistic)
-                    val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST", JSONObject().put("content", storedContent).put("type", kind))
-                    val item = response.optJSONObject("message")
-                    val serverId = item?.optString("id")?.takeIf { it.isNotBlank() && it != "null" }
-                        ?: throw IllegalStateException("服务器未返回消息编号")
-                    val confirmed = messages.map { current ->
-                        if (current.id == localId) current.copy(id = serverId, deliveryStatus = "SENT", readRecipientCount = item.optInt("readRecipientCount"))
-                        else current
-                    }
-                    messages = mergeChatMessages(confirmed, emptyList())
-                    onSend(messageText, messages)
-                    chatError = "附件已上传并发送"
-                } catch (e: Exception) {
-                    val failedId = pendingLocalId
-                    if (failedId != null) {
-                        val failed = messages.map { item ->
-                            if (item.id == failedId) item.copy(deliveryStatus = "FAILED") else item
-                        }
-                        messages = failed
-                        onSend(pendingText, failed)
-                    }
-                    chatError = e.message ?: "附件发送失败"
-                } finally { uploading = false }
-            }
-        }
-    }
     fun finishVoiceRecording(cancel: Boolean = false, convertToText: Boolean = false) {
         if (!isRecording) return
         val duration = ((System.currentTimeMillis() - recordingStartedAt) / 1000L).toInt().coerceAtLeast(1)
@@ -3524,6 +3458,17 @@ private fun ChatScreen(
                 cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject())
                 return@collect
             }
+            if (eventType == "message.hidden") {
+                val hidden = event.optJSONArray("messageIds") ?: JSONArray()
+                val hiddenIds = (0 until hidden.length()).mapNotNull { index ->
+                    hidden.optString(index).takeIf { it.isNotBlank() }
+                }.toSet()
+                if (hiddenIds.isNotEmpty()) {
+                    messages = messages.filterNot { it.id in hiddenIds }
+                    onMessagesLoaded(messages)
+                }
+                return@collect
+            }
             if (eventType == "conversation.read") {
                 if (event.optString("conversationId") != conversation.id || event.optString("userId") == session.userId) return@collect
                 val refreshed = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken)
@@ -3617,6 +3562,25 @@ private fun ChatScreen(
         }
     }
     fun messageStableId(message: ChatMessage): String = message.id ?: "local-${message.hashCode()}"
+    suspend fun hideMessagesForMe(targets: List<ChatMessage>) {
+        if (targets.isEmpty()) return
+        val messageIds = targets.mapNotNull { message ->
+            message.id?.takeIf { it.isNotBlank() && !it.startsWith("local-") }
+        }.distinct()
+        if (messageIds.size != targets.size) {
+            throw IllegalStateException("所选消息中有内容尚未同步完成，请稍后再删除")
+        }
+        cloudRequest(
+            "/v1/messages/hide",
+            session.accessToken,
+            "POST",
+            JSONObject().put("messageIds", JSONArray(messageIds))
+        )
+        val hiddenKeys = targets.map(::messageStableId).toSet()
+        val remaining = messages.filterNot { messageStableId(it) in hiddenKeys }
+        messages = remaining
+        onMessagesLoaded(remaining)
+    }
     fun closeMessageMenu() {
         contextMessage = null
         contextMoreExpanded = false
@@ -3654,11 +3618,13 @@ private fun ChatScreen(
                 selectableMessageId = messageStableId(message)
                 chatError = "已进入文字选择模式，可拖动两端选择柄选中内容并复制"
             }
-            "delete" -> {
-                val remaining = messages.filterNot { messageStableId(it) == messageStableId(message) }
-                messages = remaining
-                onMessagesLoaded(remaining)
-                chatError = "已删除这条消息"
+            "delete" -> scope.launch {
+                try {
+                    hideMessagesForMe(listOf(message))
+                    chatError = "已从你的聊天记录中删除"
+                } catch (e: Exception) {
+                    chatError = e.message ?: "删除消息失败，请重试"
+                }
             }
             "multi" -> {
                 multiSelectMode = true
@@ -4038,12 +4004,17 @@ private fun ChatScreen(
             ) {
                 Text("已选择 ${selectedMessageIds.size} 条", color = Ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 TextButton(onClick = {
-                    val kept = messages.filterNot { (it.id ?: it.hashCode().toString()) in selectedMessageIds }
-                    messages = kept
-                    onMessagesLoaded(kept)
-                    selectedMessageIds = emptySet()
-                    multiSelectMode = false
-                    chatError = "已删除所选消息"
+                    val selected = messages.filter { messageStableId(it) in selectedMessageIds }
+                    scope.launch {
+                        try {
+                            hideMessagesForMe(selected)
+                            selectedMessageIds = emptySet()
+                            multiSelectMode = false
+                            chatError = "已从你的聊天记录中删除所选消息"
+                        } catch (e: Exception) {
+                            chatError = e.message ?: "删除消息失败，请重试"
+                        }
+                    }
                 }) { Text("删除", color = Color(0xFFFF8D8D)) }
                 TextButton(onClick = { selectedMessageIds = emptySet(); multiSelectMode = false }) { Text("取消") }
             }
@@ -5241,9 +5212,10 @@ private fun MessageBubble(
                 val digest = java.security.MessageDigest.getInstance("SHA-256")
                     .digest(key.toByteArray(Charsets.UTF_8))
                     .take(12).joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
-                val cacheFile = java.io.File(mediaContext.cacheDir, "chat-media-$digest.bin")
+                // Version the cache so any previously cached partial downloads are not reused.
+                val cacheFile = java.io.File(mediaContext.cacheDir, "chat-media-v2-$digest.bin")
                 if (!cacheFile.exists() || cacheFile.length() <= 0L) {
-                    val partialFile = java.io.File(mediaContext.cacheDir, "chat-media-$digest.part")
+                    val partialFile = java.io.File(mediaContext.cacheDir, "chat-media-v2-$digest.part")
                     partialFile.delete()
                     val encodedKey = java.net.URLEncoder.encode(key, "UTF-8")
                     val connection = (java.net.URL(API_BASE_URL + "/v1/media/download?key=" + encodedKey).openConnection() as java.net.HttpURLConnection)
@@ -5255,7 +5227,8 @@ private fun MessageBubble(
                         connection.setRequestProperty("Accept", if (message.type == "VIDEO") "video/*" else "image/*")
                         val code = connection.responseCode
                         if (code !in 200..299) throw IllegalStateException("媒体下载失败（HTTP $code）")
-                        if (connection.contentLengthLong > 100L * 1024L * 1024L) throw IllegalStateException("媒体超过 100MB，暂不支持预览")
+                        val expectedLength = connection.contentLengthLong
+                        if (expectedLength > 100L * 1024L * 1024L) throw IllegalStateException("媒体超过 100MB，暂不支持预览")
                         var received = 0L
                         connection.inputStream.use { input ->
                             partialFile.outputStream().use { output ->
@@ -5270,36 +5243,51 @@ private fun MessageBubble(
                             }
                         }
                         if (received <= 0L) throw IllegalStateException("媒体文件为空")
+                        if (expectedLength > 0L && received != expectedLength) {
+                            throw IllegalStateException("媒体下载不完整（收到 $received / $expectedLength 字节），请重试")
+                        }
                         if (!partialFile.renameTo(cacheFile)) {
                             partialFile.copyTo(cacheFile, overwrite = true)
                             partialFile.delete()
                         }
+                    } catch (error: Exception) {
+                        partialFile.delete()
+                        throw error
                     } finally {
                         connection.disconnect()
                     }
                 }
-                if (message.type == "IMAGE") {
-                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath, bounds)
-                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalStateException("图片格式无法识别")
-                    var sample = 1
-                    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1400) sample *= 2
-                    val options = android.graphics.BitmapFactory.Options().apply {
-                        inSampleSize = sample
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                try {
+                    if (message.type == "IMAGE") {
+                        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath, bounds)
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                            throw IllegalStateException("图片格式无法识别")
+                        }
+                        var sample = 1
+                        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1400) sample *= 2
+                        val options = android.graphics.BitmapFactory.Options().apply {
+                            inSampleSize = sample
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        val bitmap = android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath, options)
+                            ?: throw IllegalStateException("图片解码失败")
+                        Pair(bitmap, null as java.io.File?)
+                    } else {
+                        val retriever = android.media.MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(cacheFile.absolutePath)
+                            val frame = retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                ?: throw IllegalStateException("视频封面解码失败，请重试")
+                            Pair(frame, cacheFile)
+                        } finally {
+                            retriever.release()
+                        }
                     }
-                    val bitmap = android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath, options)
-                        ?: throw IllegalStateException("图片解码失败")
-                    Pair(bitmap, null as java.io.File?)
-                } else {
-                    val retriever = android.media.MediaMetadataRetriever()
-                    try {
-                        retriever.setDataSource(cacheFile.absolutePath)
-                        val frame = retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        Pair(frame, cacheFile)
-                    } finally {
-                        retriever.release()
-                    }
+                } catch (error: Exception) {
+                    // Do not keep a corrupt cached file; the next retry must fetch it again.
+                    cacheFile.delete()
+                    throw error
                 }
             }
             mediaPreviewBitmap = decoded.first
