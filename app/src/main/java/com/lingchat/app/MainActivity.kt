@@ -1175,7 +1175,7 @@ private fun XiaXiaoJiApp() {
         )
     }
     val availableUpdate = startupUpdate
-    if (availableUpdate != null && activeCall == null && incomingCall == null) {
+    if (availableUpdate != null && activeCall == null && incomingCall == null && detailTitle != "设置") {
         val mandatory = AppUpdatePolicy.requiresMandatoryUpdate(
             AppUpdateManager.installedVersion(context).versionCode,
             availableUpdate.minSupportedVersionCode
@@ -1193,7 +1193,7 @@ private fun XiaXiaoJiApp() {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    startupUpdate = null
+                    if (!mandatory) startupUpdate = null
                     activeChat = null
                     showGroupSettings = false
                     detailTitle = "设置"
