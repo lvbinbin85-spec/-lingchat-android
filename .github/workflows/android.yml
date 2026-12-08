@@ -46,6 +46,8 @@ jobs:
           fi
       - name: Compile Android app without packaging APK
         run: gradle --no-daemon :app:compileDebugKotlin
+      - name: Run Android update policy unit tests
+        run: gradle --no-daemon :app:testDebugUnitTest
       - name: Run Android lint checks
         run: |
           gradle --no-daemon :app:lintDebug || {
