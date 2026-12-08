@@ -6,6 +6,7 @@ import android.media.MediaRecorder
 import android.media.MediaPlayer
 import android.view.MotionEvent
 import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import android.os.Bundle
@@ -711,10 +712,22 @@ private fun XiaXiaoJiApp() {
             PushNotifications.registerCurrentToken(context, signedIn.accessToken) { registered, detail ->
                 pushRegistrationInFlight = false
                 if (!disposed && foreground) {
-                    syncMessage = if (registered) {
-                        "后台来电提醒设备已登记"
-                    } else {
-                        "后台来电提醒登记失败：${detail ?: "请检查 Firebase 配置和通知权限"}"
+                    val notificationsAllowed =
+                        (Build.VERSION.SDK_INT < 33 ||
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
+                            NotificationManagerCompat.from(context).areNotificationsEnabled()
+                    when {
+                        !registered -> {
+                            val message = "后台来电提醒登记失败：${detail ?: "请检查 Firebase 配置"}"
+                            syncMessage = message
+                            callNotice = message
+                        }
+                        !notificationsAllowed -> {
+                            val message = "设备已登记，但系统通知权限未开启，请允许夏小集发送通知"
+                            syncMessage = message
+                            callNotice = message
+                        }
+                        else -> syncMessage = "后台来电提醒设备已登记"
                     }
                 }
             }
