@@ -724,8 +724,11 @@ internal fun P2pCallScreen(
     // Android 17 gates Wi-Fi/Ethernet LAN peer connections behind a runtime permission.
     // Keep it optional: public STUN/TURN paths should still be attempted when declined.
     val requestedPermissions = remember(mediaType) {
-        if (Build.VERSION.SDK_INT >= 37) requiredPermissions + "android.permission.ACCESS_LOCAL_NETWORK"
-        else requiredPermissions
+        if (Build.VERSION.SDK_INT >= 37 && context.applicationInfo.targetSdkVersion >= 37) {
+            requiredPermissions + "android.permission.ACCESS_LOCAL_NETWORK"
+        } else {
+            requiredPermissions
+        }
     }
     var permissionsGranted by remember(callId) { mutableStateOf(false) }
     var permissionMessage by remember(callId) { mutableStateOf("通话需要麦克风权限") }
@@ -737,7 +740,7 @@ internal fun P2pCallScreen(
         }
         if (!permissionsGranted) {
             permissionMessage = "未获得麦克风或摄像头权限，请在系统设置中允许后重试"
-        } else if (Build.VERSION.SDK_INT >= 37 &&
+        } else if (Build.VERSION.SDK_INT >= 37 && context.applicationInfo.targetSdkVersion >= 37 &&
             ContextCompat.checkSelfPermission(context, "android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED
         ) {
             permissionMessage = "本地网络权限未开启，将优先尝试公网连接；同一 Wi-Fi 下的直连可能受限"
