@@ -625,6 +625,43 @@ jobs:
             -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.messages | length == 1 and .[0].content == "重新联系后的新消息"'
           curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
             -H "Authorization: Bearer $SECOND_TOKEN" | jq -e 'any(.messages[]; .content == "重新联系后的新消息")'
+      - name: Verify proxy-aware rate limiting and HTTP 429 responses
+        working-directory: server
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+          JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
+          API_GLOBAL_RATE_LIMIT_MAX: "2"
+          PORT: "8085"
+          HOST: 0.0.0.0
+        run: |
+          set -euo pipefail
+          npm start > /tmp/xiaxiaoji-rate-limit-api.log 2>&1 &
+          rate_api_pid=$!
+          trap "kill $rate_api_pid 2>/dev/null || true" EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8085/healthz > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:8085/healthz > /dev/null
+
+          # Two different forwarded client IPs must have independent buckets,
+          # even though both requests arrive through the same local proxy socket.
+          for attempt in 1 2; do
+            status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \
+              -H "X-Forwarded-For: 192.0.2.10" http://127.0.0.1:8085/healthz)
+            test "$status" = "200"
+          done
+          second_client_status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \
+            -H "X-Forwarded-For: 192.0.2.11" http://127.0.0.1:8085/healthz)
+          test "$second_client_status" = "200"
+
+          limited_status=$(curl --silent --show-error -D /tmp/xiaxiaoji-rate-limit-headers.txt \
+            -o /tmp/xiaxiaoji-rate-limit-body.json -w "%{http_code}" \
+            -H "X-Forwarded-For: 192.0.2.10" http://127.0.0.1:8085/healthz)
+          test "$limited_status" = "429"
+          jq -e '.error == "RATE_LIMITED"' /tmp/xiaxiaoji-rate-limit-body.json
+          grep -Eqi '^retry-after: [0-9]+' /tmp/xiaxiaoji-rate-limit-headers.txt
+          echo "Forwarded client IP buckets and HTTP 429/Retry-After behavior passed."
       - name: Build deployment Docker image
         run: docker build -t xiaxiaoji-api:ci .
       - name: Report API log on failure
