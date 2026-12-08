@@ -116,13 +116,13 @@ function inspectFirebaseServiceAccount(): { account: FirebaseServiceAccount | nu
   let privateKey = value.private_key.trim();
   if (privateKey.startsWith('"') && privateKey.endsWith('"')) {
     privateKey = privateKey.slice(1, -1);
-      }
-      privateKey = privateKey
-        .replace(/\\+r\\+n/g, "\n")
-        .replace(/\\+n/g, "\n")
-        .replace(/\r\n/g, "\n")
-        .replace(/\r/g, "\n");
-    if (!privateKey.includes("-----BEGIN")) {
+  }
+  privateKey = privateKey
+    .replace(/\\+r\\+n/g, "\n")
+    .replace(/\\+n/g, "\n")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+  if (!privateKey.includes("-----BEGIN")) {
     const decoded = Buffer.from(privateKey, "base64").toString("utf8").trim();
     if (decoded.startsWith("-----BEGIN")) privateKey = decoded;
   }
