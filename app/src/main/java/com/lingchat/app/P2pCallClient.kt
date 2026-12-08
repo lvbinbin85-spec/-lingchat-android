@@ -75,6 +75,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -818,7 +819,7 @@ internal fun P2pCallScreen(
                     Text(if (mediaType == "VIDEO") "视频通话" else "语音通话", color = CallText, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                     Text(title, color = CallSub, fontSize = 14.sp, modifier = Modifier.padding(top = 5.dp))
                     Text(connectionState, color = if (connectionState == "通话已接通") CallAccent else CallSub, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
-                    if (elapsedSeconds > 0) Text(String.format("%02d:%02d", elapsedSeconds / 60, elapsedSeconds % 60), color = CallSub, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
+                    if (elapsedSeconds > 0) Text(String.format(Locale.getDefault(), "%02d:%02d", elapsedSeconds / 60, elapsedSeconds % 60), color = CallSub, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
                     if (mediaType == "VIDEO") {
                         Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 14.dp)) {
                             if (remoteTrack != null) {
