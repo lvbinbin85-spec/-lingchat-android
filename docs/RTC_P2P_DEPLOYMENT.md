@@ -35,3 +35,18 @@ Android P2P 视频使用 LiveKit WebRTC 的 TextureViewRenderer 显示远端与�
 - Render 目前单实例运行。进程重启会断开 WebSocket，客户端可重新连接并重新协商；不等于多实例高可用。
 - 即使 TURN 已配置，也不能保证所有受限网络一定放行 UDP/TCP 443/80；某些 VPN、企业网络或区域性网络策略仍可能阻断媒体流。
 - 距离数千公里会增加网络往返延迟，但只要媒体路径可用，并不会因为地理距离自动断开。
+
+
+## 可选 Cloudflare Worker 信令部署
+
+当前 Android P2P 客户端使用后端返回的 `signalingUrl` 和短期票据连接信令端点。默认 Render Fastify `/ws/{callId}` 已可承载该信令；只有明确将 `RTC_SIGNALING_URL` 指向 Cloudflare Worker 的 `/ws/{callId}` 地址时，才需要单独部署 `workers/rtc-signal`。
+
+若启用 Worker：
+
+1. 在 Worker 项目目录执行 `npm install`，然后 `npx wrangler deploy`。
+2. 为 Worker 设置 Secret：`npx wrangler secret put RTC_SIGNALING_JWT_SECRET`。
+3. 将该值与 Render 后端的 `RTC_SIGNALING_JWT_SECRET` 设置为完全相同的随机强密钥（至少 32 个字符）。不要使用 `APP_JWT_SECRET`，也不要把密钥写入 `wrangler.jsonc`、Git 或 APK。
+4. 将 Render 的 `RTC_SIGNALING_URL` 设置为 Worker 的 HTTPS 域名（例如 `https://<worker-domain>`）；客户端会在其后追加 `/ws/{callId}` 并通过 Authorization Bearer 发送短期票据。
+5. 访问 Worker 的 `/healthz` 检查服务可用，再用两个真实账号验证票据认证、Offer/Answer、ICE 与 hangup。健康检查成功不代表 WebSocket 信令已验收。
+
+注意：Worker 只转发信令，不承载音视频媒体，也不会替代 Cloudflare Realtime SFU 或 TURN。Worker 的 JWT 验签密钥必须与后端签发票据所用的 `RTC_SIGNALING_JWT_SECRET` 一致。
