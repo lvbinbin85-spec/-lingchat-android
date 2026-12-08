@@ -56,6 +56,20 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
+internal object AppUpdatePolicy {
+    fun isNewer(installedVersionCode: Long, candidateVersionCode: Long): Boolean =
+        candidateVersionCode > installedVersionCode
+
+    fun requiresMandatoryUpdate(installedVersionCode: Long, minSupportedVersionCode: Long): Boolean =
+        minSupportedVersionCode > 0L && installedVersionCode < minSupportedVersionCode
+
+    fun normalizeSha256(value: String): String =
+        value.trim().replace(":", "").replace(" ", "").lowercase()
+
+    fun isValidSha256(value: String): Boolean =
+        normalizeSha256(value).matches(Regex("[a-f0-9]{64}"))
+}
+
 internal data class AppRelease(
     val packageName: String,
     val versionName: String,
@@ -238,8 +252,7 @@ internal object AppUpdateManager {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun normalizeFingerprint(value: String): String =
-        value.trim().replace(":", "").replace(" ", "").lowercase()
+    private fun normalizeFingerprint(value: String): String = AppUpdatePolicy.normalizeSha256(value)
 
     @Suppress("DEPRECATION")
     private fun versionCode(info: PackageInfo): Long =
@@ -374,8 +387,8 @@ internal fun AppUpdateSettingsSection() {
                 release = AppUpdateManager.checkLatest(context)
                 val latest = release!!
                 notice = when {
-                    latest.versionCode <= installed.versionCode -> "当前已是最新版本"
-                    installed.versionCode < latest.minSupportedVersionCode -> "当前版本已停止支持，必须更新"
+                    !AppUpdatePolicy.isNewer(installed.versionCode, latest.versionCode) -> "当前已是最新版本"
+                    AppUpdatePolicy.requiresMandatoryUpdate(installed.versionCode, latest.minSupportedVersionCode) -> "当前版本已停止支持，必须更新"
                     else -> "发现新版本，可以下载更新"
                 }
             } catch (error: Exception) {
