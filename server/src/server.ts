@@ -31,7 +31,18 @@ const prismaAdapter = new PrismaPg({
   idleTimeoutMillis: 30000
 });
 const prisma = new PrismaClient({ adapter: prismaAdapter });
-const app = Fastify({ logger: true, bodyLimit: 1024 * 1024 });
+// Render routes requests through a loopback proxy. Trust only that local proxy so
+// rate limiting uses the forwarded client IP without trusting arbitrary clients.
+const trustedProxyAddresses = ["127.0.0.1", "::1"];
+const configuredRateLimitMax = Number.parseInt(process.env.API_GLOBAL_RATE_LIMIT_MAX ?? "120", 10);
+const globalRateLimitMax = Number.isFinite(configuredRateLimitMax)
+  ? Math.min(10000, Math.max(1, configuredRateLimitMax))
+  : 120;
+const app = Fastify({
+  logger: true,
+  bodyLimit: 1024 * 1024,
+  trustProxy: trustedProxyAddresses
+});
 const connectedSockets = new Map<string, Set<{ send: (data: string) => void; readyState: number }>>();
 type ActiveRtcCall = {
   callId: string;
@@ -880,7 +891,7 @@ await app.register(cors, {
   origin: (process.env.CORS_ORIGIN ?? "").split(",").filter(Boolean),
   credentials: true
 });
-await app.register(rateLimit, { max: 120, timeWindow: "1 minute" });
+await app.register(rateLimit, { max: globalRateLimitMax, timeWindow: "1 minute" });
 await app.register(jwt, { secret: jwtSecret });
 await app.register(websocket, { options: { maxPayload: 64 * 1024 } });
 
@@ -3059,8 +3070,32 @@ app.post("/v1/ai/chat", { config: { rateLimit: { max: 20, timeWindow: "1 minute"
   }
 });
 app.setErrorHandler((error, request, reply) => {
+  if (reply.sent) return;
+  const statusCode = typeof error.statusCode === "number" &&
+    error.statusCode >= 400 && error.statusCode < 600
+    ? error.statusCode
+    : 500;
+
+  // Keep Fastify's rate-limit status and Retry-After headers intact. Converting
+  // 429 to 500 makes clients retry incorrectly and hides the real condition.
+  if (statusCode === 429) {
+    request.log.warn({ requestId: request.id }, "Request rate limit exceeded");
+    return reply.code(429).send({
+      error: "RATE_LIMITED",
+      message: "请求过于频繁，请稍后重试。"
+    });
+  }
+
+  if (statusCode < 500) {
+    request.log.warn({ requestId: request.id, statusCode }, "Request rejected");
+    return reply.code(statusCode).send({
+      error: "REQUEST_REJECTED",
+      message: "请求无法处理，请检查请求后重试。"
+    });
+  }
+
   request.log.error(error);
-  if (!reply.sent) reply.code(500).send({ error: "INTERNAL_ERROR", message: "服务器暂时无法处理请求。" });
+  return reply.code(500).send({ error: "INTERNAL_ERROR", message: "服务器暂时无法处理请求。" });
 });
 
 const shutdown = async () => {
