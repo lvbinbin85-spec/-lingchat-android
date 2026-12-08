@@ -100,6 +100,7 @@ import io.livekit.android.compose.state.rememberTracks
 import io.livekit.android.compose.ui.VideoTrackView
 import livekit.org.webrtc.SurfaceViewRenderer
 import livekit.org.webrtc.VideoTrack
+import java.util.Locale
 
 private val AppBg = Color(0xFF101316)
 private val Ink = Color(0xFFE9EEF0)
@@ -453,7 +454,7 @@ private fun XiaXiaoJiApp() {
                 val hours = durationSeconds / 3600
                 val minutes = (durationSeconds % 3600) / 60
                 val seconds = durationSeconds % 60
-                "通话时长 " + String.format("%02d:%02d:%02d", hours, minutes, seconds)
+                "通话时长 " + String.format(Locale.getDefault(), "%02d:%02d:%02d", hours, minutes, seconds)
             } else if (fromMe) "已取消" else "未接听"
         }
         val log = ChatMessage(content, fromMe, "刚刚", "local-call-$callId", if (mediaType == "VIDEO") "CALL_VIDEO" else "CALL_AUDIO")
@@ -3846,8 +3847,8 @@ private fun ChatScreen(
                 }
                 val sizeLabel = when {
                     uploadSize < 1024L -> "${uploadSize} B"
-                    uploadSize < 1024L * 1024L -> String.format("%.1f KB", uploadSize / 1024f)
-                    else -> String.format("%.1f MB", uploadSize / (1024f * 1024f))
+                    uploadSize < 1024L * 1024L -> String.format(Locale.getDefault(), "%.1f KB", uploadSize / 1024f)
+                    else -> String.format(Locale.getDefault(), "%.1f MB", uploadSize / (1024f * 1024f))
                 }
                 val kind = when {
                     mime.startsWith("image/") -> "IMAGE"
@@ -4591,8 +4592,8 @@ private fun ChatScreen(
         val sizeText = when {
             pendingFileSize <= 0L -> "大小未知"
             pendingFileSize < 1024L -> "$pendingFileSize B"
-            pendingFileSize < 1024L * 1024L -> String.format("%.1f KB", pendingFileSize / 1024f)
-            else -> String.format("%.1f MB", pendingFileSize / (1024f * 1024f))
+            pendingFileSize < 1024L * 1024L -> String.format(Locale.getDefault(), "%.1f KB", pendingFileSize / 1024f)
+            else -> String.format(Locale.getDefault(), "%.1f MB", pendingFileSize / (1024f * 1024f))
         }
         AlertDialog(
             onDismissRequest = { if (!uploading) pendingFileUri = null },
