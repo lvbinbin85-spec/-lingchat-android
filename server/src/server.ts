@@ -3204,6 +3204,11 @@ try {
   await restoreRtcCalls();
   await ensureCloudflareUsageTable();
   await pollCloudflareTurnUsage();
+  // Log only a boolean readiness signal; never emit Firebase private-key material.
+  app.log.info(
+    { firebaseAdminCredentialsConfigured: firebasePushIsConfigured() },
+    "Firebase Admin configuration status"
+  );
   const usagePollTimer = setInterval(() => { void pollCloudflareTurnUsage(); }, 5 * 60 * 1000);
   usagePollTimer.unref?.();
   await app.listen({ port, host });
