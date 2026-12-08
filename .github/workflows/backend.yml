@@ -131,6 +131,28 @@ jobs:
           curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
             -H "Authorization: Bearer $second_token" | jq -e 'any(.messages[]; .type == "VIDEO" and (.content | contains("video.mp4")))'
 
+          # "Delete" on one account is a persistent per-user hide, not a local
+          # list edit and not a global recall for the other conversation member.
+          hidden_one=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d '{"content":"message-hide-regression-one"}')
+          hidden_one_id=$(printf '%s' "$hidden_one" | jq -r '.message.id')
+          hidden_two=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d '{"content":"message-hide-regression-two"}')
+          hidden_two_id=$(printf '%s' "$hidden_two" | jq -r '.message.id')
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/messages/hide \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg a "$hidden_one_id" --arg b "$hidden_two_id" '{messageIds:[$a,$b]}')" | jq -e '.ok == true and .hiddenCount == 2'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $first_token" | jq --arg a "$hidden_one_id" --arg b "$hidden_two_id" -e 'all(.messages[]; .id != $a and .id != $b)'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $second_token" | jq --arg a "$hidden_one_id" --arg b "$hidden_two_id" -e 'any(.messages[]; .id == $a) and any(.messages[]; .id == $b)'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/messages/search?q=message-hide-regression" \
+            -H "Authorization: Bearer $first_token" | jq -e '.results | length == 0'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/messages/search?q=message-hide-regression" \
+            -H "Authorization: Bearer $second_token" | jq -e '.results | length == 2'
+
           echo "FIRST_TOKEN=$first_token" >> "$GITHUB_ENV"
           echo "FIRST_ID=$first_id" >> "$GITHUB_ENV"
           echo "SECOND_TOKEN=$second_token" >> "$GITHUB_ENV"
