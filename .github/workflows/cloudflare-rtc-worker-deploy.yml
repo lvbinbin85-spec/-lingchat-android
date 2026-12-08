@@ -1,0 +1,86 @@
+name: Deploy XiaXiaoJi RTC Worker (manual)
+
+on:
+  pull_request:
+    paths:
+      - "workers/rtc-signal/**"
+      - ".github/workflows/cloudflare-rtc-worker-deploy.yml"
+  workflow_dispatch:
+    inputs:
+      confirm_free_plan:
+        description: "Confirm this Cloudflare account is on Workers Free (not Workers Paid)"
+        required: true
+        type: choice
+        options:
+          - "no"
+          - "yes"
+        default: "no"
+      deploy_now:
+        description: "This updates the live xiaxiaoji-rtc-signal Worker"
+        required: true
+        type: choice
+        options:
+          - "NO"
+          - "DEPLOY"
+        default: "NO"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xiaxiaoji-rtc-worker-production
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: workers/rtc-signal
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Worker tooling
+        run: npm install
+      - name: Check Worker JavaScript syntax
+        run: node --check src/index.js
+      - name: Validate Cloudflare Worker deployment bundle without deploying
+        run: npx wrangler deploy --dry-run
+
+  deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_free_plan == 'yes' && inputs.deploy_now == 'DEPLOY' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify deployment secrets are configured
+        shell: bash
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CF_API_TOKEN" ]; then
+            echo "::error::Missing GitHub Actions secret CLOUDFLARE_API_TOKEN."
+            exit 1
+          fi
+          if [ -z "$CF_ACCOUNT_ID" ]; then
+            echo "::error::Missing GitHub Actions secret CLOUDFLARE_ACCOUNT_ID."
+            exit 1
+          fi
+          echo "Cloudflare deployment credentials are present (values are not printed)."
+
+      - name: Deploy SQLite Durable Object signaling Worker
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: workers/rtc-signal
+          wranglerVersion: "4.136.3"
+          command: deploy
