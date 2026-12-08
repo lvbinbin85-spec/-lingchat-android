@@ -19,7 +19,7 @@ android {
         versionCode = 21
         versionName = "0.9.2"
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
