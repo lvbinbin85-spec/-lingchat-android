@@ -415,6 +415,7 @@ private fun XiaXiaoJiApp() {
     }
     var showGroupSettings by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
+    var startupUpdate by remember { mutableStateOf<AppRelease?>(null) }
     val signedIn = activeAccount
     if (signedIn != null) {
         BackHandler(enabled = showGroupSettings || activeChat != null || detailTitle != null || selectedTab != MainTab.Messages) {
@@ -436,6 +437,18 @@ private fun XiaXiaoJiApp() {
             }
         )
         return
+    }
+
+    LaunchedEffect(signedIn.userId) {
+        val now = System.currentTimeMillis()
+        val lastCheck = prefs.getLong("app_update_last_auto_check_at", 0L)
+        if (now - lastCheck >= 24L * 60L * 60L * 1000L) {
+            prefs.edit().putLong("app_update_last_auto_check_at", now).apply()
+            runCatching { AppUpdateManager.checkLatest(context) }
+                .getOrNull()
+                ?.takeIf { it.versionCode > AppUpdateManager.installedVersion(context).versionCode }
+                ?.let { startupUpdate = it }
+        }
     }
 
     LaunchedEffect(signedIn.userId) {
@@ -1159,6 +1172,34 @@ private fun XiaXiaoJiApp() {
                     }
                 }) { Text("拒绝") }
             }
+        )
+    }
+    val availableUpdate = startupUpdate
+    if (availableUpdate != null && activeCall == null && incomingCall == null) {
+        val mandatory = AppUpdatePolicy.requiresMandatoryUpdate(
+            AppUpdateManager.installedVersion(context).versionCode,
+            availableUpdate.minSupportedVersionCode
+        )
+        AlertDialog(
+            onDismissRequest = { if (!mandatory) startupUpdate = null },
+            title = { Text("发现夏小集新版本 ${availableUpdate.versionName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("版本 ${availableUpdate.versionName}（${availableUpdate.versionCode}）")
+                    Text("更新内容")
+                    Text(availableUpdate.notes.ifBlank { "本次更新包含体验优化和问题修复。" })
+                    if (mandatory) Text("当前版本已停止支持，需要更新后继续使用。", color = Color(0xFFFFC27A))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    startupUpdate = null
+                    detailTitle = "设置"
+                }) { Text("前往更新", color = Green) }
+            },
+            dismissButton = if (mandatory) null else ({
+                TextButton(onClick = { startupUpdate = null }) { Text("稍后") }
+            })
         )
     }
     if (!callNotice.isNullOrBlank()) {
