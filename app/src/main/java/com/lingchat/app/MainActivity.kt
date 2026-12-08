@@ -153,8 +153,16 @@ private class ProgressFileRequestBody(
 }
 
 class MainActivity : ComponentActivity() {
+    private fun saveNotificationConversation(intent: Intent?) {
+        val conversationId = intent?.getStringExtra("open_conversation_id").orEmpty()
+        if (conversationId.isBlank()) return
+        getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
+            .edit().putString(PushNotifications.PREF_OPEN_CONVERSATION, conversationId).apply()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        saveNotificationConversation(intent)
         window.statusBarColor = android.graphics.Color.rgb(16, 19, 22)
         window.navigationBarColor = android.graphics.Color.rgb(16, 19, 22)
         window.decorView.systemUiVisibility = 0
@@ -179,6 +187,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        saveNotificationConversation(intent)
     }
 }
 
@@ -465,6 +479,19 @@ private fun XiaXiaoJiApp() {
     SideEffect {
         prefs.edit().putString(cloudConversationsKey, encodeConversations(conversations)).apply()
     }
+    SideEffect {
+        prefs.edit().putString(PushNotifications.PREF_ACTIVE_CONVERSATION, activeChat?.id.orEmpty()).apply()
+    }
+    LaunchedEffect(conversations) {
+        val requestedConversationId = prefs.getString(PushNotifications.PREF_OPEN_CONVERSATION, null)
+        if (!requestedConversationId.isNullOrBlank()) {
+            val requestedConversation = conversations.firstOrNull { it.id == requestedConversationId }
+            if (requestedConversation != null) {
+                activeChat = requestedConversation
+                prefs.edit().remove(PushNotifications.PREF_OPEN_CONVERSATION).apply()
+            }
+        }
+    }
     var pinnedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_pinned_conversations", emptySet())?.toSet() ?: emptySet()) }
     var mutedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_muted_conversations", emptySet())?.toSet() ?: emptySet()) }
     val chatCacheKey = storagePrefix + "_cloud_messages"
@@ -736,6 +763,7 @@ private fun XiaXiaoJiApp() {
         val handler = Handler(Looper.getMainLooper())
         var disposed = false
         var foreground = appLifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
+        val pushPrefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
         var reconnectDelay = 1000L
         var reconnectScheduled = false
         var pushRegistrationInFlight = false
@@ -825,12 +853,14 @@ private fun XiaXiaoJiApp() {
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     foreground = true
+                    pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, true).apply()
                     registerPushDevice()
                     scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
                     connect()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     foreground = false
+                    pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, false).apply()
                     closeSocket()
                 }
                 else -> Unit
@@ -838,6 +868,7 @@ private fun XiaXiaoJiApp() {
         }
         appLifecycle?.addObserver(observer)
         if (foreground) {
+            pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, true).apply()
             registerPushDevice()
             scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
             connect()
@@ -845,6 +876,7 @@ private fun XiaXiaoJiApp() {
         onDispose {
             disposed = true
             foreground = false
+            pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, false).apply()
             closeSocket()
             appLifecycle?.removeObserver(observer)
         }

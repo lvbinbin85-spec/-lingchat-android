@@ -82,7 +82,7 @@ function sendRealtimeEvent(userId: string, event: Record<string, unknown>) {
   }
 }
 
-type FirebaseServiceAccount = { project_id: string; client_email: string; private_key: string };
+type FirebaseServiceAccount = { project_id: string; client_email: string; private_key: string; token_uri?: string };
 let firebaseAccessToken: string | null = null;
 let firebaseAccessTokenExpiresAt = 0;
 
@@ -128,6 +128,15 @@ function firebasePushIsConfigured() {
   return getFirebaseServiceAccount() !== null;
 }
 
+function firebaseOAuthTokenUrl(account: FirebaseServiceAccount) {
+  return account.token_uri?.trim() || "https://oauth2.googleapis.com/token";
+}
+
+function firebaseMessagesEndpoint(projectId: string) {
+  const base = (process.env.FIREBASE_MESSAGING_API_BASE_URL || "https://fcm.googleapis.com/v1/projects").replace(/\/+$/, "");
+  return base + "/" + encodeURIComponent(projectId) + "/messages:send";
+}
+
 async function getFirebaseAccessToken(account: FirebaseServiceAccount) {
   if (firebaseAccessToken && Date.now() < firebaseAccessTokenExpiresAt) return firebaseAccessToken;
   const now = Math.floor(Date.now() / 1000);
@@ -135,7 +144,7 @@ async function getFirebaseAccessToken(account: FirebaseServiceAccount) {
   const unsigned = encode({ alg: "RS256", typ: "JWT" }) + "." + encode({
     iss: account.client_email,
     scope: "https://www.googleapis.com/auth/firebase.messaging",
-    aud: "https://oauth2.googleapis.com/token",
+    aud: firebaseOAuthTokenUrl(account),
     iat: now,
     exp: now + 3600
   });
@@ -150,7 +159,7 @@ async function getFirebaseAccessToken(account: FirebaseServiceAccount) {
   signer.update(unsigned);
   signer.end();
   const assertion = unsigned + "." + signer.sign(privateKey, "base64url");
-  const response = await fetch("https://oauth2.googleapis.com/token", {
+  const response = await fetch(firebaseOAuthTokenUrl(account), {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -181,7 +190,7 @@ async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
     return;
   }
   const accessToken = await getFirebaseAccessToken(account);
-  const endpoint = "https://fcm.googleapis.com/v1/projects/" + encodeURIComponent(account.project_id) + "/messages:send";
+  const endpoint = firebaseMessagesEndpoint(account.project_id);
   await Promise.all(devices.map(async ({ token }) => {
     const response = await fetch(endpoint, {
       method: "POST",
@@ -222,6 +231,76 @@ async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
       }
     } else {
       app.log.info({ callId: call.callId, recipientId }, "FCM incoming call push accepted");
+    }
+  }));
+}
+
+async function sendNewMessagePush(
+  message: {
+    id: string;
+    conversationId: string;
+    senderId: string;
+    content: string;
+    type: string;
+    sender: { displayName: string };
+  },
+  recipientId: string
+) {
+  const account = getFirebaseServiceAccount();
+  if (!account) return;
+
+  const devices = await prisma.pushDevice.findMany({
+    where: { userId: recipientId },
+    select: { token: true }
+  });
+  if (devices.length === 0) return;
+
+  const accessToken = await getFirebaseAccessToken(account);
+  const endpoint = firebaseMessagesEndpoint(account.project_id);
+  const senderName = message.sender.displayName || "好友";
+  const preview = message.type === "IMAGE" ? "给你发了一张图片"
+    : message.type === "VIDEO" ? "给你发了一段视频"
+    : message.type === "VOICE" ? "给你发了一条语音"
+    : message.type === "FILE" ? "给你发了一个文件"
+    : message.content.replace(/[\r\n]+/g, " ").slice(0, 120);
+
+  await Promise.all(devices.map(async ({ token }) => {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + accessToken,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({
+        message: {
+          token,
+          data: {
+            type: "message.new",
+            messageId: message.id,
+            conversationId: message.conversationId,
+            senderId: message.senderId,
+            senderName,
+            messageType: message.type,
+            preview
+          },
+          android: { priority: "HIGH", ttl: "86400s" }
+        }
+      })
+    });
+
+    if (!response.ok) {
+      const errorBody = await response.json().catch(() => ({})) as {
+        error?: { details?: Array<{ errorCode?: string }>; status?: string }
+      };
+      const unregistered = errorBody.error?.details?.some((detail) => detail.errorCode === "UNREGISTERED");
+      if (unregistered || response.status === 404) {
+        await prisma.pushDevice.deleteMany({ where: { token, userId: recipientId } });
+        app.log.warn({ recipientId }, "FCM removed an unregistered message-push device token");
+      } else {
+        app.log.warn({ status: response.status, fcmStatus: errorBody.error?.status, recipientId }, "FCM new message push failed");
+      }
+    } else {
+      app.log.info({ messageId: message.id, recipientId }, "FCM new message push accepted");
     }
   }));
 }
@@ -308,7 +387,7 @@ async function sendCloudflareUsagePush(level: number, usedGb: number, monthKey: 
   });
   if (devices.length === 0) return false;
   const accessToken = await getFirebaseAccessToken(account);
-  const endpoint = "https://fcm.googleapis.com/v1/projects/" + encodeURIComponent(account.project_id) + "/messages:send";
+  const endpoint = firebaseMessagesEndpoint(account.project_id);
   let delivered = 0;
   await Promise.all(devices.map(async ({ token }) => {
     const response = await fetch(endpoint, {
@@ -1564,6 +1643,15 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
     const sockets = connectedSockets.get(entry.userId);
     if (!sockets) continue;
     for (const socket of sockets) if (socket.readyState === 1) socket.send(event);
+  }
+  for (const recipient of members) {
+    if (recipient.userId === userId) continue;
+    void sendNewMessagePush(message, recipient.userId).catch((error) => {
+      request.log.error(
+        { error, messageId: message.id, recipientId: recipient.userId },
+        "FCM new message push failed"
+      );
+    });
   }
   if (!message) return reply.code(403).send({ error: "NOT_A_MEMBER" });
   return reply.code(201).send({
