@@ -696,6 +696,7 @@ private fun XiaXiaoJiApp() {
         var foreground = appLifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
         var reconnectDelay = 1000L
         var reconnectScheduled = false
+        var pushRegistrationInFlight = false
         var currentSocket: WebSocket? = null
         lateinit var connect: () -> Unit
         fun closeSocket() {
@@ -705,7 +706,10 @@ private fun XiaXiaoJiApp() {
             currentSocket = null
         }
         fun registerPushDevice() {
+            if (pushRegistrationInFlight || disposed) return
+            pushRegistrationInFlight = true
             PushNotifications.registerCurrentToken(context, signedIn.accessToken) { registered, detail ->
+                pushRegistrationInFlight = false
                 if (!disposed && foreground) {
                     syncMessage = if (registered) {
                         "后台来电提醒设备已登记"
