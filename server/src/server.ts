@@ -133,7 +133,7 @@ function firebaseOAuthTokenUrl(account: FirebaseServiceAccount) {
 }
 
 function firebaseMessagesEndpoint(projectId: string) {
-  const base = (process.env.FIREBASE_MESSAGING_API_BASE_URL || "https://fcm.googleapis.com/v1/projects").replace(/\\/+$/, "");
+  const base = (process.env.FIREBASE_MESSAGING_API_BASE_URL || "https://fcm.googleapis.com/v1/projects").replace(/\/+$/, "");
   return base + "/" + encodeURIComponent(projectId) + "/messages:send";
 }
 
@@ -262,7 +262,7 @@ async function sendNewMessagePush(
     : message.type === "VIDEO" ? "给你发了一段视频"
     : message.type === "VOICE" ? "给你发了一条语音"
     : message.type === "FILE" ? "给你发了一个文件"
-    : message.content.replace(/[\\r\\n]+/g, " ").slice(0, 120);
+    : message.content.replace(/[\r\n]+/g, " ").slice(0, 120);
 
   await Promise.all(devices.map(async ({ token }) => {
     const response = await fetch(endpoint, {
