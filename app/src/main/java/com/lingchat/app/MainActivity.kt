@@ -5219,6 +5219,7 @@ private fun MessageBubble(
     onOpenAttachment: (() -> Unit)? = null,
     onTranscribeVoice: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
+    onCallAgain: (() -> Unit)? = null,
     ownName: String = "我",
     ownAvatarUrl: String? = null,
     peerName: String = "夏",
@@ -5384,6 +5385,7 @@ private fun MessageBubble(
                                 when {
                                     multiSelectMode -> onToggleSelected()
                                     message.type == "MUSIC_INVITE" -> onMusicJoin()
+                                    message.type.startsWith("CALL_") -> onCallAgain?.invoke()
                                     message.type == "IMAGE" || message.type == "VIDEO" -> {
                                         if (mediaPreviewBitmap != null || mediaPreviewFile != null) showMediaViewer = true
                                         else mediaRetry += 1
@@ -5405,6 +5407,7 @@ private fun MessageBubble(
                         Column(Modifier.weight(1f)) {
                             Text(if (message.type == "CALL_VIDEO") "视频通话" else "语音通话", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Text(message.text, color = Sub, fontSize = 11.sp)
+                            Text("点击重新呼叫", color = Color(0xFF6FC9A2), fontSize = 10.sp)
                         }
                     }
                     isVoice -> {
