@@ -52,7 +52,7 @@ object PushNotifications {
                 }
                 context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
                     .edit().putString(PUSH_TOKEN_KEY, token).apply()
-                sendDeviceRequest(context, accessToken, token, "POST", report)
+                sendDeviceRequest(context, accessToken, token, "POST", ::report)
             }
         } catch (error: Exception) {
             report(false, error.message ?: "Firebase 初始化失败")
