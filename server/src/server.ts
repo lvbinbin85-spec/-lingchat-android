@@ -1290,7 +1290,11 @@ app.get("/v1/conversations", async (request, reply) => {
     where: { members: { some: { userId } } },
     include: {
       members: { include: { user: { select: { id: true, displayName: true, avatarUrl: true } } } },
-      messages: { orderBy: { createdAt: "desc" }, take: 1 }
+      messages: {
+        where: { deletions: { none: { userId } } },
+        orderBy: { createdAt: "desc" },
+        take: 1
+      }
     },
     orderBy: { updatedAt: "desc" },
     take: 100
@@ -1304,6 +1308,7 @@ app.get("/v1/conversations", async (request, reply) => {
       where: {
         conversationId: conversation.id,
         senderId: { not: userId },
+        deletions: { none: { userId } },
         ...(readBoundary ? { createdAt: { gte: readBoundary } } : {})
       }
     });
@@ -1363,6 +1368,41 @@ app.delete("/v1/conversations/:conversationId", async (request, reply) => {
   return result;
 });
 
+app.post("/v1/messages/hide", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = z.object({
+    messageIds: z.array(z.string().min(1).max(128)).min(1).max(100)
+  }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_MESSAGE_IDS" });
+
+  const messageIds = [...new Set(parsed.data.messageIds)];
+  const messages = await prisma.message.findMany({
+    where: { id: { in: messageIds } },
+    select: { id: true, conversationId: true }
+  });
+  if (messages.length !== messageIds.length) return reply.code(404).send({ error: "MESSAGE_NOT_FOUND" });
+
+  const memberships = await prisma.conversationMember.findMany({
+    where: {
+      userId,
+      conversationId: { in: [...new Set(messages.map((message) => message.conversationId))] }
+    },
+    select: { conversationId: true }
+  });
+  const allowedConversationIds = new Set(memberships.map((membership) => membership.conversationId));
+  if (messages.some((message) => !allowedConversationIds.has(message.conversationId))) {
+    return reply.code(403).send({ error: "NOT_A_MESSAGE_RECIPIENT" });
+  }
+
+  await prisma.messageDeletion.createMany({
+    data: messages.map((message) => ({ messageId: message.id, userId })),
+    skipDuplicates: true
+  });
+  sendRealtimeEvent(userId, { type: "message.hidden", messageIds });
+  return { ok: true, deletedForMe: true, hiddenCount: messageIds.length };
+});
+
 app.get("/v1/conversations/:conversationId/messages", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
@@ -1383,7 +1423,8 @@ app.get("/v1/conversations/:conversationId/messages", async (request, reply) => 
       createdAt: {
         gte: member.joinedAt,
         ...(query.before ? { lt: new Date(query.before) } : {})
-      }
+      },
+      deletions: { none: { userId } }
     },
     include: { sender: { select: { id: true, displayName: true } } },
     orderBy: { createdAt: "desc" },
@@ -1415,6 +1456,7 @@ app.get("/v1/messages/search", async (request, reply) => {
     where: {
       content: { contains: query.data, mode: "insensitive" },
       recalledAt: null,
+      deletions: { none: { userId } },
       OR: memberships.map((membership) => ({
         conversationId: membership.conversationId,
         createdAt: { gte: membership.joinedAt }
