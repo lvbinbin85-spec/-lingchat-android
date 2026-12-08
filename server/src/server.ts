@@ -1225,15 +1225,59 @@ app.post("/v1/conversations", async (request, reply) => {
     where: { blocked: true, OR: others.map((id) => ({ ownerId: userId, friendId: id })).concat(others.map((id) => ({ ownerId: id, friendId: userId }))) }
   });
   if (blocked) return reply.code(403).send({ error: "BLOCKED_CONTACT", message: "你或对方已屏蔽此联系人，无法创建会话。" });
-  const conversation = await prisma.conversation.create({
-    data: {
-      title: parsed.data.title,
-      isGroup: participantIds.length > 2,
-      members: { create: participantIds.map((memberId) => ({ userId: memberId, role: memberId === userId ? "ADMIN" : "MEMBER" })) }
-    },
-    include: {
-      members: { include: { user: { select: { id: true, displayName: true, avatarUrl: true } } } }
+  const conversation = await prisma.$transaction(async (tx) => {
+    if (participantIds.length === 2 && others.length === 1) {
+      // Serialize creation/re-entry for this exact friend pair so simultaneous
+      // taps cannot create multiple direct conversations.
+      const directPairLockKey = [...participantIds].sort().join(":");
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${directPairLockKey}, 0))`;
+
+      // A direct conversation may still exist for the friend after the current
+      // user deleted it from their own list. Reuse that row instead of creating
+      // a duplicate chat on the friend's account.
+      const existing = await tx.conversation.findFirst({
+        where: {
+          isGroup: false,
+          members: {
+            some: { userId: others[0] },
+            every: { userId: { in: participantIds } }
+          }
+        },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }]
+      });
+      if (existing) {
+        // Rejoining creates a fresh membership boundary. The user's previous
+        // chat history stays hidden to them, while the other participant keeps
+        // their existing history in this same conversation.
+        await tx.conversationMember.upsert({
+          where: { conversationId_userId: { conversationId: existing.id, userId } },
+          create: {
+            conversationId: existing.id,
+            userId,
+            role: "MEMBER",
+            joinedAt: new Date()
+          },
+          update: {}
+        });
+        return tx.conversation.findUniqueOrThrow({
+          where: { id: existing.id },
+          include: {
+            members: { include: { user: { select: { id: true, displayName: true, avatarUrl: true } } } }
+          }
+        });
+      }
     }
+
+    return tx.conversation.create({
+      data: {
+        title: parsed.data.title,
+        isGroup: participantIds.length > 2,
+        members: { create: participantIds.map((memberId) => ({ userId: memberId, role: memberId === userId ? "ADMIN" : "MEMBER" })) }
+      },
+      include: {
+        members: { include: { user: { select: { id: true, displayName: true, avatarUrl: true } } } }
+      }
+    });
   });
   return reply.code(201).send({ conversation });
 });
@@ -1252,7 +1296,9 @@ app.get("/v1/conversations", async (request, reply) => {
   });
   const withUnreadCounts = await Promise.all(conversations.map(async (conversation) => {
     const currentMember = conversation.members.find((member) => member.userId === userId);
-    const readBoundary = currentMember?.lastReadAt ?? currentMember?.joinedAt;
+    const readBoundary = currentMember
+      ? new Date(Math.max(currentMember.joinedAt.getTime(), currentMember.lastReadAt?.getTime() ?? 0))
+      : null;
     const unreadCount = await prisma.message.count({
       where: {
         conversationId: conversation.id,
@@ -1260,7 +1306,12 @@ app.get("/v1/conversations", async (request, reply) => {
         ...(readBoundary ? { createdAt: { gte: readBoundary } } : {})
       }
     });
-    return { ...conversation, unreadCount };
+    // The latest message may predate a user's re-entry. Do not leak its
+    // preview back into a chat they deliberately deleted for themselves.
+    const visibleMessages = currentMember
+      ? conversation.messages.filter((message) => message.createdAt >= currentMember.joinedAt)
+      : [];
+    return { ...conversation, messages: visibleMessages, unreadCount };
   }));
   return { conversations: withUnreadCounts };
 });
@@ -1328,7 +1379,10 @@ app.get("/v1/conversations/:conversationId/messages", async (request, reply) => 
   const messages = await prisma.message.findMany({
     where: {
       conversationId,
-      ...(query.before ? { createdAt: { lt: new Date(query.before) } } : {})
+      createdAt: {
+        gte: member.joinedAt,
+        ...(query.before ? { lt: new Date(query.before) } : {})
+      }
     },
     include: { sender: { select: { id: true, displayName: true } } },
     orderBy: { createdAt: "desc" },
@@ -1351,11 +1405,19 @@ app.get("/v1/messages/search", async (request, reply) => {
   if (!userId) return;
   const query = z.string().trim().min(1).max(100).safeParse((request.query as { q?: string }).q ?? "");
   if (!query.success) return reply.code(400).send({ error: "INVALID_SEARCH", message: "请输入 1 到 100 个字符的搜索内容。" });
+  const memberships = await prisma.conversationMember.findMany({
+    where: { userId },
+    select: { conversationId: true, joinedAt: true }
+  });
+  if (memberships.length === 0) return { results: [] };
   const messages = await prisma.message.findMany({
     where: {
       content: { contains: query.data, mode: "insensitive" },
       recalledAt: null,
-      conversation: { members: { some: { userId } } }
+      OR: memberships.map((membership) => ({
+        conversationId: membership.conversationId,
+        createdAt: { gte: membership.joinedAt }
+      }))
     },
     include: {
       sender: { select: { id: true, displayName: true } },
