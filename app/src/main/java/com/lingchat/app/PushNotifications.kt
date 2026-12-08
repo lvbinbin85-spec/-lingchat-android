@@ -6,6 +6,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.google.firebase.FirebaseApp
@@ -19,9 +21,13 @@ import java.net.URL
 private const val PUSH_API_BASE = "https://xiaxiaoji-api-difc.onrender.com"
 private const val PUSH_PREFS = "xia_xiao_ji_local"
 private const val PUSH_TOKEN_KEY = "fcm_device_token"
-private const val CALL_CHANNEL_ID = "incoming_calls"
+private const val CALL_CHANNEL_ID = "incoming_calls_v2"
+private const val MESSAGE_CHANNEL_ID = "chat_messages_v2"
 
 object PushNotifications {
+    const val PREF_APP_FOREGROUND = "push_app_foreground"
+    const val PREF_ACTIVE_CONVERSATION = "push_active_conversation_id"
+    const val PREF_OPEN_CONVERSATION = "push_open_conversation_id"
     fun registerCurrentToken(context: Context, accessToken: String) {
         if (FirebaseApp.getApps(context).isEmpty()) return
         runCatching {
@@ -78,13 +84,8 @@ class XiaXiaoJiMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         val data = message.data
         when (data["type"]) {
-            "call.invite" -> {
-                val callId = data["callId"].orEmpty()
-                val conversationId = data["conversationId"].orEmpty()
-                if (callId.isBlank() || conversationId.isBlank()) return
-                val validatedCall = fetchValidatedIncomingCall(callId, conversationId) ?: return
-                showIncomingCall(validatedCall)
-            }
+            "call.invite" -> showIncomingCall(data)
+            "message.new" -> showNewMessageNotification(data)
             "cloudflare.usage" -> showCloudflareUsageAlert(data)
         }
     }
@@ -124,51 +125,32 @@ class XiaXiaoJiMessagingService : FirebaseMessagingService() {
         runCatching { NotificationManagerCompat.from(this).notify(730000 + level, notification) }
     }
 
-    // FCM payloads are only wake-up hints. Confirm the invitation against the
-    // authenticated API before showing caller-supplied details to the user.
-    private fun fetchValidatedIncomingCall(callId: String, conversationId: String): JSONObject? {
-        val accessToken = getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
-            .getString("cloud_access_token", null) ?: return null
-        return runCatching {
-            val connection = (URL("$PUSH_API_BASE/v1/calls/incoming").openConnection() as HttpURLConnection)
-            try {
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 6000
-                connection.readTimeout = 6000
-                connection.setRequestProperty("Authorization", "Bearer $accessToken")
-                if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
-                val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val calls = JSONObject(body).optJSONArray("calls") ?: return null
-                for (index in 0 until calls.length()) {
-                    val call = calls.optJSONObject(index) ?: continue
-                    if (call.optString("callId") == callId &&
-                        call.optString("conversationId") == conversationId
-                    ) return call
-                }
-                null
-            } finally {
-                connection.disconnect()
-            }
-        }.getOrNull()
-    }
-
-    private fun showIncomingCall(call: JSONObject) {
-        val callId = call.optString("callId")
-        val conversationId = call.optString("conversationId")
+    // High-priority FCM handlers have a short execution window. Display
+    // the call notification immediately instead of waiting for a sleeping API.
+    private fun showIncomingCall(data: Map<String, String>) {
+        val callId = data["callId"].orEmpty()
+        val conversationId = data["conversationId"].orEmpty()
         if (callId.isBlank() || conversationId.isBlank()) return
 
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
                 NotificationChannel(CALL_CHANNEL_ID, "来电通知", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "好友语音和视频来电"
+                    description = "好友语音和视频来电，支持锁屏提醒"
                     lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 700, 350, 700, 350, 1000)
+                    setSound(
+                        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                        AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build()
+                    )
                 }
             )
         }
 
         val openApp = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra("incoming_call_notification", true)
             putExtra("incoming_call_id", callId)
             putExtra("incoming_conversation_id", conversationId)
         }
@@ -176,18 +158,76 @@ class XiaXiaoJiMessagingService : FirebaseMessagingService() {
             this, callId.hashCode(), openApp,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val callerName = call.optString("callerName").ifBlank { "好友" }
-        val mediaLabel = if (call.optString("mediaType") == "VIDEO") "视频来电" else "语音来电"
+        val callerName = data["callerName"].orEmpty().ifBlank { "好友" }
+        val mediaLabel = if (data["mediaType"] == "VIDEO") "视频来电" else "语音来电"
         val notification = NotificationCompat.Builder(this, CALL_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.sym_call_incoming)
-            .setContentTitle("$callerName 邀请你通话")
+            .setContentTitle(callerName + " 邀请你通话")
             .setContentText(mediaLabel)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setFullScreenIntent(pendingIntent, true)
+            .setTimeoutAfter(45_000L)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
         runCatching { NotificationManagerCompat.from(this).notify(callId.hashCode(), notification) }
+    }
+
+    private fun showNewMessageNotification(data: Map<String, String>) {
+        val conversationId = data["conversationId"].orEmpty()
+        if (conversationId.isBlank()) return
+        val prefs = getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+        val appForeground = prefs.getBoolean(PushNotifications.PREF_APP_FOREGROUND, false)
+        val activeConversation = prefs.getString(PushNotifications.PREF_ACTIVE_CONVERSATION, "").orEmpty()
+        if (appForeground && activeConversation == conversationId) return
+
+        val messageId = data["messageId"].orEmpty()
+        val senderName = data["senderName"].orEmpty().ifBlank { "好友" }
+        val preview = data["preview"].orEmpty().ifBlank { "给你发来一条新消息" }
+        val idFromMessage = messageId.hashCode()
+        val notificationId = if (idFromMessage == 0) conversationId.hashCode() else idFromMessage
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(MESSAGE_CHANNEL_ID, "聊天消息", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "好友发来新消息时提醒你"
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                    enableVibration(true)
+                    setSound(
+                        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                        AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build()
+                    )
+                }
+            )
+        }
+
+        val openApp = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra("open_conversation_id", conversationId)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this, notificationId, openApp,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val publicNotification = NotificationCompat.Builder(this, MESSAGE_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.sym_action_chat)
+            .setContentTitle("夏小集")
+            .setContentText("你收到一条新消息")
+            .build()
+        val notification = NotificationCompat.Builder(this, MESSAGE_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.sym_action_chat)
+            .setContentTitle(senderName)
+            .setContentText(preview)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        runCatching { NotificationManagerCompat.from(this).notify(notificationId, notification) }
     }
 }

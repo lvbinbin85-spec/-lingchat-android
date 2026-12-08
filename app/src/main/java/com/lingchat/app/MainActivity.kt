@@ -109,8 +109,33 @@ private val White = Color(0xFF1A2025)
 private val PanelRaised = Color(0xFF232A30)
 
 class MainActivity : ComponentActivity() {
+    private fun applyIncomingCallWindow(intent: Intent?) {
+        if (intent?.getBooleanExtra("incoming_call_notification", false) != true) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun saveNotificationIntent(intent: Intent?) {
+        val conversationId = intent?.getStringExtra("open_conversation_id").orEmpty()
+        if (conversationId.isNotBlank()) {
+            getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
+                .edit().putString(PushNotifications.PREF_OPEN_CONVERSATION, conversationId).apply()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyIncomingCallWindow(intent)
+        saveNotificationIntent(intent)
         window.statusBarColor = android.graphics.Color.rgb(16, 19, 22)
         window.navigationBarColor = android.graphics.Color.rgb(16, 19, 22)
         window.decorView.systemUiVisibility = 0
@@ -135,6 +160,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyIncomingCallWindow(intent)
+        saveNotificationIntent(intent)
     }
 }
 
@@ -425,6 +457,16 @@ private fun XiaXiaoJiApp() {
     SideEffect {
         prefs.edit().putString(cloudConversationsKey, encodeConversations(conversations)).apply()
     }
+    LaunchedEffect(conversations) {
+        val targetConversationId = prefs.getString(PushNotifications.PREF_OPEN_CONVERSATION, null)
+        if (!targetConversationId.isNullOrBlank()) {
+            val targetConversation = conversations.firstOrNull { it.id == targetConversationId }
+            if (targetConversation != null) {
+                activeChat = targetConversation
+                prefs.edit().remove(PushNotifications.PREF_OPEN_CONVERSATION).apply()
+            }
+        }
+    }
     var pinnedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_pinned_conversations", emptySet())?.toSet() ?: emptySet()) }
     var mutedConversationIds by remember(storagePrefix) { mutableStateOf(prefs.getStringSet(storagePrefix + "_muted_conversations", emptySet())?.toSet() ?: emptySet()) }
     val chatCacheKey = storagePrefix + "_cloud_messages"
@@ -566,6 +608,9 @@ private fun XiaXiaoJiApp() {
     val appRealtimeClient = remember { OkHttpClient() }
     val hostActivity = LocalContext.current as? ComponentActivity
     val appLifecycle = hostActivity?.lifecycle
+    SideEffect {
+        prefs.edit().putString(PushNotifications.PREF_ACTIVE_CONVERSATION, activeChat?.id.orEmpty()).apply()
+    }
 
     suspend fun refreshCloudConversations() {
         try {
@@ -754,15 +799,18 @@ private fun XiaXiaoJiApp() {
                 })
             }
         }
+        val pushPrefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     foreground = true
+                    pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, true).apply()
                     scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
                     connect()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     foreground = false
+                    pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, false).apply()
                     closeSocket()
                 }
                 else -> Unit
@@ -770,12 +818,14 @@ private fun XiaXiaoJiApp() {
         }
         appLifecycle?.addObserver(observer)
         if (foreground) {
+            pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, true).apply()
             scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
             connect()
         }
         onDispose {
             disposed = true
             foreground = false
+            pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, false).apply()
             closeSocket()
             appLifecycle?.removeObserver(observer)
         }
