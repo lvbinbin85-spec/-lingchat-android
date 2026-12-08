@@ -48,6 +48,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -414,6 +415,7 @@ private fun XiaXiaoJiApp() {
     }
     var showGroupSettings by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
+    var startupUpdate by remember { mutableStateOf<AppRelease?>(null) }
     val signedIn = activeAccount
     if (signedIn != null) {
         BackHandler(enabled = showGroupSettings || activeChat != null || detailTitle != null || selectedTab != MainTab.Messages) {
@@ -435,6 +437,21 @@ private fun XiaXiaoJiApp() {
             }
         )
         return
+    }
+
+    LaunchedEffect(signedIn.userId) {
+        val now = System.currentTimeMillis()
+        val lastCheck = prefs.getLong("app_update_last_auto_check_at", 0L)
+        if (now - lastCheck >= 24L * 60L * 60L * 1000L) {
+            runCatching { AppUpdateManager.checkLatest(context) }
+                .onSuccess { latest ->
+                    // Only advance the 24-hour timer after a successful server check.
+                    prefs.edit().putLong("app_update_last_auto_check_at", now).apply()
+                    latest
+                        ?.takeIf { it.versionCode > AppUpdateManager.installedVersion(context).versionCode }
+                        ?.let { startupUpdate = it }
+                }
+        }
     }
 
     LaunchedEffect(signedIn.userId) {
@@ -1158,6 +1175,36 @@ private fun XiaXiaoJiApp() {
                     }
                 }) { Text("拒绝") }
             }
+        )
+    }
+    val availableUpdate = startupUpdate
+    if (availableUpdate != null && activeCall == null && incomingCall == null && detailTitle != "设置") {
+        val mandatory = AppUpdatePolicy.requiresMandatoryUpdate(
+            AppUpdateManager.installedVersion(context).versionCode,
+            availableUpdate.minSupportedVersionCode
+        )
+        AlertDialog(
+            onDismissRequest = { if (!mandatory) startupUpdate = null },
+            title = { Text("发现夏小集新版本 ${availableUpdate.versionName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("版本 ${availableUpdate.versionName}（${availableUpdate.versionCode}）")
+                    Text("更新内容")
+                    Text(availableUpdate.notes.ifBlank { "本次更新包含体验优化和问题修复。" })
+                    if (mandatory) Text("当前版本已停止支持，需要更新后继续使用。", color = Color(0xFFFFC27A))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (!mandatory) startupUpdate = null
+                    activeChat = null
+                    showGroupSettings = false
+                    detailTitle = "设置"
+                }) { Text("前往更新", color = Green) }
+            },
+            dismissButton = if (mandatory) null else ({
+                TextButton(onClick = { startupUpdate = null }) { Text("稍后") }
+            })
         )
     }
     if (!callNotice.isNullOrBlank()) {
@@ -6135,7 +6182,7 @@ private fun SettingsScreen(prefs: android.content.SharedPreferences, storagePref
     var notifications by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_notifications", true)) }
     var sounds by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_message_sounds", true)) }
     var privacy by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_profile_public", true)) }
-    Column(Modifier.fillMaxSize().background(AppBg)) {
+    Column(Modifier.fillMaxSize().background(AppBg).verticalScroll(rememberScrollState())) {
         TopBar("设置", showBack = true, onBack = onBack)
         Column(Modifier.fillMaxWidth().background(White)) {
             SettingToggleRow("新消息通知", "允许应用显示消息提醒", notifications) { notifications = it; prefs.edit().putBoolean(storagePrefix + "_notifications", it).apply() }
@@ -6144,7 +6191,8 @@ private fun SettingsScreen(prefs: android.content.SharedPreferences, storagePref
             DividerLine()
             SettingToggleRow("个人资料可见", "关闭后减少个人资料展示", privacy) { privacy = it; prefs.edit().putBoolean(storagePrefix + "_profile_public", it).apply() }
         }
-        Text("通知开关目前保存于本机；系统推送服务仍需后续接入。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(16.dp))
+        Text("通知接收还受系统权限和后台省电策略影响。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(16.dp))
+        AppUpdateSettingsSection()
     }
 }
 
