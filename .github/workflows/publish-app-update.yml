@@ -121,7 +121,7 @@ jobs:
             '{packageName:$packageName,versionName:$versionName,versionCode:$versionCode,minSupportedVersionCode:$minSupportedVersionCode,releasedAt:$releasedAt,notes:$notes,apkUrl:$apkUrl,sha256:$sha256,signerSha256:$signerSha256}' > xiaxiaoji-update.json
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version_name=$version_name" >> "$GITHUB_OUTPUT"
-          cp "$APK" xiaxiaoji-release.apk"
+          cp "$APK" xiaxiaoji-release.apk
 
       - name: Publish signed APK and update manifest
         if: steps.signing.outputs.ready == 'true'
