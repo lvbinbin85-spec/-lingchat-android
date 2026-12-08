@@ -31,6 +31,8 @@ jobs:
           fi
       - name: Compile Android app without packaging APK
         run: gradle --no-daemon :app:compileDebugKotlin
+      - name: Run Android lint checks
+        run: gradle --no-daemon :app:lintDebug
 
   release:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
