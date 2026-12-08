@@ -738,7 +738,7 @@ private fun XiaXiaoJiApp() {
                     handler.post {
                         if (!disposed && foreground) {
                             realtimeEvents.tryEmit(text)
-                            if (eventType in setOf("message.created", "message.recalled", "conversation.read")) {
+                            if (eventType in setOf("message.created", "message.recalled", "message.hidden", "conversation.read")) {
                                 scope.launch { refreshCloudConversations() }
                             }
                         }
@@ -3527,6 +3527,17 @@ private fun ChatScreen(
                 cloudRequest("/v1/conversations/${conversation.id}/read", session.accessToken, "POST", JSONObject())
                 return@collect
             }
+            if (eventType == "message.hidden") {
+                val hidden = event.optJSONArray("messageIds") ?: JSONArray()
+                val hiddenIds = (0 until hidden.length()).mapNotNull { index ->
+                    hidden.optString(index).takeIf { it.isNotBlank() }
+                }.toSet()
+                if (hiddenIds.isNotEmpty()) {
+                    messages = messages.filterNot { it.id in hiddenIds }
+                    onMessagesLoaded(messages)
+                }
+                return@collect
+            }
             if (eventType == "conversation.read") {
                 if (event.optString("conversationId") != conversation.id || event.optString("userId") == session.userId) return@collect
                 val refreshed = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken)
@@ -3620,6 +3631,25 @@ private fun ChatScreen(
         }
     }
     fun messageStableId(message: ChatMessage): String = message.id ?: "local-${message.hashCode()}"
+    suspend fun hideMessagesForMe(targets: List<ChatMessage>) {
+        if (targets.isEmpty()) return
+        val messageIds = targets.mapNotNull { message ->
+            message.id?.takeIf { it.isNotBlank() && !it.startsWith("local-") }
+        }.distinct()
+        if (messageIds.size != targets.size) {
+            throw IllegalStateException("所选消息中有内容尚未同步完成，请稍后再删除")
+        }
+        cloudRequest(
+            "/v1/messages/hide",
+            session.accessToken,
+            "POST",
+            JSONObject().put("messageIds", JSONArray(messageIds))
+        )
+        val hiddenKeys = targets.map(::messageStableId).toSet()
+        val remaining = messages.filterNot { messageStableId(it) in hiddenKeys }
+        messages = remaining
+        onMessagesLoaded(remaining)
+    }
     fun closeMessageMenu() {
         contextMessage = null
         contextMoreExpanded = false
@@ -3657,11 +3687,13 @@ private fun ChatScreen(
                 selectableMessageId = messageStableId(message)
                 chatError = "已进入文字选择模式，可拖动两端选择柄选中内容并复制"
             }
-            "delete" -> {
-                val remaining = messages.filterNot { messageStableId(it) == messageStableId(message) }
-                messages = remaining
-                onMessagesLoaded(remaining)
-                chatError = "已删除这条消息"
+            "delete" -> scope.launch {
+                try {
+                    hideMessagesForMe(listOf(message))
+                    chatError = "已从你的聊天记录中删除"
+                } catch (e: Exception) {
+                    chatError = e.message ?: "删除消息失败，请重试"
+                }
             }
             "multi" -> {
                 multiSelectMode = true
@@ -4041,12 +4073,17 @@ private fun ChatScreen(
             ) {
                 Text("已选择 ${selectedMessageIds.size} 条", color = Ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 TextButton(onClick = {
-                    val kept = messages.filterNot { (it.id ?: it.hashCode().toString()) in selectedMessageIds }
-                    messages = kept
-                    onMessagesLoaded(kept)
-                    selectedMessageIds = emptySet()
-                    multiSelectMode = false
-                    chatError = "已删除所选消息"
+                    val selected = messages.filter { messageStableId(it) in selectedMessageIds }
+                    scope.launch {
+                        try {
+                            hideMessagesForMe(selected)
+                            selectedMessageIds = emptySet()
+                            multiSelectMode = false
+                            chatError = "已从你的聊天记录中删除所选消息"
+                        } catch (e: Exception) {
+                            chatError = e.message ?: "删除消息失败，请重试"
+                        }
+                    }
                 }) { Text("删除", color = Color(0xFFFF8D8D)) }
                 TextButton(onClick = { selectedMessageIds = emptySet(); multiSelectMode = false }) { Text("取消") }
             }
