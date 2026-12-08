@@ -6135,7 +6135,7 @@ private fun SettingsScreen(prefs: android.content.SharedPreferences, storagePref
     var notifications by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_notifications", true)) }
     var sounds by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_message_sounds", true)) }
     var privacy by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_profile_public", true)) }
-    Column(Modifier.fillMaxSize().background(AppBg)) {
+    Column(Modifier.fillMaxSize().background(AppBg).verticalScroll(rememberScrollState())) {
         TopBar("设置", showBack = true, onBack = onBack)
         Column(Modifier.fillMaxWidth().background(White)) {
             SettingToggleRow("新消息通知", "允许应用显示消息提醒", notifications) { notifications = it; prefs.edit().putBoolean(storagePrefix + "_notifications", it).apply() }
@@ -6144,7 +6144,8 @@ private fun SettingsScreen(prefs: android.content.SharedPreferences, storagePref
             DividerLine()
             SettingToggleRow("个人资料可见", "关闭后减少个人资料展示", privacy) { privacy = it; prefs.edit().putBoolean(storagePrefix + "_profile_public", it).apply() }
         }
-        Text("通知开关目前保存于本机；系统推送服务仍需后续接入。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(16.dp))
+        Text("通知接收还受系统权限和后台省电策略影响。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(16.dp))
+        AppUpdateSettingsSection()
     }
 }
 
