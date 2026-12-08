@@ -3071,9 +3071,12 @@ app.post("/v1/ai/chat", { config: { rateLimit: { max: 20, timeWindow: "1 minute"
 });
 app.setErrorHandler((error, request, reply) => {
   if (reply.sent) return;
-  const statusCode = typeof error.statusCode === "number" &&
-    error.statusCode >= 400 && error.statusCode < 600
-    ? error.statusCode
+  const handledError = error instanceof Error
+    ? error as Error & { statusCode?: number }
+    : new Error("Unknown server error");
+  const statusCode = typeof handledError.statusCode === "number" &&
+    handledError.statusCode >= 400 && handledError.statusCode < 600
+    ? handledError.statusCode
     : 500;
 
   // Keep Fastify's rate-limit status and Retry-After headers intact. Converting
@@ -3094,7 +3097,7 @@ app.setErrorHandler((error, request, reply) => {
     });
   }
 
-  request.log.error(error);
+  request.log.error(handledError);
   return reply.code(500).send({ error: "INTERNAL_ERROR", message: "服务器暂时无法处理请求。" });
 });
 
