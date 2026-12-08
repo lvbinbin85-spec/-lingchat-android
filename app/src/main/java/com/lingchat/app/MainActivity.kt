@@ -443,11 +443,14 @@ private fun XiaXiaoJiApp() {
         val now = System.currentTimeMillis()
         val lastCheck = prefs.getLong("app_update_last_auto_check_at", 0L)
         if (now - lastCheck >= 24L * 60L * 60L * 1000L) {
-            prefs.edit().putLong("app_update_last_auto_check_at", now).apply()
             runCatching { AppUpdateManager.checkLatest(context) }
-                .getOrNull()
-                ?.takeIf { it.versionCode > AppUpdateManager.installedVersion(context).versionCode }
-                ?.let { startupUpdate = it }
+                .onSuccess { latest ->
+                    // Only advance the 24-hour timer after a successful server check.
+                    prefs.edit().putLong("app_update_last_auto_check_at", now).apply()
+                    latest
+                        ?.takeIf { it.versionCode > AppUpdateManager.installedVersion(context).versionCode }
+                        ?.let { startupUpdate = it }
+                }
         }
     }
 
