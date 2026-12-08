@@ -389,10 +389,6 @@ private fun XiaXiaoJiApp() {
         }
     }
 
-    LaunchedEffect(signedIn.accessToken) {
-        PushNotifications.registerCurrentToken(context, signedIn.accessToken)
-    }
-
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val storagePrefix = remember(signedIn.userId) { accountStoragePrefix(signedIn.userId) }
     val cloudConversationsKey = storagePrefix + "_cloud_conversations"
@@ -708,6 +704,17 @@ private fun XiaXiaoJiApp() {
             currentSocket?.close(1000, "App backgrounded")
             currentSocket = null
         }
+        fun registerPushDevice() {
+            PushNotifications.registerCurrentToken(context, signedIn.accessToken) { registered, detail ->
+                if (!disposed && foreground) {
+                    syncMessage = if (registered) {
+                        "后台来电提醒设备已登记"
+                    } else {
+                        "后台来电提醒登记失败：${detail ?: "请检查 Firebase 配置和通知权限"}"
+                    }
+                }
+            }
+        }
         fun scheduleReconnect() {
             if (disposed || !foreground || reconnectScheduled) return
             reconnectScheduled = true
@@ -760,6 +767,7 @@ private fun XiaXiaoJiApp() {
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     foreground = true
+                    registerPushDevice()
                     scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
                     connect()
                 }
@@ -772,6 +780,7 @@ private fun XiaXiaoJiApp() {
         }
         appLifecycle?.addObserver(observer)
         if (foreground) {
+            registerPushDevice()
             scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
             connect()
         }
@@ -4205,6 +4214,9 @@ private fun ChatScreen(
                     voiceTranscribing = messageKey in voiceTranscriptionInProgressIds,
                     voiceTranscriptError = voiceTranscriptionErrors[messageKey],
                     onMusicJoin = { chatError = "邀请卡片已打开；一起听歌实时房间尚未接入" },
+                    onCallAgain = if (message.type.startsWith("CALL_")) ({
+                        onStartCall(if (message.type == "CALL_VIDEO") "VIDEO" else "AUDIO")
+                    }) else null,
                     selected = contextMessage?.let { messageStableId(it) == messageKey } == true,
                     multiSelectMode = multiSelectMode,
                     checked = messageKey in selectedMessageIds,
