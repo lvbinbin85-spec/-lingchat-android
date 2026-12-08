@@ -1194,6 +1194,8 @@ private fun XiaXiaoJiApp() {
             confirmButton = {
                 TextButton(onClick = {
                     startupUpdate = null
+                    activeChat = null
+                    showGroupSettings = false
                     detailTitle = "设置"
                 }) { Text("前往更新", color = Green) }
             },
