@@ -165,7 +165,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 36
-          system-image-api-level: 37.0
+          system-image-api-level: "37.0"
           target: google_apis
           arch: x86_64
           profile: pixel_7
