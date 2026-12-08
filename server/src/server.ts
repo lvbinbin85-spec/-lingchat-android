@@ -1877,7 +1877,7 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
   if (alreadyCalling) return reply.code(409).send({ error: "CALL_BUSY", message: "你或好友正在另一通电话中。" });
 
   // Zero-overage default: use direct peer-to-peer media with the free
-  // signaling Worker and Cloudflare STUN. Billable SFU relay is only used
+  // backend WebSocket signaling endpoint and Cloudflare STUN. Billable SFU relay is only used
   // when the operator explicitly sets CLOUDFLARE_REALTIME_ENABLED=true.
   const transport: ActiveRtcCall["transport"] | null =
     cloudflareRealtimeIsConfigured() ? "CLOUDFLARE" :
@@ -1902,7 +1902,7 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
   if (!transport) {
     return reply.code(503).send({
       error: "RTC_NOT_CONFIGURED",
-      message: "免费直连通话尚未配置，请先部署 Cloudflare Workers 免费信令服务，并设置 RTC_SIGNALING_URL 和 RTC_SIGNALING_JWT_SECRET。"
+      message: "免费直连通话尚未配置，请设置 RTC_SIGNALING_URL（可填写当前后端 HTTPS 地址）和至少 32 位的 RTC_SIGNALING_JWT_SECRET。无需单独部署 Cloudflare Worker。"
     });
   }
 
