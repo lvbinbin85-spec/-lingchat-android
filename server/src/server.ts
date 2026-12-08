@@ -1230,7 +1230,8 @@ app.post("/v1/conversations", async (request, reply) => {
       // Serialize creation/re-entry for this exact friend pair so simultaneous
       // taps cannot create multiple direct conversations.
       const directPairLockKey = [...participantIds].sort().join(":");
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${directPairLockKey}, 0))`;
+      const lockUserId = [...participantIds].sort()[0];
+      await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "User" WHERE "id" = ${lockUserId} FOR UPDATE`;
 
       // A direct conversation may still exist for the friend after the current
       // user deleted it from their own list. Reuse that row instead of creating
