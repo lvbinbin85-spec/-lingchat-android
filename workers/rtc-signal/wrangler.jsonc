@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "xiaxiaoji-rtc-signal",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-07",
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [{ "name": "CALL_ROOMS", "class_name": "CallRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CallRoom"] }],
+  "observability": { "enabled": true }
+}
