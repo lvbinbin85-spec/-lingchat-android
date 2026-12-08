@@ -108,3 +108,43 @@ jobs:
           name: xiaxiaoji-final-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+  runtime-smoke:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: release
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        api-level: [30, 31, 32, 33, 34, 35, 36, 37]
+    steps:
+      - name: Download universal APK
+        uses: actions/download-artifact@v4
+        with:
+          name: xiaxiaoji-final-apk
+          path: dist
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install and launch on Android ${{ matrix.api-level }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            adb logcat -c
+            adb install -r dist/app-debug.apk
+            adb shell am start -W -n com.lingchat.app/.MainActivity
+            sleep 5
+            adb shell pidof com.lingchat.app
+            if adb logcat -d -t 4000 | grep -E "FATAL EXCEPTION|Process: com.lingchat.app"; then
+              echo "Application crashed on Android API ${{ matrix.api-level }}"
+              exit 1
+            fi
