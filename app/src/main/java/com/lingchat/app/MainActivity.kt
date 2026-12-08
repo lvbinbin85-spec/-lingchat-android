@@ -3925,8 +3925,14 @@ private fun ChatScreen(
                 val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST",
                     JSONObject().put("content", "[[media:$key|$fileName]]").put("type", "IMAGE"))
                 val sent = response.optJSONObject("message")
-                localId = "local-camera-" + System.currentTimeMillis()
-                val result = messages + ChatMessage("图片：$fileName", true, "刚刚", sent?.optString("id") ?: localId, "IMAGE", key)
+                val serverId = sent?.optString("id")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: throw IllegalStateException("服务器未返回照片消息编号")
+                // The API broadcasts message.created to this sender too. Merge by
+                // server ID so a fast WebSocket event cannot append the same photo twice.
+                val result = mergeChatMessages(
+                    messages,
+                    listOf(ChatMessage("图片：$fileName", true, "刚刚", serverId, "IMAGE", key))
+                )
                 messages = result
                 onSend("图片：$fileName", result)
                 chatError = "拍摄照片已发送"
