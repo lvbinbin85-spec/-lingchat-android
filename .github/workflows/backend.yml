@@ -571,9 +571,10 @@ jobs:
             -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.messages | length == 0'
           curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
             -H "Authorization: Bearer $SECOND_TOKEN" | jq -e '.messages | length >= 2'
-          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/messages/search?q=两台账号" \
+          search_q=$(jq -rn --arg q "两台账号" '$q | @uri')
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/messages/search?q=$search_q" \
             -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.results | length == 0'
-          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/messages/search?q=两台账号" \
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/messages/search?q=$search_q" \
             -H "Authorization: Bearer $SECOND_TOKEN" | jq -e '.results | length > 0'
 
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
