@@ -192,6 +192,63 @@ async function getFirebaseAccessToken(account: FirebaseServiceAccount) {
   return firebaseAccessToken;
 }
 
+async function sendFirebaseMessage(account: FirebaseServiceAccount, message: Record<string, unknown>) {
+  const endpoint = firebaseMessagesEndpoint(account.project_id);
+  let attempt = 0;
+  let refreshedAfterUnauthorized = false;
+
+  while (attempt < 3) {
+    let accessToken: string;
+    try {
+      accessToken = await getFirebaseAccessToken(account);
+    } catch (error) {
+      if (attempt >= 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+      attempt += 1;
+      continue;
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + accessToken,
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({ message }),
+        signal: AbortSignal.timeout(15000)
+      });
+    } catch (error) {
+      if (attempt >= 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+      attempt += 1;
+      continue;
+    }
+
+    // A cached OAuth token can expire early or be revoked. Refresh it once
+    // before reporting the push as failed.
+    if (response.status === 401 && !refreshedAfterUnauthorized) {
+      firebaseAccessToken = null;
+      firebaseAccessTokenExpiresAt = 0;
+      refreshedAfterUnauthorized = true;
+      continue;
+    }
+
+    if ([408, 429, 500, 502, 503, 504].includes(response.status) && attempt < 2) {
+      const retryAfterSeconds = Number(response.headers.get("retry-after") ?? "0");
+      const delayMs = retryAfterSeconds > 0
+        ? Math.min(1500, retryAfterSeconds * 1000)
+        : 350 * (attempt + 1);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      attempt += 1;
+      continue;
+    }
+    return response;
+  }
+  throw new Error("FCM_SEND_RETRIES_EXHAUSTED");
+}
+
 async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
   const account = getFirebaseServiceAccount();
   if (!account) {
@@ -206,29 +263,18 @@ async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
     app.log.warn({ callId: call.callId, recipientId }, "FCM incoming call push skipped: recipient has no registered device");
     return;
   }
-  const accessToken = await getFirebaseAccessToken(account);
-  const endpoint = firebaseMessagesEndpoint(account.project_id);
   await Promise.all(devices.map(async ({ token }) => {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        authorization: "Bearer " + accessToken,
-        "content-type": "application/json"
+    const response = await sendFirebaseMessage(account, {
+      token,
+      data: {
+        type: "call.invite",
+        callId: call.callId,
+        conversationId: call.conversationId,
+        callerId: call.callerId,
+        callerName: call.callerName,
+        mediaType: call.mediaType
       },
-      body: JSON.stringify({
-        message: {
-          token,
-          data: {
-            type: "call.invite",
-            callId: call.callId,
-            conversationId: call.conversationId,
-            callerId: call.callerId,
-            callerName: call.callerName,
-            mediaType: call.mediaType
-          },
-          android: { priority: "HIGH", ttl: "45s" }
-        }
-      })
+      android: { priority: "HIGH", ttl: "45s" }
     });
     if (!response.ok) {
       const errorBody = await response.json().catch(() => ({})) as {
@@ -272,8 +318,6 @@ async function sendNewMessagePush(
   });
   if (devices.length === 0) return;
 
-  const accessToken = await getFirebaseAccessToken(account);
-  const endpoint = firebaseMessagesEndpoint(account.project_id);
   const senderName = message.sender.displayName || "好友";
   const preview = message.type === "IMAGE" ? "给你发了一张图片"
     : message.type === "VIDEO" ? "给你发了一段视频"
@@ -282,27 +326,18 @@ async function sendNewMessagePush(
     : message.content.replace(/[\r\n]+/g, " ").slice(0, 120);
 
   await Promise.all(devices.map(async ({ token }) => {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        authorization: "Bearer " + accessToken,
-        "content-type": "application/json"
+    const response = await sendFirebaseMessage(account, {
+      token,
+      data: {
+        type: "message.new",
+        messageId: message.id,
+        conversationId: message.conversationId,
+        senderId: message.senderId,
+        senderName,
+        messageType: message.type,
+        preview
       },
-      body: JSON.stringify({
-        message: {
-          token,
-          data: {
-            type: "message.new",
-            messageId: message.id,
-            conversationId: message.conversationId,
-            senderId: message.senderId,
-            senderName,
-            messageType: message.type,
-            preview
-          },
-          android: { priority: "HIGH", ttl: "86400s" }
-        }
-      })
+      android: { priority: "HIGH", ttl: "86400s" }
     });
 
     if (!response.ok) {
@@ -320,6 +355,29 @@ async function sendNewMessagePush(
       app.log.info({ messageId: message.id, recipientId }, "FCM new message push accepted");
     }
   }));
+}
+
+function scheduleNewMessagePush(
+  message: {
+    id: string;
+    conversationId: string;
+    senderId: string;
+    content: string;
+    type: string;
+    sender: { displayName: string };
+  },
+  members: Array<{ userId: string }>,
+  senderId: string
+) {
+  for (const recipient of members) {
+    if (recipient.userId === senderId) continue;
+    void sendNewMessagePush(message, recipient.userId).catch((error) => {
+      app.log.error(
+        { error, messageId: message.id, recipientId: recipient.userId },
+        "FCM new message push failed"
+      );
+    });
+  }
 }
 
 function cloudflareRealtimeEnabled() {
@@ -1095,6 +1153,7 @@ async function createMessage(userId: string, conversationId: string, content: st
       if (socket.readyState === 1) socket.send(event);
     }
   }
+  scheduleNewMessagePush(message, members, userId);
   return message;
 }
 
@@ -1819,15 +1878,7 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
     if (!sockets) continue;
     for (const socket of sockets) if (socket.readyState === 1) socket.send(event);
   }
-  for (const recipient of members) {
-    if (recipient.userId === userId) continue;
-    void sendNewMessagePush(message, recipient.userId).catch((error) => {
-      request.log.error(
-        { error, messageId: message.id, recipientId: recipient.userId },
-        "FCM new message push failed"
-      );
-    });
-  }
+  scheduleNewMessagePush(message, members, userId);
   if (!message) return reply.code(403).send({ error: "NOT_A_MEMBER" });
   return reply.code(201).send({
     message: { ...message, readByCount: 0, readRecipientCount: Math.max(members.length - 1, 0) }
