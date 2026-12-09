@@ -1169,6 +1169,13 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 20, timeWindow: "1 mi
   return reply.code(204).send();
 });
 
+app.get("/v1/push/devices/status", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const deviceCount = await prisma.pushDevice.count({ where: { userId } });
+  return { deviceCount };
+});
+
 app.delete("/v1/push/devices", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;

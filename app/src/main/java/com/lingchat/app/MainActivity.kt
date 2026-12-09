@@ -805,19 +805,19 @@ private fun XiaXiaoJiApp() {
                     when {
                         !registered -> {
                             val message = "后台来电提醒登记失败：${detail ?: "请检查 Firebase 配置"}"
-                            prefs.edit().putString(PushNotifications.PREF_DEVICE_REGISTRATION_STATUS, message).apply()
+                            prefs.edit().putString(PushNotifications.registrationStatusKey(signedIn.userId), message).apply()
                             syncMessage = message
                             callNotice = message
                         }
                         !notificationsAllowed -> {
                             val message = "设备已登记，但系统通知权限未开启，请允许夏小集发送通知"
-                            prefs.edit().putString(PushNotifications.PREF_DEVICE_REGISTRATION_STATUS, message).apply()
+                            prefs.edit().putString(PushNotifications.registrationStatusKey(signedIn.userId), message).apply()
                             syncMessage = message
                             callNotice = message
                         }
                         else -> {
                             val message = "后台来电提醒设备已登记"
-                            prefs.edit().putString(PushNotifications.PREF_DEVICE_REGISTRATION_STATUS, message).apply()
+                            prefs.edit().putString(PushNotifications.registrationStatusKey(signedIn.userId), message).apply()
                             syncMessage = message
                         }
                     }
@@ -6195,8 +6195,8 @@ private fun SettingsScreen(
     var sounds by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_message_sounds", true)) }
     var privacy by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_profile_public", true)) }
     var registeringPushDevice by remember { mutableStateOf(false) }
-    var pushRegistrationStatus by remember {
-        mutableStateOf(prefs.getString(PushNotifications.PREF_DEVICE_REGISTRATION_STATUS, "尚未确认本机推送登记") ?: "尚未确认本机推送登记")
+    var pushRegistrationStatus by remember(session.userId) {
+        mutableStateOf(prefs.getString(PushNotifications.registrationStatusKey(session.userId), "尚未确认本机推送登记") ?: "尚未确认本机推送登记")
     }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -6211,18 +6211,39 @@ private fun SettingsScreen(
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     val systemNotificationsEnabled = runtimeNotificationPermissionGranted &&
         NotificationManagerCompat.from(context).areNotificationsEnabled()
+    var pushStatusRefresh by remember(session.userId) { mutableStateOf(0) }
+    var serverDeviceCount by remember(session.userId) { mutableStateOf<Int?>(null) }
+    var serverDeviceStatusError by remember(session.userId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(session.userId, session.accessToken, pushStatusRefresh) {
+        serverDeviceStatusError = null
+        try {
+            val status = cloudRequest("/v1/push/devices/status", session.accessToken)
+            serverDeviceCount = status.optInt("deviceCount", 0)
+        } catch (error: Exception) {
+            serverDeviceCount = null
+            serverDeviceStatusError = error.message ?: "无法核对服务器登记状态"
+        }
+    }
+    val serverDeviceStatusText = when {
+        serverDeviceCount == 0 -> "服务器核验：此账号尚未登记任何设备"
+        serverDeviceCount != null -> "服务器核验：此账号已登记 ${serverDeviceCount} 台设备"
+        serverDeviceStatusError != null -> "服务器核验暂不可用：$serverDeviceStatusError"
+        else -> "正在核对服务器登记情况…"
+    }
 
     fun registerThisDevice() {
         registeringPushDevice = true
         pushRegistrationStatus = "正在获取 Firebase 令牌并登记本机设备…"
         PushNotifications.registerCurrentToken(context, session.accessToken) { registered, detail ->
             registeringPushDevice = false
+            pushStatusRefresh += 1
             pushRegistrationStatus = when {
                 !registered -> "本机登记失败：" + (detail ?: "请检查网络和 Firebase 配置")
                 !systemNotificationsEnabled -> "本机已登记，但系统通知权限未开启"
                 else -> "本机推送设备已成功登记，可以接收后台来电推送"
             }
-            prefs.edit().putString(PushNotifications.PREF_DEVICE_REGISTRATION_STATUS, pushRegistrationStatus).apply()
+            prefs.edit().putString(PushNotifications.registrationStatusKey(session.userId), pushRegistrationStatus).apply()
         }
     }
 
@@ -6247,6 +6268,7 @@ private fun SettingsScreen(
                 fontSize = 12.sp
             )
             Text(pushRegistrationStatus, color = Sub, fontSize = 12.sp)
+            Text(serverDeviceStatusText, color = if (serverDeviceCount == 0) Color(0xFFFFB46B) else Sub, fontSize = 12.sp)
             Button(
                 onClick = { registerThisDevice() },
                 enabled = !registeringPushDevice,
