@@ -1823,10 +1823,8 @@ private fun MessagesScreen(
                         Text("还没有聊天", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(8.dp))
                         Text("添加朋友后，你们的聊天会显示在这里", color = Sub, fontSize = 12.sp)
-                        {
-                            Spacer(Modifier.height(16.dp))
-                            Text("去好友页面添加朋友  ›", color = Green, fontSize = 13.sp, modifier = Modifier.clickable(onClick = onNewChat).padding(8.dp))
-                        }
+                        Spacer(Modifier.height(16.dp))
+                        Text("去好友页面添加朋友  ›", color = Green, fontSize = 13.sp, modifier = Modifier.clickable(onClick = onNewChat).padding(8.dp))
                     }
                 }
             }
@@ -5631,7 +5629,6 @@ private fun MeScreen(
             ProfileQuickAction("设置", "⚙", Modifier.weight(1f)) { onOpen("设置") }
         }
         Text("账户与偏好", color = Sub, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 17.dp, top = 2.dp, bottom = 8.dp))
-        ProfileRow("AI 助手", "智能聊天、总结与创作", "✦") { onOpen("AI助手") }
         ProfileRow("我的二维码", "分享二维码，让好友找到你", "▦") { onOpen("我的二维码") }
         ProfileRow("账号资料", "昵称与个人名片", "✎") { onOpen("个人资料") }
         ProfileRow("我的收藏", "珍藏消息和重要内容", "☆") { onOpen("收藏") }
