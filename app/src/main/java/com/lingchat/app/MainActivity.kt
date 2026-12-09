@@ -6191,12 +6191,14 @@ private fun SettingsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     var notifications by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_notifications", true)) }
     var sounds by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_message_sounds", true)) }
     var privacy by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_profile_public", true)) }
     val vivoDevice = (Build.BRAND + " " + Build.MANUFACTURER + " " + Build.PRODUCT).lowercase(Locale.ROOT).let { it.contains("vivo") || it.contains("iqoo") }
     var vivoPushConsent by remember(session.userId) { mutableStateOf(prefs.getBoolean(PushNotifications.PREF_VIVO_PUSH_CONSENT, false)) }
     var showVivoPushConsentDialog by remember { mutableStateOf(false) }
+    var vivoRegId by remember(session.userId) { mutableStateOf(prefs.getString("vivo_device_token", null).orEmpty()) }
     var registeringPushDevice by remember { mutableStateOf(false) }
     var pushRegistrationStatus by remember(session.userId) {
         mutableStateOf(prefs.getString(PushNotifications.registrationStatusKey(session.userId), "尚未确认本机推送登记") ?: "尚未确认本机推送登记")
@@ -6244,7 +6246,10 @@ private fun SettingsScreen(
             pushRegistrationStatus = when {
                 !registered -> "本机登记失败：" + (detail ?: "请检查网络和 Firebase 配置")
                 !systemNotificationsEnabled -> "本机已登记，但系统通知权限未开启"
-                else -> "本机推送设备已成功登记（通道：${detail ?: "FCM"}）"
+                else -> {
+                    vivoRegId = prefs.getString("vivo_device_token", null).orEmpty()
+                    "本机推送设备已成功登记（通道：${detail ?: "FCM"}）"
+                }
             }
             prefs.edit().putString(PushNotifications.registrationStatusKey(session.userId), pushRegistrationStatus).apply()
         }
@@ -6265,6 +6270,7 @@ private fun SettingsScreen(
                         showVivoPushConsentDialog = true
                     } else {
                         vivoPushConsent = false
+                        vivoRegId = ""
                         registeringPushDevice = true
                         PushNotifications.setVivoPushConsent(context, session.accessToken, false) { registered, detail ->
                             registeringPushDevice = false
@@ -6277,6 +6283,15 @@ private fun SettingsScreen(
                             prefs.edit().putString(PushNotifications.registrationStatusKey(session.userId), pushRegistrationStatus).apply()
                         }
                     }
+                }
+                if (vivoPushConsent && vivoRegId.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(vivoRegId))
+                            pushRegistrationStatus = "本机 vivo RegId 已复制，可添加到 vivo 后台测试设备列表"
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("复制本机 vivo 测试设备 RegId") }
                 }
             }
         }
@@ -6339,6 +6354,7 @@ private fun SettingsScreen(
                         PushNotifications.setVivoPushConsent(context, session.accessToken, true) { registered, detail ->
                             registeringPushDevice = false
                             pushStatusRefresh += 1
+                            if (registered) vivoRegId = prefs.getString("vivo_device_token", null).orEmpty()
                             pushRegistrationStatus = when {
                                 registered && systemNotificationsEnabled -> "vivo / iQOO 厂商推送设备已登记"
                                 registered -> "vivo 设备已登记，但系统通知权限未开启"
