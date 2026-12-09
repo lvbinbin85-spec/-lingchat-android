@@ -43,6 +43,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -1083,7 +1084,7 @@ private fun XiaXiaoJiApp() {
                             onOpenChat = { activeChat = it },
                             onSearchResult = { activeChat = it },
                             onNewChat = { selectedTab = MainTab.Contacts },
-                            onOpenProfile = { detailTitle = "个人资料" },
+                            onOpenProfile = { detailTitle = "个人中心" },
                             onOpenFavorites = { detailTitle = "收藏" },
                             onOpenSettings = { detailTitle = "设置" },
                             onOpenQrScan = { detailTitle = "扫一扫" },
@@ -5780,82 +5781,212 @@ private fun MeScreen(
     onLogout: () -> Unit,
     onOpen: (String) -> Unit
 ) {
-    Column(Modifier.fillMaxSize().background(AppBg)) {
-        Box(
-            Modifier.fillMaxWidth().height(282.dp).background(
-                Brush.linearGradient(listOf(Color(0xFF173E35), Color(0xFF233D48), Color(0xFF171D25)))
-            )
+    Column(
+        Modifier.fillMaxSize()
+            .background(AppBg)
+            .verticalScroll(rememberScrollState())
+    ) {
+        // QQ-inspired personal space header: clean top bar, profile card and grouped shortcuts.
+        Row(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 18.dp, top = 12.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 15.dp)) {
+            Text("个人空间", color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Box(
+                Modifier.size(40.dp).clip(CircleShape)
+                    .background(PanelRaised)
+                    .clickable { onOpen("我的二维码") },
+                contentAlignment = Alignment.Center
+            ) { Text("▦", color = Ink, fontSize = 22.sp) }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier.size(40.dp).clip(CircleShape)
+                    .background(PanelRaised)
+                    .clickable { onOpen("设置") },
+                contentAlignment = Alignment.Center
+            ) { Text("⚙", color = Ink, fontSize = 20.sp) }
+        }
+
+        Spacer(Modifier.height(82.dp))
+        Surface(
+            color = White,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, Line),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+                .clickable { onOpen("个人资料") }
+        ) {
+            Column(Modifier.padding(horizontal = 18.dp, vertical = 18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("个人中心", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.weight(1f))
-                    Text("✧", color = Color(0xFF9DE7C5), fontSize = 23.sp)
-                }
-                Spacer(Modifier.height(13.dp))
-                Text("把日常，聊成故事。", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                Text("在这里，收藏每一次真诚的相遇", color = Color(0xFFC4D6D0), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                Spacer(Modifier.height(16.dp))
-                Surface(color = Color(0xFF252E34), shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { onOpen("个人资料") }.padding(horizontal = 15.dp, vertical = 15.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Avatar(displayName, 58, Color(0xFF347A68), imageUrl = avatarUrl, accessToken = accessToken)
-                        Spacer(Modifier.width(13.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(displayName, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.height(5.dp))
-                            Text("小集号  $accountId", color = Color(0xFFB0BBC1), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(bio.ifBlank { "编辑个人名片 · 展示你的独特态度" }, color = Color(0xFF8FDDB8), fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-                        }
-                        Text("›", color = Color(0xFFB9C8C5), fontSize = 25.sp)
+                    Avatar(
+                        displayName,
+                        82,
+                        avatarColor(accountId),
+                        imageUrl = avatarUrl,
+                        accessToken = accessToken
+                    )
+                    Spacer(Modifier.width(15.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            displayName.ifBlank { "夏小集用户" },
+                            color = Ink,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "夏小集号：$accountId",
+                            color = Sub,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(top = 6.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            bio.ifBlank { "编辑个性签名，展示我的独特态度。" },
+                            color = Color(0xFFB7C0C5),
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 9.dp)
+                        )
                     }
+                    Text("›", color = Sub, fontSize = 27.sp)
+                }
+                Spacer(Modifier.height(17.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "✎  编辑资料",
+                        color = Green,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(RoundedCornerShape(18.dp))
+                            .background(PanelRaised)
+                            .clickable { onOpen("个人资料") }
+                            .padding(horizontal = 14.dp, vertical = 9.dp)
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "我的二维码  ▦",
+                        color = Sub,
+                        fontSize = 12.sp,
+                        modifier = Modifier.clickable { onOpen("我的二维码") }
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                    )
                 }
             }
         }
+
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 13.dp),
-            horizontalArrangement = Arrangement.spacedBy(9.dp)
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(White)
+                .border(1.dp, Line, RoundedCornerShape(18.dp))
+                .padding(vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            ProfileQuickAction("收藏", "☆", Modifier.weight(1f)) { onOpen("收藏") }
-            ProfileQuickAction("个人资料", "⌁", Modifier.weight(1f)) { onOpen("个人资料") }
-            ProfileQuickAction("设置", "⚙", Modifier.weight(1f)) { onOpen("设置") }
+            PersonalShortcut("通知", "♧", Modifier.weight(1f)) { onOpen("设置") }
+            Box(Modifier.width(1.dp).height(34.dp).background(Line))
+            PersonalShortcut("收藏", "☆", Modifier.weight(1f)) { onOpen("收藏") }
+            Box(Modifier.width(1.dp).height(34.dp).background(Line))
+            PersonalShortcut("动态", "◉", Modifier.weight(1f)) { onOpen("动态") }
         }
-        Text("账户与偏好", color = Sub, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 17.dp, top = 2.dp, bottom = 8.dp))
-        ProfileRow("账号资料", "昵称与个人名片", "✎") { onOpen("个人资料") }
-        ProfileRow("我的收藏", "珍藏消息和重要内容", "☆") { onOpen("收藏") }
-        ProfileRow("设置与隐私", "通知、账号和个人隐私", "⚙") { onOpen("设置") }
-        ProfileRow("退出登录", "安全退出当前账号", "↪") { onLogout() }
-        Spacer(Modifier.weight(1f))
-        Text("夏小集 · 把心意好好收藏", color = Color(0xFF707B83), fontSize = 10.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp))
+
+        Text(
+            "我的服务",
+            color = Sub,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 8.dp)
+        )
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(White)
+                .border(1.dp, Line, RoundedCornerShape(18.dp))
+        ) {
+            PersonalHubRow("相册", "分享生活中的精彩瞬间", "▧", Color(0xFFFFC83D)) { onOpen("动态") }
+            PersonalHubDivider()
+            PersonalHubRow("收藏", "珍藏重要消息和内容", "☆", Color(0xFF35A9F5)) { onOpen("收藏") }
+            PersonalHubDivider()
+            PersonalHubRow("文件", "查看文件传输入口", "▱", Color(0xFF38B9D8)) { onOpen("文件") }
+        }
+
+        Text(
+            "账号与设置",
+            color = Sub,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(start = 20.dp, top = 18.dp, bottom = 8.dp)
+        )
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(White)
+                .border(1.dp, Line, RoundedCornerShape(18.dp))
+        ) {
+            PersonalHubRow("设置与隐私", "通知、账号安全和隐私选项", "⚙", Color(0xFF39C982)) { onOpen("设置") }
+            PersonalHubDivider()
+            PersonalHubRow("我的二维码", "让好友快速添加我", "▦", Color(0xFF9A8BFF)) { onOpen("我的二维码") }
+            PersonalHubDivider()
+            PersonalHubRow("退出登录", "退出当前夏小集账号", "↪", Color(0xFFE87979), onClick = onLogout)
+        }
+        Text(
+            "夏小集 · 把心意好好收藏",
+            color = Color(0xFF66717A),
+            fontSize = 10.sp,
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 22.dp, bottom = 24.dp)
+        )
     }
 }
 
 @Composable
-private fun ProfileQuickAction(title: String, symbol: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Surface(color = White, shape = RoundedCornerShape(15.dp), modifier = modifier.clickable(onClick = onClick)) {
-        Column(Modifier.padding(vertical = 13.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(symbol, color = Green, fontSize = 22.sp)
-            Spacer(Modifier.height(5.dp))
-            Text(title, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-        }
+private fun PersonalShortcut(
+    title: String,
+    symbol: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(symbol, color = Green, fontSize = 22.sp)
+        Spacer(Modifier.height(5.dp))
+        Text(title, color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
 
 @Composable
-private fun ProfileRow(title: String, subtitle: String, symbol: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).background(White, RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(horizontal = 15.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(34.dp).background(PanelRaised, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-            Text(symbol, color = Green, fontSize = 17.sp)
-        }
+private fun PersonalHubRow(
+    title: String,
+    subtitle: String,
+    symbol: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(38.dp).clip(RoundedCornerShape(11.dp))
+                .background(tint.copy(alpha = 0.13f)),
+            contentAlignment = Alignment.Center
+        ) { Text(symbol, color = tint, fontSize = 20.sp) }
         Spacer(Modifier.width(13.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = Ink, fontSize = 15.sp)
-            Text(subtitle, color = Sub, fontSize = 11.sp)
+            Text(title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = Sub, fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
         }
-        Text("›", color = Color.LightGray, fontSize = 22.sp)
+        Text("›", color = Color(0xFF7E8991), fontSize = 24.sp)
     }
+}
+
+@Composable
+private fun PersonalHubDivider() {
+    Box(Modifier.fillMaxWidth().padding(start = 66.dp, end = 14.dp).height(1.dp).background(Line))
 }
 
 private data class PreparedAvatar(val bitmap: Bitmap, val jpegBytes: ByteArray)

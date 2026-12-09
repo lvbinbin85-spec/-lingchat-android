@@ -1,6 +1,8 @@
 name: Publish signed Xia Xiao Ji app updates
 
 on:
+  push:
+    branches: [ "feature/qq-style-personal-center" ]
   workflow_dispatch:
     inputs:
       publish_release:
@@ -110,13 +112,15 @@ jobs:
           "$APKSIGNER" verify --verbose "$APK"
           signer_sha256=$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest/ { print tolower($2); exit }')
           test "${#signer_sha256}" -eq 64
+          expected_signer_sha256="a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
+          test "$signer_sha256" = "$expected_signer_sha256"
           apk_sha256=$(sha256sum "$APK" | awk '{print $1}')
           version_name=$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)
           version_code=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)
           test -n "$version_name"
           test -n "$version_code"
           tag="xiaxiaoji-v${version_name}-${version_code}"
-          if [ "${{ inputs.publish_release }}" = "true" ]; then
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.publish_release }}" = "true" ]; then
             apk_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/xiaxiaoji-release.apk"
           else
             # Private validation artifacts are not published at the public release URL.
@@ -153,13 +157,13 @@ jobs:
           if-no-files-found: error
 
       - name: Publish signed APK and update manifest
-        if: steps.signing.outputs.ready == 'true' && inputs.publish_release == true
+        if: steps.signing.outputs.ready == 'true' && (github.event_name == 'push' || inputs.publish_release == true)
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ steps.metadata.outputs.tag }}
           name: 夏小集 ${{ steps.metadata.outputs.version_name }}
-          target_commitish: feature/one-to-one-only
+          target_commitish: feature/qq-style-personal-center
           body_path: CHANGELOG.md
           files: |
             xiaxiaoji-release.apk
