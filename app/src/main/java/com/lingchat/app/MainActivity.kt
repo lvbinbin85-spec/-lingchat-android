@@ -5092,15 +5092,22 @@ private fun CloudflareVideoSurface(
         },
         update = { view -> view.setMirror(mirror) }
     )
+    // Track changes must not release the SurfaceViewRenderer: the same AndroidView
+    // instance is reused when a remote track arrives. Releasing it here leaves the
+    // reused renderer permanently black. Detach only the old track on key changes.
     DisposableEffect(renderer, track) {
         val currentRenderer = renderer
         if (currentRenderer != null && track != null) track.addSink(currentRenderer)
         onDispose {
-            if (currentRenderer != null) {
-                if (track != null) track.removeSink(currentRenderer)
-                currentRenderer.release()
-                if (renderer === currentRenderer) renderer = null
-            }
+            if (currentRenderer != null && track != null) track.removeSink(currentRenderer)
+        }
+    }
+    // Release the renderer only when the renderer itself leaves composition.
+    DisposableEffect(renderer) {
+        val currentRenderer = renderer
+        onDispose {
+            currentRenderer?.release()
+            if (renderer === currentRenderer) renderer = null
         }
     }
 }
