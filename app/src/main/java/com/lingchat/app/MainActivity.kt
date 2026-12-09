@@ -6191,9 +6191,14 @@ private fun SettingsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     var notifications by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_notifications", true)) }
     var sounds by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_message_sounds", true)) }
     var privacy by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_profile_public", true)) }
+    val vivoDevice = (Build.BRAND + " " + Build.MANUFACTURER + " " + Build.PRODUCT).lowercase(Locale.ROOT).let { it.contains("vivo") || it.contains("iqoo") }
+    var vivoPushConsent by remember(session.userId) { mutableStateOf(prefs.getBoolean(PushNotifications.PREF_VIVO_PUSH_CONSENT, false)) }
+    var showVivoPushConsentDialog by remember { mutableStateOf(false) }
+    var vivoRegId by remember(session.userId) { mutableStateOf(prefs.getString("vivo_device_token", null).orEmpty()) }
     var registeringPushDevice by remember { mutableStateOf(false) }
     var pushRegistrationStatus by remember(session.userId) {
         mutableStateOf(prefs.getString(PushNotifications.registrationStatusKey(session.userId), "尚未确认本机推送登记") ?: "尚未确认本机推送登记")
@@ -6234,14 +6239,15 @@ private fun SettingsScreen(
 
     fun registerThisDevice() {
         registeringPushDevice = true
-        pushRegistrationStatus = "正在获取 Firebase 令牌并登记本机设备…"
+        pushRegistrationStatus = "正在检测本机推送通道并登记设备…"
         PushNotifications.registerCurrentToken(context, session.accessToken) { registered, detail ->
             registeringPushDevice = false
             pushStatusRefresh += 1
+            if (registered) vivoRegId = prefs.getString("vivo_device_token", null).orEmpty()
             pushRegistrationStatus = when {
                 !registered -> "本机登记失败：" + (detail ?: "请检查网络和 Firebase 配置")
                 !systemNotificationsEnabled -> "本机已登记，但系统通知权限未开启"
-                else -> "本机推送设备已成功登记，可以接收后台来电推送"
+                else -> "本机推送设备已成功登记（通道：${detail ?: "FCM"}）"
             }
             prefs.edit().putString(PushNotifications.registrationStatusKey(session.userId), pushRegistrationStatus).apply()
         }
@@ -6255,6 +6261,37 @@ private fun SettingsScreen(
             SettingToggleRow("消息提示音", "控制应用内消息提示音开关", sounds) { sounds = it; prefs.edit().putBoolean(storagePrefix + "_message_sounds", it).apply() }
             DividerLine()
             SettingToggleRow("个人资料可见", "关闭后减少个人资料展示", privacy) { privacy = it; prefs.edit().putBoolean(storagePrefix + "_profile_public", it).apply() }
+            if (vivoDevice) {
+                DividerLine()
+                SettingToggleRow("vivo / iQOO 系统推送", "启用 vivo 厂商通道，改善后台消息与来电送达", vivoPushConsent) { enabled ->
+                    if (enabled) {
+                        showVivoPushConsentDialog = true
+                    } else {
+                        vivoPushConsent = false
+                        vivoRegId = ""
+                        registeringPushDevice = true
+                        PushNotifications.setVivoPushConsent(context, session.accessToken, false) { registered, detail ->
+                            registeringPushDevice = false
+                            pushStatusRefresh += 1
+                            pushRegistrationStatus = if (registered) {
+                                "已关闭 vivo 通道，当前使用 FCM 设备推送"
+                            } else {
+                                "切换回 FCM 失败：${detail ?: "请检查网络"}"
+                            }
+                            prefs.edit().putString(PushNotifications.registrationStatusKey(session.userId), pushRegistrationStatus).apply()
+                        }
+                    }
+                }
+                if (vivoPushConsent && vivoRegId.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(vivoRegId))
+                            pushRegistrationStatus = "本机 vivo RegId 已复制，可添加到 vivo 后台测试设备列表"
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("复制本机 vivo 测试设备 RegId") }
+                }
+            }
         }
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
@@ -6297,6 +6334,48 @@ private fun SettingsScreen(
         }
         Text("通知接收还受系统权限和后台省电策略影响。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(16.dp))
         AppUpdateSettingsSection()
+    }
+
+    if (showVivoPushConsentDialog) {
+        AlertDialog(
+            onDismissRequest = { showVivoPushConsentDialog = false },
+            title = { Text("启用 vivo / iQOO 系统推送") },
+            text = {
+                Text("启用后，夏小集会调用 vivo 官方 Push SDK，为这台手机申请并登记推送标识（RegId）。vivo 官方说明，SDK 为提供推送服务会处理应用基本信息（包名、版本、AppID、AppKey、SDK 版本）、RegId、设备类型及 Android 系统类型/版本，并统计 SDK 接口调用情况。启用前请阅读 vivo SDK 隐私政策；你可以随时关闭此通道。SDK 只有在你点击“同意并启用”后才会初始化。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showVivoPushConsentDialog = false
+                        vivoPushConsent = true
+                        registeringPushDevice = true
+                        PushNotifications.setVivoPushConsent(context, session.accessToken, true) { registered, detail ->
+                            registeringPushDevice = false
+                            pushStatusRefresh += 1
+                            if (registered) vivoRegId = prefs.getString("vivo_device_token", null).orEmpty()
+                            pushRegistrationStatus = when {
+                                registered && systemNotificationsEnabled -> "vivo / iQOO 厂商推送设备已登记"
+                                registered -> "vivo 设备已登记，但系统通知权限未开启"
+                                else -> "vivo 通道暂未启用，已尝试回退 FCM：${detail ?: "请稍后重试"}"
+                            }
+                            prefs.edit().putString(PushNotifications.registrationStatusKey(session.userId), pushRegistrationStatus).apply()
+                        }
+                    }
+                ) { Text("同意并启用") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://dev.vivo.com.cn/documentCenter/doc/706")))
+                            }
+                        }
+                    ) { Text("查看隐私政策") }
+                    TextButton(onClick = { showVivoPushConsentDialog = false }) { Text("暂不同意") }
+                }
+            }
+        )
     }
 }
 

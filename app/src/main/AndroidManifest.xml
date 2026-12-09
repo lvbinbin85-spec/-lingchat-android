@@ -20,6 +20,23 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />
+        <!-- vivo/iQOO vendor push is enabled only after the user accepts the SDK privacy notice. -->
+        <meta-data
+            android:name="com.vivo.push.api_key"
+            android:value="${vivoAppKey}" />
+        <meta-data
+            android:name="com.vivo.push.app_id"
+            android:value="${vivoAppId}" />
+        <service
+            android:name="com.vivo.push.sdk.service.CommandClientService"
+            android:process=":push"
+            android:exported="true" />
+        <activity
+            android:name="com.vivo.push.sdk.LinkProxyClientActivity"
+            android:process=":push"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service
             android:name=".XiaXiaoJiMessagingService"
             android:exported="false">

@@ -192,64 +192,211 @@ async function getFirebaseAccessToken(account: FirebaseServiceAccount) {
   return firebaseAccessToken;
 }
 
-async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
-  const account = getFirebaseServiceAccount();
-  if (!account) {
-    app.log.warn({ callId: call.callId }, "FCM incoming call push skipped: Firebase service account is not configured");
+type VivoPushConfig = { appId: string; appKey: string; appSecret: string };
+type VivoPushNotification = {
+  title: string;
+  content: string;
+  notifyType: 1 | 2 | 3 | 4;
+  timeToLive: number;
+  customData: Record<string, string>;
+};
+let vivoAuthToken: string | null = null;
+let vivoAuthTokenExpiresAt = 0;
+let vivoPushPausedUntil = 0;
+
+function vivoPushTestMode() {
+  const configured = process.env.VIVO_PUSH_TEST_MODE?.trim().toLowerCase();
+  // Default to test-only delivery. Production mode must be explicitly enabled after
+  // vivo store approval and the system-message classification has been confirmed.
+  return configured !== "false" && configured !== "0";
+}
+
+function getVivoPushConfig(): VivoPushConfig | null {
+  const appId = process.env.VIVO_PUSH_APP_ID?.trim() ?? "";
+  const appKey = process.env.VIVO_PUSH_APP_KEY?.trim() ?? "";
+  const appSecret = process.env.VIVO_PUSH_APP_SECRET?.trim() ?? "";
+  if (!/^\d+$/.test(appId) || !appKey || !appSecret) return null;
+  return { appId, appKey, appSecret };
+}
+
+function vivoPushIsConfigured() {
+  return getVivoPushConfig() !== null;
+}
+
+async function getVivoAuthToken(config: VivoPushConfig): Promise<string> {
+  if (vivoAuthToken && Date.now() < vivoAuthTokenExpiresAt) return vivoAuthToken;
+  const timestamp = Date.now();
+  const sign = createHash("md5")
+    .update(config.appId + config.appKey + String(timestamp) + config.appSecret)
+    .digest("hex");
+  const response = await fetch("https://api-push.vivo.com.cn/message/auth", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ appId: Number(config.appId), appKey: config.appKey, timestamp, sign }),
+    signal: AbortSignal.timeout(15000)
+  });
+  const result = await response.json().catch(() => ({})) as {
+    result?: number; desc?: string; authToken?: string
+  };
+  if (!response.ok || result.result !== 0 || !result.authToken) {
+    throw new Error("VIVO_AUTH_FAILED_" + (result.result ?? response.status));
+  }
+  vivoAuthToken = result.authToken;
+  // The provider token is valid for 24 hours. Refresh one hour early.
+  vivoAuthTokenExpiresAt = Date.now() + 23 * 60 * 60 * 1000;
+  return result.authToken;
+}
+
+async function sendVivoPushToUser(
+  recipientId: string,
+  notification: VivoPushNotification
+) {
+  const config = getVivoPushConfig();
+  if (!config) return;
+  if (Date.now() < vivoPushPausedUntil) {
+    app.log.warn({ recipientId }, "vivo push temporarily paused after provider rate-limit response");
     return;
   }
   const devices = await prisma.pushDevice.findMany({
-    where: { userId: recipientId },
+    where: { userId: recipientId, platform: "VIVO" },
     select: { token: true }
   });
-  if (devices.length === 0) {
-    app.log.warn({ callId: call.callId, recipientId }, "FCM incoming call push skipped: recipient has no registered device");
+  if (devices.length === 0) return;
+  let authToken: string;
+  try {
+    authToken = await getVivoAuthToken(config);
+  } catch (error) {
+    app.log.warn({
+      recipientId,
+      errorName: error instanceof Error ? error.name : "UnknownError"
+    }, "vivo push authentication failed");
     return;
   }
-  const accessToken = await getFirebaseAccessToken(account);
-  const endpoint = firebaseMessagesEndpoint(account.project_id);
+
   await Promise.all(devices.map(async ({ token }) => {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        authorization: "Bearer " + accessToken,
-        "content-type": "application/json"
-      },
-      body: JSON.stringify({
-        message: {
-          token,
-          data: {
-            type: "call.invite",
-            callId: call.callId,
-            conversationId: call.conversationId,
-            callerId: call.callerId,
-            callerName: call.callerName,
-            mediaType: call.mediaType
-          },
-          android: { priority: "HIGH", ttl: "45s" }
-        }
-      })
-    });
-    if (!response.ok) {
-      const errorBody = await response.json().catch(() => ({})) as {
-        error?: { details?: Array<{ errorCode?: string }>; status?: string; message?: string }
+    try {
+      const requestId = createHash("sha256")
+        .update(recipientId + ":" + token + ":" + Date.now() + ":" + Math.random())
+        .digest("hex").slice(0, 32);
+      const response = await fetch("https://api-push.vivo.com.cn/message/send", {
+        method: "POST",
+        headers: { authToken, "content-type": "application/json" },
+        body: JSON.stringify({
+          appId: Number(config.appId),
+          regId: token,
+          notifyType: notification.notifyType,
+          title: Array.from(notification.title).slice(0, 20).join(""),
+          content: Array.from(notification.content).slice(0, 50).join(""),
+          timeToLive: Math.max(60, Math.min(604800, notification.timeToLive)),
+          skipType: 1,
+          clientCustomMap: notification.customData,
+          requestId,
+          pushMode: vivoPushTestMode() ? 1 : 0
+        }),
+        signal: AbortSignal.timeout(15000)
+      });
+      const result = await response.json().catch(() => ({})) as {
+        result?: number; desc?: string; taskId?: string; invalidUser?: { status?: number }
       };
-      const unregistered = errorBody.error?.details?.some((detail) => detail.errorCode === "UNREGISTERED");
-      if (unregistered || response.status === 404) {
-        await prisma.pushDevice.deleteMany({ where: { token, userId: recipientId } });
-        app.log.warn({ callId: call.callId, recipientId }, "FCM removed an unregistered device token");
-      } else {
+      if (!response.ok || result.result !== 0) {
+        if (result.result === 10000) {
+          // Force a fresh provider auth token on the next notification attempt.
+          vivoAuthToken = null;
+          vivoAuthTokenExpiresAt = 0;
+        }
+        if (result.result === 10070) {
+          // Stop further sends for 24 hours instead of repeatedly hitting a provider quota.
+          vivoPushPausedUntil = Date.now() + 24 * 60 * 60 * 1000;
+        } else if (result.result === 10072) {
+          // Provider rate limit: cool down before any later notification.
+          vivoPushPausedUntil = Date.now() + 60 * 1000;
+        }
+        if (result.result === 10302 && !vivoPushTestMode()) {
+          await prisma.pushDevice.deleteMany({ where: { userId: recipientId, token } });
+          app.log.info({ recipientId }, "vivo removed an invalid production RegId");
+          return;
+        }
         app.log.warn({
-          callId: call.callId,
           recipientId,
           status: response.status,
-          fcmStatus: errorBody.error?.status
-        }, "FCM incoming call push failed");
+          resultCode: result.result,
+          testMode: vivoPushTestMode()
+        }, "vivo push send failed");
+        return;
       }
-    } else {
-      app.log.info({ callId: call.callId, recipientId }, "FCM incoming call push accepted");
+      app.log.info({ recipientId, taskId: result.taskId }, "vivo push accepted");
+    } catch (error) {
+      app.log.warn({
+        recipientId,
+        errorName: error instanceof Error ? error.name : "UnknownError"
+      }, "vivo push send request failed");
     }
   }));
+}
+
+async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
+  const devices = await prisma.pushDevice.findMany({
+    where: { userId: recipientId, platform: { in: ["ANDROID", "FCM"] } },
+    select: { token: true }
+  });
+  const account = getFirebaseServiceAccount();
+  if (account && devices.length > 0) {
+    try {
+      const accessToken = await getFirebaseAccessToken(account);
+      const endpoint = firebaseMessagesEndpoint(account.project_id);
+      await Promise.all(devices.map(async ({ token }) => {
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: { authorization: "Bearer " + accessToken, "content-type": "application/json" },
+          body: JSON.stringify({
+            message: {
+              token,
+              data: {
+                type: "call.invite",
+                callId: call.callId,
+                conversationId: call.conversationId,
+                callerId: call.callerId,
+                callerName: call.callerName,
+                mediaType: call.mediaType
+              },
+              android: { priority: "HIGH", ttl: "45s" }
+            }
+          })
+        });
+        if (!response.ok) {
+          const errorBody = await response.json().catch(() => ({})) as {
+            error?: { details?: Array<{ errorCode?: string }>; status?: string }
+          };
+          const unregistered = errorBody.error?.details?.some((detail) => detail.errorCode === "UNREGISTERED");
+          if (unregistered || response.status === 404) {
+            await prisma.pushDevice.deleteMany({ where: { token, userId: recipientId } });
+            app.log.warn({ callId: call.callId, recipientId }, "FCM removed an unregistered device token");
+          } else {
+            app.log.warn({ callId: call.callId, recipientId, status: response.status, fcmStatus: errorBody.error?.status }, "FCM incoming call push failed");
+          }
+        } else {
+          app.log.info({ callId: call.callId, recipientId }, "FCM incoming call push accepted");
+        }
+      }));
+    } catch (error) {
+      app.log.warn({ callId: call.callId, recipientId, errorName: error instanceof Error ? error.name : "UnknownError" }, "FCM incoming call push failed");
+    }
+  } else if (devices.length > 0) {
+    app.log.warn({ callId: call.callId, recipientId }, "FCM incoming call push skipped: Firebase credentials are not configured");
+  }
+
+  await sendVivoPushToUser(recipientId, {
+    title: "夏小集语音/视频来电",
+    content: call.callerName + (call.mediaType === "VIDEO" ? "邀请你视频通话" : "邀请你语音通话"),
+    notifyType: 4,
+    timeToLive: 60,
+    customData: {
+      type: "call.invite",
+      incoming_call_id: call.callId,
+      incoming_conversation_id: call.conversationId,
+      open_conversation_id: call.conversationId
+    }
+  });
 }
 
 async function sendNewMessagePush(
@@ -263,17 +410,11 @@ async function sendNewMessagePush(
   },
   recipientId: string
 ) {
-  const account = getFirebaseServiceAccount();
-  if (!account) return;
-
   const devices = await prisma.pushDevice.findMany({
-    where: { userId: recipientId },
+    where: { userId: recipientId, platform: { in: ["ANDROID", "FCM"] } },
     select: { token: true }
   });
-  if (devices.length === 0) return;
-
-  const accessToken = await getFirebaseAccessToken(account);
-  const endpoint = firebaseMessagesEndpoint(account.project_id);
+  const account = getFirebaseServiceAccount();
   const senderName = message.sender.displayName || "好友";
   const preview = message.type === "IMAGE" ? "给你发了一张图片"
     : message.type === "VIDEO" ? "给你发了一段视频"
@@ -281,45 +422,61 @@ async function sendNewMessagePush(
     : message.type === "FILE" ? "给你发了一个文件"
     : message.content.replace(/[\r\n]+/g, " ").slice(0, 120);
 
-  await Promise.all(devices.map(async ({ token }) => {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        authorization: "Bearer " + accessToken,
-        "content-type": "application/json"
-      },
-      body: JSON.stringify({
-        message: {
-          token,
-          data: {
-            type: "message.new",
-            messageId: message.id,
-            conversationId: message.conversationId,
-            senderId: message.senderId,
-            senderName,
-            messageType: message.type,
-            preview
-          },
-          android: { priority: "HIGH", ttl: "86400s" }
+  if (account && devices.length > 0) {
+    try {
+      const accessToken = await getFirebaseAccessToken(account);
+      const endpoint = firebaseMessagesEndpoint(account.project_id);
+      await Promise.all(devices.map(async ({ token }) => {
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: { authorization: "Bearer " + accessToken, "content-type": "application/json" },
+          body: JSON.stringify({
+            message: {
+              token,
+              data: {
+                type: "message.new",
+                messageId: message.id,
+                conversationId: message.conversationId,
+                senderId: message.senderId,
+                senderName,
+                messageType: message.type,
+                preview
+              },
+              android: { priority: "HIGH", ttl: "86400s" }
+            }
+          })
+        });
+        if (!response.ok) {
+          const errorBody = await response.json().catch(() => ({})) as {
+            error?: { details?: Array<{ errorCode?: string }>; status?: string }
+          };
+          const unregistered = errorBody.error?.details?.some((detail) => detail.errorCode === "UNREGISTERED");
+          if (unregistered || response.status === 404) {
+            await prisma.pushDevice.deleteMany({ where: { token, userId: recipientId } });
+            app.log.warn({ recipientId }, "FCM removed an unregistered message-push device token");
+          } else {
+            app.log.warn({ status: response.status, fcmStatus: errorBody.error?.status, recipientId }, "FCM new message push failed");
+          }
+        } else {
+          app.log.info({ messageId: message.id, recipientId }, "FCM new message push accepted");
         }
-      })
-    });
-
-    if (!response.ok) {
-      const errorBody = await response.json().catch(() => ({})) as {
-        error?: { details?: Array<{ errorCode?: string }>; status?: string }
-      };
-      const unregistered = errorBody.error?.details?.some((detail) => detail.errorCode === "UNREGISTERED");
-      if (unregistered || response.status === 404) {
-        await prisma.pushDevice.deleteMany({ where: { token, userId: recipientId } });
-        app.log.warn({ recipientId }, "FCM removed an unregistered message-push device token");
-      } else {
-        app.log.warn({ status: response.status, fcmStatus: errorBody.error?.status, recipientId }, "FCM new message push failed");
-      }
-    } else {
-      app.log.info({ messageId: message.id, recipientId }, "FCM new message push accepted");
+      }));
+    } catch (error) {
+      app.log.warn({ recipientId, errorName: error instanceof Error ? error.name : "UnknownError" }, "FCM new message push failed");
     }
-  }));
+  }
+
+  await sendVivoPushToUser(recipientId, {
+    title: senderName,
+    content: preview,
+    notifyType: 2,
+    timeToLive: 86400,
+    customData: {
+      type: "message.new",
+      message_id: message.id,
+      open_conversation_id: message.conversationId
+    }
+  });
 }
 
 function cloudflareRealtimeEnabled() {
@@ -1006,7 +1163,8 @@ const loginSchema = z.object({
 });
 const pushDeviceSchema = z.object({
   token: z.string().trim().min(20).max(4096),
-  platform: z.enum(["ANDROID"]).default("ANDROID")
+  // ANDROID is retained for existing installations; new clients identify each provider explicitly.
+  platform: z.enum(["ANDROID", "FCM", "VIVO"]).default("ANDROID")
 });
 const messageSchema = z.object({
   conversationId: z.string().cuid(),
@@ -1167,6 +1325,17 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 20, timeWindow: "1 mi
   });
   request.log.info({ userId, platform: parsed.data.platform }, "Push device registration completed");
   return reply.code(204).send();
+});
+
+app.get("/v1/push/providers", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  return {
+    providers: {
+      fcm: firebasePushIsConfigured(),
+      vivo: vivoPushIsConfigured()
+    }
+  };
 });
 
 app.get("/v1/push/devices/status", async (request, reply) => {
