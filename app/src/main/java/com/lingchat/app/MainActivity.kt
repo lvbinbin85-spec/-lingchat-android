@@ -6243,13 +6243,11 @@ private fun SettingsScreen(
         PushNotifications.registerCurrentToken(context, session.accessToken) { registered, detail ->
             registeringPushDevice = false
             pushStatusRefresh += 1
+            if (registered) vivoRegId = prefs.getString("vivo_device_token", null).orEmpty()
             pushRegistrationStatus = when {
                 !registered -> "本机登记失败：" + (detail ?: "请检查网络和 Firebase 配置")
                 !systemNotificationsEnabled -> "本机已登记，但系统通知权限未开启"
-                else -> {
-                    vivoRegId = prefs.getString("vivo_device_token", null).orEmpty()
-                    "本机推送设备已成功登记（通道：${detail ?: "FCM"}）"
-                }
+                else -> "本机推送设备已成功登记（通道：${detail ?: "FCM"}）"
             }
             prefs.edit().putString(PushNotifications.registrationStatusKey(session.userId), pushRegistrationStatus).apply()
         }
