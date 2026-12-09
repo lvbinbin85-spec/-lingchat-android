@@ -3485,12 +3485,17 @@ try {
   await pollCloudflareTurnUsage();
   // Log only a boolean readiness signal; never emit Firebase private-key material.
   const firebaseAdminStatus = inspectFirebaseServiceAccount();
+  const androidFirebaseProjectId = process.env.FIREBASE_ANDROID_PROJECT_ID?.trim() || null;
   app.log.info(
     {
       firebaseAdminCredentialsConfigured: firebaseAdminStatus.account !== null,
-      firebaseAdminCredentialsStatus: firebaseAdminStatus.status
+      firebaseAdminCredentialsStatus: firebaseAdminStatus.status,
+      androidFirebaseProjectConfigured: androidFirebaseProjectId !== null,
+      firebaseProjectsMatch: firebaseAdminStatus.account && androidFirebaseProjectId
+        ? firebaseAdminStatus.account.project_id === androidFirebaseProjectId
+        : null
     },
-    "Firebase Admin configuration status"
+    "Firebase Android/server project pairing status"
   );
   const usagePollTimer = setInterval(() => { void pollCloudflareTurnUsage(); }, 5 * 60 * 1000);
   usagePollTimer.unref?.();
