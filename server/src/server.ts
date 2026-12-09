@@ -1286,12 +1286,12 @@ app.post("/v1/friends/requests", async (request, reply) => {
   // made at the same time converge to one friendship.
   const outcome = await prisma.$transaction(async (tx) => {
     const pairIds = [userId, receiver.id].sort();
-    await tx.$queryRaw<{ id: string }[]>\`
+    await tx.$queryRaw<{ id: string }[]>`
       SELECT "id" FROM "User"
       WHERE "id" IN (${pairIds[0]}, ${pairIds[1]})
       ORDER BY "id"
       FOR UPDATE
-    \`;
+    `;
 
     const existing = await tx.friendRequest.findMany({
       where: {
@@ -1397,12 +1397,12 @@ app.post("/v1/friends/requests/:requestId/accept", async (request, reply) => {
 
   const updated = await prisma.$transaction(async (tx) => {
     const pairIds = [pending.senderId, userId].sort();
-    await tx.$queryRaw<{ id: string }[]>\`
+    await tx.$queryRaw<{ id: string }[]>`
       SELECT "id" FROM "User"
       WHERE "id" IN (${pairIds[0]}, ${pairIds[1]})
       ORDER BY "id"
       FOR UPDATE
-    \`;
+    `;
     const current = await tx.friendRequest.findFirst({
       where: { id: requestId, receiverId: userId, status: "PENDING" }
     });
