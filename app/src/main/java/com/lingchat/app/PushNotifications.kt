@@ -34,6 +34,7 @@ object PushNotifications {
     const val PREF_ACTIVE_CONVERSATION = "push_active_conversation_id"
     const val PREF_OPEN_CONVERSATION = "push_open_conversation_id"
     const val PREF_DEVICE_REGISTRATION_STATUS = "push_device_registration_status"
+    fun registrationStatusKey(userId: String): String = "${PREF_DEVICE_REGISTRATION_STATUS}_$userId"
 
     fun registerCurrentToken(
         context: Context,
