@@ -1602,7 +1602,6 @@ private fun LocalPreviewNote() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MessagesHeader(
     displayName: String,
@@ -1617,53 +1616,13 @@ private fun MessagesHeader(
     onAddFriend: () -> Unit,
     onScan: () -> Unit
 ) {
-    var showStatusSheet by remember { mutableStateOf(false) }
     var quickActionsExpanded by remember { mutableStateOf(false) }
-    val statusLabel = if (presenceStatus == "自定义状态") customPresenceText.ifBlank { "自定义状态" } else presenceStatus
-    val statusColor = when (presenceStatus) {
-        "在线" -> Green
-        "忙碌" -> Color(0xFFFFB45C)
-        "请勿打扰" -> Color(0xFFE87979)
-        "隐身" -> Color(0xFF77818A)
-        else -> Color(0xFF9AA5AD)
-    }
     Row(
         Modifier.fillMaxWidth().height(62.dp).background(AppBg).padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Keep the account name and presence at top left, but remove the personal avatar.
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Column(
-                Modifier.weight(1f).padding(start = 2.dp, end = 5.dp),
-                verticalArrangement = Arrangement.Center
-            ) {
-                Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onOpenProfile).padding(vertical = 2.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Text(
-                        displayName.ifBlank { "我的账号" },
-                        color = Ink,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(
-                    Modifier.clip(RoundedCornerShape(10.dp))
-                        .clickable { showStatusSheet = true }
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(presenceSymbol, color = statusColor, fontSize = 9.sp)
-                    Spacer(Modifier.width(4.dp))
-                    Text(statusLabel, color = Sub, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("⌄", color = Sub, fontSize = 10.sp, modifier = Modifier.padding(start = 2.dp))
-                }
-            }
-        }
+        // Keep the header clean: no account name, avatar, or presence text.
+        Spacer(Modifier.weight(1f))
         Box {
             Box(
                 Modifier.size(40.dp).clip(CircleShape).clickable { quickActionsExpanded = true },
@@ -1683,19 +1642,6 @@ private fun MessagesHeader(
                 )
             }
         }
-
-    }
-    if (showStatusSheet) {
-        PresenceStatusSheet(
-            currentStatus = presenceStatus,
-            customPresenceText = customPresenceText,
-            presenceSymbol = presenceSymbol,
-            onDismiss = { showStatusSheet = false },
-            onSelect = { status, customText, symbol ->
-                onPresenceChange(status, customText, symbol)
-                showStatusSheet = false
-            }
-        )
     }
 }
 
