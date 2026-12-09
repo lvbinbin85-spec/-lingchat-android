@@ -48,7 +48,9 @@
 
 - 已完成：服务端增加 vivo 鉴权缓存、单设备消息发送、来电发送、无效 RegId 清理、配置状态接口；原有 ANDROID/FCM 令牌仍保留发送路径。Android 设置页也已加入设备识别、vivo SDK 隐私同意提示和 FCM 回退。
 - 待完成：从 vivo 开放平台下载当前官方 Android SDK（JAR），放入 `app/libs`；补充开放平台的 AppID/AppKey，服务器端配置 AppSecret；再按该 SDK 的真实接口完善 RegId 刷新接收器/通知点击行为，并在 iQOO 真机验收。
-- Render 需配置 `VIVO_PUSH_APP_ID`、`VIVO_PUSH_APP_KEY`、`VIVO_PUSH_APP_SECRET`；服务端 sender 已按这三个变量读取，密钥不得放在客户端或 Git。
+- Render 需配置 `VIVO_PUSH_APP_ID`、`VIVO_PUSH_APP_KEY`、`VIVO_PUSH_APP_SECRET`；服务端 sender 已按这三个变量读取，AppSecret 不得放在客户端或 Git。
+- `VIVO_PUSH_TEST_MODE` 默认开启：未正式上架时使用 `pushMode=1`，仅向 vivo 后台登记的测试 RegId 发测试推送；只有通过正式上架/推送审核并验证系统消息分类后，才可显式关闭测试模式。
+- Android 设置页可复制本机 vivo RegId，供管理员添加到 vivo 推送运营平台的测试设备列表。
 - 在 vivo 开发者平台创建应用并取得 appId/appKey/appSecret 等必要凭据；未提供前不能完成真实发送验收。
 
 ### 阶段 B：其他 Android 厂商
