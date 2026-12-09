@@ -1,4 +1,4 @@
-name: Xia Xiao Ji signed update diagnostics
+name: Xia Xiao Ji signed update validation
 
 on:
   push:
@@ -12,13 +12,30 @@ permissions:
   contents: read
 
 jobs:
-  validate-workflow:
+  validate-signing-secrets:
     runs-on: ubuntu-latest
     steps:
-      - name: Confirm workflow parsing and runner startup
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: feature/one-to-one-only
+
+      - name: Check protected signing secrets without exposing values
         shell: bash
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          echo "Signed-update workflow is parsed and a runner started."
-          echo "Event: ${GITHUB_EVENT_NAME}"
-          echo "Commit: ${GITHUB_SHA}"
+          missing=0
+          for item in KEYSTORE STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!item}" ]; then
+              echo "::error::Required signing secret is missing: $item"
+              missing=1
+            else
+              echo "Signing secret present: $item"
+            fi
+          done
+          test "$missing" -eq 0
