@@ -8,6 +8,9 @@ if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
 }
 
+val vivoAppId = providers.gradleProperty("VIVO_APP_ID").orNull ?: System.getenv("VIVO_APP_ID") ?: "0"
+val vivoAppKey = providers.gradleProperty("VIVO_APP_KEY").orNull ?: System.getenv("VIVO_APP_KEY") ?: "0"
+
 val releaseKeystoreFile = System.getenv("ANDROID_RELEASE_KEYSTORE_FILE")
 val releaseStorePassword = System.getenv("ANDROID_RELEASE_STORE_PASSWORD")
 val releaseKeyAlias = System.getenv("ANDROID_RELEASE_KEY_ALIAS")
@@ -26,6 +29,8 @@ android {
         targetSdk = 37
         versionCode = 23
         versionName = "0.9.4"
+        manifestPlaceholders["vivoAppId"] = vivoAppId
+        manifestPlaceholders["vivoAppKey"] = vivoAppKey
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
@@ -64,6 +69,8 @@ kotlin {
 }
 
 dependencies {
+    // Place the JAR downloaded from the vivo developer console in app/libs.
+    implementation(fileTree("libs") { include("*.jar") })
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-messaging")
     implementation("androidx.core:core-ktx:1.15.0")
