@@ -1235,6 +1235,27 @@ app.get("/v1/push/devices/status", async (request, reply) => {
   return { deviceCount };
 });
 
+app.post("/v1/push/devices/verify", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = pushDeviceSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_PUSH_DEVICE", message: "推送设备信息无效。" });
+
+  const [device, deviceCount] = await Promise.all([
+    prisma.pushDevice.findUnique({
+      where: { token: parsed.data.token },
+      select: { userId: true, lastSeenAt: true }
+    }),
+    prisma.pushDevice.count({ where: { userId } })
+  ]);
+  const currentDeviceRegistered = device?.userId === userId;
+  return {
+    currentDeviceRegistered,
+    deviceCount,
+    lastSeenAt: currentDeviceRegistered ? device?.lastSeenAt?.toISOString() ?? null : null
+  };
+});
+
 app.delete("/v1/push/devices", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
