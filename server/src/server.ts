@@ -196,6 +196,7 @@ type VivoPushConfig = { appId: string; appKey: string; appSecret: string };
 type VivoPushNotification = {
   title: string;
   content: string;
+  notifyType: 1 | 2 | 3 | 4;
   timeToLive: number;
   customData: Record<string, string>;
 };
@@ -271,7 +272,7 @@ async function sendVivoPushToUser(
         body: JSON.stringify({
           appId: Number(config.appId),
           regId: token,
-          notifyType: 4,
+          notifyType: notification.notifyType,
           title: Array.from(notification.title).slice(0, 20).join(""),
           content: Array.from(notification.content).slice(0, 50).join(""),
           timeToLive: Math.max(60, Math.min(604800, notification.timeToLive)),
@@ -361,6 +362,7 @@ async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
   await sendVivoPushToUser(recipientId, {
     title: "夏小集语音/视频来电",
     content: call.callerName + (call.mediaType === "VIDEO" ? "邀请你视频通话" : "邀请你语音通话"),
+    notifyType: 4,
     timeToLive: 60,
     customData: {
       type: "call.invite",
@@ -441,6 +443,7 @@ async function sendNewMessagePush(
   await sendVivoPushToUser(recipientId, {
     title: senderName,
     content: preview,
+    notifyType: 2,
     timeToLive: 86400,
     customData: {
       type: "message.new",
