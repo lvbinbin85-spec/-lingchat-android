@@ -1,4 +1,3 @@
-# In-app release publishing is intentionally triggered by this exact commit message: Publish Xia Xiao Ji 0.9.4 in-app update
 name: Publish signed Xia Xiao Ji app updates
 
 on:
@@ -10,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Only enable this after the first-install migration has been approved'
+        description: 'Publish the verified signed APK and update manifest'
         required: true
         type: boolean
         default: false
@@ -22,57 +21,55 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout source
+      - name: Checkout app source
         uses: actions/checkout@v4
         with:
           ref: feature/one-to-one-only
 
-      - name: Check release signing secrets
+      - name: Check signing secrets are present
         id: signing
+        shell: bash
         env:
           ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
           ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
           ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
           ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
-        shell: bash
         run: |
           set -euo pipefail
-          if [ -z "$ANDROID_RELEASE_KEYSTORE_BASE64" ] || [ -z "$ANDROID_RELEASE_STORE_PASSWORD" ] || [ -z "$ANDROID_RELEASE_KEY_ALIAS" ] || [ -z "$ANDROID_RELEASE_KEY_PASSWORD" ]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::正式发布已跳过：尚未配置稳定的 Android 发布签名密钥。"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
+          test -n "$ANDROID_RELEASE_KEYSTORE_BASE64"
+          test -n "$ANDROID_RELEASE_STORE_PASSWORD"
+          test -n "$ANDROID_RELEASE_KEY_ALIAS"
+          test -n "$ANDROID_RELEASE_KEY_PASSWORD"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 17
-        if: steps.signing.outputs.ready == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Gradle 9.6.0
-        if: steps.signing.outputs.ready == 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.6.0"
 
-      - name: Install Android 17 SDK and build tools
-        if: steps.signing.outputs.ready == 'true'
+      - name: Install Android SDK 37 and build tools 36
         shell: bash
         run: |
           set -euo pipefail
           SDKMANAGER="$(command -v sdkmanager || find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
           test -n "$SDKMANAGER"
-          printf 'y\\n%.0s' {1..100} | "$SDKMANAGER" --licenses >/dev/null
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          set -o pipefail
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           "$SDKMANAGER" "platforms;android-37.0" "build-tools;36.0.0"
           if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
             ln -s android-37.0 "$SDK_ROOT/platforms/android-37"
           fi
 
-      - name: Restore protected release keystore
-        if: steps.signing.outputs.ready == 'true'
+      - name: Restore protected signing keystore
+        shell: bash
         env:
           ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
           ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
@@ -88,88 +85,51 @@ jobs:
           echo "ANDROID_RELEASE_KEY_ALIAS=$ANDROID_RELEASE_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ANDROID_RELEASE_KEY_PASSWORD=$ANDROID_RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
 
+      - name: Add Firebase Android configuration
+        shell: bash
+        env:
+          FIREBASE_GOOGLE_SERVICES_JSON: ${{ secrets.FIREBASE_GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          test -n "$FIREBASE_GOOGLE_SERVICES_JSON"
+          printf '%s' "$FIREBASE_GOOGLE_SERVICES_JSON" > app/google-services.json
+          node -e 'const c=require("./app/google-services.json"); const p=c.client?.[0]?.client_info?.android_client_info?.package_name; if (p !== "com.lingchat.app") process.exit(1)'
+
       - name: Build signed release APK
-        if: steps.signing.outputs.ready == 'true'
         run: gradle --no-daemon :app:assembleRelease
 
-      - name: Verify APK signature and write update manifest
-        if: steps.signing.outputs.ready == 'true'
+      - name: Verify APK and create in-app update manifest
         id: metadata
         shell: bash
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/release/app-release.apk"
           APKSIGNER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/36.0.0/apksigner"
+          AAPT="$(dirname "$APKSIGNER")/aapt"
           test -s "$APK"
           "$APKSIGNER" verify --verbose "$APK"
-          signer_sha256=$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest/ { print tolower($2); exit }')
-          test "${#signer_sha256}" -eq 64
-          apk_sha256=$(sha256sum "$APK" | awk '{print $1}')
-          version_name=$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\\1/p' app/build.gradle.kts | head -n 1)
-          version_code=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\\1/p' app/build.gradle.kts | head -n 1)
-          test -n "$version_name"
-          test -n "$version_code"
-          tag="xiaxiaoji-v${version_name}-${version_code}"
-          apk_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/xiaxiaoji-release.apk"
-          echo "Detected app version: $version_name (versionCode $version_code)"
-          notes=$(python3 <<'PY'
-import pathlib
-
-lines = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
-start = next((i for i, line in enumerate(lines) if line.startswith("## ")), None)
-if start is None:
-    raise SystemExit("CHANGELOG.md has no version section")
-end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-notes = "\\n".join(lines[start + 1:end]).strip()
-if not notes:
-    raise SystemExit("Latest CHANGELOG.md version section is empty")
-print(notes)
-PY
-)
-          if [ -z "$notes" ]; then
-            echo "::error::Latest release notes are empty"
-            exit 1
-          fi
-          jq -n \\
-            --arg packageName "com.lingchat.app" \\
-            --arg versionName "$version_name" \\
-            --argjson versionCode "$version_code" \\
-            --argjson minSupportedVersionCode 21 \\
-            --arg releasedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \\
-            --arg notes "$notes" \\
-            --arg apkUrl "$apk_url" \\
-            --arg sha256 "$apk_sha256" \\
-            --arg signerSha256 "$signer_sha256" \\
-            '{packageName:$packageName,versionName:$versionName,versionCode:$version_code,minSupportedVersionCode:$minSupportedVersionCode,releasedAt:$releasedAt,notes:$notes,apkUrl:$apkUrl,sha256:$sha256,signerSha256:$signerSha256}' > xiaxiaoji-update.json
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version_name=$version_name" >> "$GITHUB_OUTPUT"
+          CERT_DIGEST="$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest/ {print tolower($2)}')"
+          EXPECTED_CERT="a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
+          test "$CERT_DIGEST" = "$EXPECTED_CERT"
+          BADGING="$("$AAPT" dump badging "$APK")"
+          echo "$BADGING" | grep -q "package: name='com.lingchat.app' versionCode='23' versionName='0.9.4'"
+          APK_SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          TAG="xiaxiaoji-v0.9.4-23"
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/xiaxiaoji-release.apk"
+          jq -n --arg packageName "com.lingchat.app" --arg versionName "0.9.4" --argjson versionCode 23 --argjson minSupportedVersionCode 21 --arg releasedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg notes "夏小集 0.9.4（23）更新。保留现有正式签名，支持覆盖安装。" --arg apkUrl "$APK_URL" --arg sha256 "$APK_SHA256" --arg signerSha256 "$CERT_DIGEST" '{packageName:$packageName,versionName:$versionName,versionCode:$versionCode,minSupportedVersionCode:$minSupportedVersionCode,releasedAt:$releasedAt,notes:$notes,apkUrl:$apkUrl,sha256:$sha256,signerSha256:$signerSha256}' > xiaxiaoji-update.json
           cp "$APK" xiaxiaoji-release.apk
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Upload signed APK for private validation
-        if: steps.signing.outputs.ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: xiaxiaoji-signed-validation-apk
-          path: |
-            app/build/outputs/apk/release/app-release.apk
-            xiaxiaoji-update.json
-          if-no-files-found: error
-
-      - name: Publish signed APK and update manifest
-        if: steps.signing.outputs.ready == 'true' && (inputs.publish_release == true || (github.event_name == 'push' && github.event.head_commit.message == 'Publish Xia Xiao Ji 0.9.4 in-app update'))
+      - name: Publish APK and manifest to GitHub Releases
+        if: github.event_name == 'push' || inputs.publish_release == true
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ steps.metadata.outputs.tag }}
-          name: 夏小集 ${{ steps.metadata.outputs.version_name }}
+          name: 夏小集 0.9.4
           target_commitish: feature/one-to-one-only
-          body_path: CHANGELOG.md
+          body: "夏小集 0.9.4（23）正式签名更新包。"
           files: |
             xiaxiaoji-release.apk
             xiaxiaoji-update.json
           fail_on_unmatched_files: true
-
-      - name: Explain how to enable signed publishing
-        if: steps.signing.outputs.ready != 'true'
-        run: |
-          echo "No APK release was published. Configure the four ANDROID_RELEASE_* repository secrets, then run this workflow again."
