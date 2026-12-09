@@ -43,6 +43,9 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Standalone native WebRTC API for the planned Cloudflare Realtime SFU transport.
+    // Keep this as an isolated dependency spike until Gradle confirms compatibility with LiveKit.
+    implementation("io.github.webrtc-sdk:android:150.7871.09")
     implementation("io.livekit:livekit-android:2.28.0")
     implementation("io.livekit:livekit-android-compose-components:2.4.2")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
