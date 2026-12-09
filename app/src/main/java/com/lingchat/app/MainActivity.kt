@@ -680,7 +680,10 @@ private fun XiaXiaoJiApp() {
                         }
                     }
                     val last = item.optJSONArray("messages")?.optJSONObject(0)
-                    add(Conversation(item.getString("id"), title, last?.optString("content") ?: "开始聊天吧", "云端", title.take(1), unread = item.optInt("unreadCount"), group = item.optBoolean("isGroup"), avatarUrl = avatarUrl))
+                    val lastContent = last?.optString("content") ?: "开始聊天吧"
+                    val lastType = last?.optString("type", "TEXT") ?: "TEXT"
+                    val preview = parseMessageContent(lastContent, lastType).first
+                    add(Conversation(item.getString("id"), title, preview, "云端", title.take(1), unread = item.optInt("unreadCount"), group = item.optBoolean("isGroup"), avatarUrl = avatarUrl))
                 }
             }
             conversations = refreshed.filterNot { it.id in deletedConversationIds }
@@ -1604,6 +1607,27 @@ private fun LocalPreviewNote() {
 }
 
 @Composable
+private fun SearchGlyph(color: Color = Ink) {
+    Canvas(Modifier.size(20.dp)) {
+        val line = 1.9.dp.toPx()
+        val center = Offset(size.width * 0.42f, size.height * 0.42f)
+        drawCircle(
+            color = color,
+            radius = size.minDimension * 0.29f,
+            center = center,
+            style = Stroke(width = line)
+        )
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.63f, size.height * 0.63f),
+            end = Offset(size.width * 0.88f, size.height * 0.88f),
+            strokeWidth = line,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
 private fun MessagesHeader(
     displayName: String,
     userId: String,
@@ -1616,38 +1640,68 @@ private fun MessagesHeader(
     onOpenProfile: () -> Unit,
     onAddFriend: () -> Unit,
     onScan: () -> Unit,
-    onMyQrCode: () -> Unit
+    onMyQrCode: () -> Unit,
+    onToggleSearch: () -> Unit
 ) {
     var quickActionsExpanded by remember { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth().height(50.dp).background(AppBg).padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text("聊天", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.weight(1f))
-        Box {
-            Box(
-                Modifier.size(40.dp).clip(CircleShape).clickable { quickActionsExpanded = true },
-                contentAlignment = Alignment.Center
-            ) { Text("＋", color = Ink, fontSize = 27.sp) }
-            DropdownMenu(
-                expanded = quickActionsExpanded,
-                onDismissRequest = { quickActionsExpanded = false }
-            ) {
-                DropdownMenuItem(
-                    text = { Text("添加好友") },
-                    onClick = { quickActionsExpanded = false; onAddFriend() }
-                )
-                DropdownMenuItem(
-                    text = { Text("扫一扫") },
-                    onClick = { quickActionsExpanded = false; onScan() }
-                )
-                DropdownMenuItem(
-                    text = { Text("我的二维码") },
-                    onClick = { quickActionsExpanded = false; onMyQrCode() }
+    Column(Modifier.fillMaxWidth().background(AppBg)) {
+        Box(
+            Modifier.fillMaxWidth().height(62.dp).padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("聊天", color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(3.dp))
+                Box(
+                    Modifier.width(20.dp).height(2.dp)
+                        .clip(CircleShape)
+                        .background(Brush.horizontalGradient(listOf(Color.Transparent, Green, Color.Transparent)))
                 )
             }
+            Row(
+                Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape)
+                        .clickable(onClick = onToggleSearch),
+                    contentAlignment = Alignment.Center
+                ) {
+                    SearchGlyph()
+                }
+                Box {
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape)
+                            .clickable { quickActionsExpanded = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("＋", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.Light)
+                    }
+                    DropdownMenu(
+                        expanded = quickActionsExpanded,
+                        onDismissRequest = { quickActionsExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("添加好友") },
+                            onClick = { quickActionsExpanded = false; onAddFriend() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("扫一扫") },
+                            onClick = { quickActionsExpanded = false; onScan() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("我的二维码") },
+                            onClick = { quickActionsExpanded = false; onMyQrCode() }
+                        )
+                    }
+                }
+            }
         }
+        Box(
+            Modifier.fillMaxWidth().height(1.dp)
+                .background(Brush.horizontalGradient(listOf(Color.Transparent, Color(0xFF29313A), Color.Transparent)))
+        )
     }
 }
 
@@ -1722,8 +1776,20 @@ private fun MessagesScreen(
     onPresenceChange: (String, String, String) -> Unit,
     notice: String
 ) {
-    
-    Column(Modifier.fillMaxSize()) {
+    var searchExpanded by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filtered = if (searchQuery.isBlank()) {
+        conversations
+    } else {
+        val query = searchQuery.trim()
+        conversations.filter {
+            it.name.contains(query, ignoreCase = true) ||
+                it.preview.contains(query, ignoreCase = true)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(AppBg)) {
         MessagesHeader(
             displayName = session.displayName,
             userId = session.userId,
@@ -1736,10 +1802,50 @@ private fun MessagesScreen(
             onOpenProfile = onOpenProfile,
             onAddFriend = onAddFriend,
             onScan = onScan,
-            onMyQrCode = onMyQrCode
+            onMyQrCode = onMyQrCode,
+            onToggleSearch = {
+                searchExpanded = !searchExpanded
+                if (!searchExpanded) searchQuery = ""
+            }
         )
-        val filtered = conversations
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 10.dp)) {
+
+        if (searchExpanded) {
+            TextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).height(52.dp),
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                placeholder = { Text("搜索聊天或消息", color = Sub, fontSize = 14.sp) },
+                leadingIcon = { SearchGlyph(color = Sub) },
+                trailingIcon = {
+                    if (searchQuery.isNotBlank()) {
+                        Text(
+                            "×",
+                            color = Sub,
+                            fontSize = 22.sp,
+                            modifier = Modifier.clickable { searchQuery = "" }.padding(horizontal = 10.dp)
+                        )
+                    }
+                },
+                colors = TextFieldDefaults.colors(
+                    focusedTextColor = Ink,
+                    unfocusedTextColor = Ink,
+                    focusedContainerColor = Color(0xFF20262D),
+                    unfocusedContainerColor = Color(0xFF20262D),
+                    disabledContainerColor = Color(0xFF20262D),
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    cursorColor = Green
+                )
+            )
+        }
+
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 11.dp, end = 11.dp, top = 9.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
             items(filtered, key = { it.id }) { conversation ->
                 ConversationRow(
                     conversation = conversation,
@@ -1751,22 +1857,46 @@ private fun MessagesScreen(
                     onDeleteConversation = { onDeleteConversation(conversation) },
                     onClick = { onSearchResult(conversation) }
                 )
-                Box(Modifier.fillMaxWidth().padding(start = 76.dp).height(0.7.dp).background(Line))
             }
             if (filtered.isEmpty()) {
                 item {
-                    Column(Modifier.fillMaxWidth().padding(top = 54.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("还没有聊天", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(8.dp))
-                        Text("添加朋友后，你们的聊天会显示在这里", color = Sub, fontSize = 12.sp)
-                        Spacer(Modifier.height(16.dp))
-                        Text("去好友页面添加朋友  ›", color = Green, fontSize = 13.sp, modifier = Modifier.clickable(onClick = onNewChat).padding(8.dp))
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 76.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            Modifier.size(62.dp).clip(CircleShape).background(PanelRaised),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SearchGlyph(color = Sub)
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            if (searchQuery.isBlank()) "还没有聊天" else "没有找到相关聊天",
+                            color = Ink,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(7.dp))
+                        Text(
+                            if (searchQuery.isBlank()) "添加朋友后，你们的聊天会显示在这里" else "换个关键词试试看",
+                            color = Sub,
+                            fontSize = 12.sp
+                        )
+                        if (searchQuery.isBlank()) {
+                            Spacer(Modifier.height(15.dp))
+                            Text(
+                                "去好友页面添加朋友  ›",
+                                color = Green,
+                                fontSize = 13.sp,
+                                modifier = Modifier.clickable(onClick = onNewChat).padding(8.dp)
+                            )
+                        }
                     }
                 }
             }
         }
     }
-
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1783,59 +1913,103 @@ private fun ConversationRow(
 ) {
     var menuExpanded by remember(conversation.id) { mutableStateOf(false) }
     var confirmDelete by remember(conversation.id) { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth()
-            .background(AppBg)
-            .combinedClickable(onClick = onClick, onLongClick = { menuExpanded = true })
-            .padding(horizontal = 16.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically
+    val displayPreview = remember(conversation.preview) {
+        if (conversation.preview.startsWith("[[media:")) "媒体消息" else conversation.preview
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = { menuExpanded = true }),
+        shape = RoundedCornerShape(17.dp),
+        color = Color(0xFF1E2329),
+        border = BorderStroke(1.dp, Color(0xFF2A3139))
     ) {
-        Avatar(conversation.avatar, 50, avatarColor(conversation.id), imageUrl = conversation.avatarUrl, accessToken = accessToken)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                conversation.name,
-                color = Ink,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(conversation.preview, color = Sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(horizontalAlignment = Alignment.End) {
-            Text(conversation.time, color = Color(0xFF888888), fontSize = 11.sp)
-            if (conversation.unread > 0 && !isMuted) {
-                Spacer(Modifier.height(7.dp))
-                Box(
-                    Modifier.defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
-                        .background(Color(0xFFFA5A52), CircleShape)
-                        .padding(horizontal = 5.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(conversation.unread.toString(), color = Color.White, fontSize = 10.sp)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(55.dp).clip(CircleShape)
+                    .background(Color(0xFF303943)),
+                contentAlignment = Alignment.Center
+            ) {
+                Avatar(conversation.avatar, 53, avatarColor(conversation.id), imageUrl = conversation.avatarUrl, accessToken = accessToken)
+            }
+            Spacer(Modifier.width(13.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        conversation.name,
+                        color = Ink,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isPinned) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(color = Color(0xFF263A34), shape = RoundedCornerShape(5.dp)) {
+                            Text(
+                                "置顶",
+                                color = Green,
+                                fontSize = 9.sp,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    displayPreview,
+                    color = Color(0xFF9AA3AC),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.Center) {
+                Text(conversation.time, color = Color(0xFF818B95), fontSize = 11.sp)
+                if (conversation.unread > 0 && !isMuted) {
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        Modifier.defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                            .background(Color(0xFFE45B62), CircleShape)
+                            .padding(horizontal = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (conversation.unread > 99) "99+" else conversation.unread.toString(),
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                } else if (isMuted) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("静音", color = Color(0xFF727D87), fontSize = 10.sp)
+                }
+            }
+            Box(Modifier.width(1.dp).height(1.dp)) {
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (isPinned) "取消置顶" else "置顶聊天") },
+                        onClick = { menuExpanded = false; onTogglePin() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (isMuted) "恢复提醒" else "消息免打扰") },
+                        onClick = { menuExpanded = false; onToggleMute() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (conversation.group) "退出群聊" else "删除会话", color = Color(0xFFD66B63)) },
+                        onClick = { menuExpanded = false; confirmDelete = true }
+                    )
                 }
             }
         }
-        Box(Modifier.width(1.dp).height(1.dp)) {
-            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                DropdownMenuItem(
-                    text = { Text(if (isPinned) "取消置顶" else "置顶聊天") },
-                    onClick = { menuExpanded = false; onTogglePin() }
-                )
-                DropdownMenuItem(
-                    text = { Text(if (isMuted) "恢复提醒" else "消息免打扰") },
-                    onClick = { menuExpanded = false; onToggleMute() }
-                )
-                DropdownMenuItem(
-                    text = { Text(if (conversation.group) "退出群聊" else "删除会话", color = Color(0xFFD66B63)) },
-                    onClick = { menuExpanded = false; confirmDelete = true }
-                )
-            }
-        }
     }
+
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
