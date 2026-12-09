@@ -784,6 +784,7 @@ private fun XiaXiaoJiApp() {
         var reconnectDelay = 1000L
         var reconnectScheduled = false
         var pushRegistrationInFlight = false
+        var pushRegistrationRetryDelay = 15_000L
         var currentSocket: WebSocket? = null
         lateinit var connect: () -> Unit
         fun closeSocket() {
@@ -804,16 +805,27 @@ private fun XiaXiaoJiApp() {
                             NotificationManagerCompat.from(context).areNotificationsEnabled()
                     when {
                         !registered -> {
-                            val message = "后台来电提醒登记失败：${detail ?: "请检查 Firebase 配置"}"
+                            val message = "后台来电提醒登记失败：${detail ?: "请检查 Firebase 配置"}，正在自动重试"
                             syncMessage = message
                             callNotice = message
+                            // A transient token/network failure must not leave this
+                            // device permanently absent from the server push registry.
+                            val retryAfter = pushRegistrationRetryDelay
+                            pushRegistrationRetryDelay = (pushRegistrationRetryDelay * 2).coerceAtMost(60_000L)
+                            handler.postDelayed({
+                                if (!disposed && foreground) registerPushDevice()
+                            }, retryAfter)
                         }
                         !notificationsAllowed -> {
+                            pushRegistrationRetryDelay = 15_000L
                             val message = "设备已登记，但系统通知权限未开启，请允许夏小集发送通知"
                             syncMessage = message
                             callNotice = message
                         }
-                        else -> syncMessage = "后台来电提醒设备已登记"
+                        else -> {
+                            pushRegistrationRetryDelay = 15_000L
+                            syncMessage = "后台来电提醒设备已登记"
+                        }
                     }
                 }
             }
@@ -5092,15 +5104,22 @@ private fun CloudflareVideoSurface(
         },
         update = { view -> view.setMirror(mirror) }
     )
+    // Track changes must not release the SurfaceViewRenderer: the same AndroidView
+    // instance is reused when a remote track arrives. Releasing it here leaves the
+    // reused renderer permanently black. Detach only the old track on key changes.
     DisposableEffect(renderer, track) {
         val currentRenderer = renderer
         if (currentRenderer != null && track != null) track.addSink(currentRenderer)
         onDispose {
-            if (currentRenderer != null) {
-                if (track != null) track.removeSink(currentRenderer)
-                currentRenderer.release()
-                if (renderer === currentRenderer) renderer = null
-            }
+            if (currentRenderer != null && track != null) track.removeSink(currentRenderer)
+        }
+    }
+    // Release the renderer only when the renderer itself leaves composition.
+    DisposableEffect(renderer) {
+        val currentRenderer = renderer
+        onDispose {
+            currentRenderer?.release()
+            if (renderer === currentRenderer) renderer = null
         }
     }
 }

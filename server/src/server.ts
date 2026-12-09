@@ -56,6 +56,7 @@ type ActiveRtcCall = {
     displayName: string;
     status: "RINGING" | "ACCEPTED" | "REJECTED";
     cloudflarePublishSessionId?: string;
+    cloudflarePublishReady?: boolean;
     cloudflareAudioTrackName?: string;
     cloudflareVideoTrackName?: string;
     cloudflareSubscribeSessionId?: string;
@@ -863,6 +864,11 @@ async function restoreRtcCalls() {
       if (!valid || expired || cloudflareExpired || stale) {
         await prisma.rtcCall.update({ where: { callId: row.callId }, data: { status: "ENDED", expiresAt: null, endedAt: new Date() } });
         continue;
+      }
+      // A process restart invalidates every in-memory WebRTC PeerConnection.
+      // Never restore a prior publisher-ready flag from persisted call metadata.
+      if (row.transport === "CLOUDFLARE") {
+        for (const participant of participants) participant.cloudflarePublishReady = false;
       }
       const call: ActiveRtcCall = {
         callId: row.callId, conversationId: row.conversationId,
@@ -1778,8 +1784,12 @@ app.post("/v1/calls/:callId/sfu/session", async (request, reply) => {
   try {
     const result = await cloudflareRealtimeRequest<{ sessionId?: string }>("/sessions/new", { method: "POST", body: {} });
     if (!result.sessionId) throw new Error("CLOUDFLARE_REALTIME_SESSION_ID_MISSING");
-    if (parsed.data.purpose === "publish") participant.cloudflarePublishSessionId = result.sessionId;
-    else participant.cloudflareSubscribeSessionId = result.sessionId;
+    if (parsed.data.purpose === "publish") {
+      participant.cloudflarePublishSessionId = result.sessionId;
+      participant.cloudflarePublishReady = false;
+      participant.cloudflareAudioTrackName = undefined;
+      participant.cloudflareVideoTrackName = undefined;
+    } else participant.cloudflareSubscribeSessionId = result.sessionId;
     await persistRtcCall(call);
     return reply.code(201).send({
       callId,
@@ -1801,13 +1811,21 @@ app.get("/v1/calls/:callId/sfu/remote-publication", async (request, reply) => {
   const participant = call.participants.find((entry) => entry.userId === userId);
   if (!participant || participant.status !== "ACCEPTED") return reply.code(403).send({ error: "NOT_ACCEPTED_PARTICIPANT" });
   const peers = call.participants.filter((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
+  // A video call is not ready until the remote camera publication is registered.
+  // Audio-only readiness previously allowed the subscriber to negotiate before the
+  // camera track existed, leaving the call connected with a permanently black view.
   const publications = peers
-    .filter((peer) => peer.cloudflarePublishSessionId && peer.cloudflareAudioTrackName)
+    .filter((peer) =>
+      peer.cloudflarePublishSessionId &&
+      peer.cloudflarePublishReady === true &&
+      peer.cloudflareAudioTrackName &&
+      (call.mediaType !== "VIDEO" || peer.cloudflareVideoTrackName)
+    )
     .map((peer) => ({
       userId: peer.userId,
       displayName: peer.displayName,
       sessionId: peer.cloudflarePublishSessionId,
-      tracks: [peer.cloudflareAudioTrackName, ...(peer.cloudflareVideoTrackName ? [peer.cloudflareVideoTrackName] : [])]
+      tracks: [peer.cloudflareAudioTrackName!, ...(peer.cloudflareVideoTrackName ? [peer.cloudflareVideoTrackName] : [])]
     }));
   return {
     publications,
@@ -1820,6 +1838,31 @@ const cloudflarePublishSchema = z.object({
   sessionDescription: z.object({ type: z.literal("offer"), sdp: z.string().min(1).max(60000) }),
   tracks: z.array(z.object({ mid: z.string().min(1).max(32), trackName: z.enum(["microphone", "camera"]) })).min(1).max(2)
 }).refine((value) => new Set(value.tracks.map((track) => track.trackName)).size === value.tracks.length, { message: "Track names must be unique" });
+
+const cloudflarePublishReadySchema = z.object({ sessionId: z.string().min(1).max(256) });
+
+app.post("/v1/calls/:callId/sfu/publish-ready", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = cloudflarePublishReadySchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_SFU_PUBLISH_READY" });
+  const callId = (request.params as { callId: string }).callId;
+  const call = activeRtcCalls.get(callId);
+  if (!call) return reply.code(404).send({ error: "CALL_NOT_FOUND" });
+  const participant = call.participants.find((entry) => entry.userId === userId);
+  if (!participant || participant.status !== "ACCEPTED" || call.status !== "ACCEPTED") {
+    return reply.code(403).send({ error: "NOT_ACCEPTED_PARTICIPANT" });
+  }
+  if (call.transport !== "CLOUDFLARE" || participant.cloudflarePublishSessionId !== parsed.data.sessionId) {
+    return reply.code(403).send({ error: "SFU_SESSION_NOT_OWNED_BY_PARTICIPANT" });
+  }
+  if (!participant.cloudflareAudioTrackName || (call.mediaType === "VIDEO" && !participant.cloudflareVideoTrackName)) {
+    return reply.code(409).send({ error: "SFU_PUBLICATION_NOT_REGISTERED" });
+  }
+  participant.cloudflarePublishReady = true;
+  await persistRtcCall(call);
+  return { ready: true };
+});
 
 app.post("/v1/calls/:callId/sfu/publish", async (request, reply) => {
   const userId = await authenticate(request, reply);
@@ -1869,7 +1912,8 @@ app.post("/v1/calls/:callId/sfu/subscribe", async (request, reply) => {
   if (participant.cloudflareSubscribeSessionId !== parsed.data.sessionId) return reply.code(403).send({ error: "SFU_SESSION_NOT_OWNED_BY_PARTICIPANT" });
   const peers = call.participants.filter((entry) =>
     entry.userId !== userId && entry.status === "ACCEPTED" &&
-    entry.cloudflarePublishSessionId && entry.cloudflareAudioTrackName
+    entry.cloudflarePublishSessionId && entry.cloudflarePublishReady === true && entry.cloudflareAudioTrackName &&
+    (call.mediaType !== "VIDEO" || entry.cloudflareVideoTrackName)
   );
   const expectedPeers = call.participants.filter((entry) => entry.userId !== userId && entry.status === "ACCEPTED");
   if (expectedPeers.length !== 1 || peers.length !== 1) {
@@ -1890,12 +1934,18 @@ app.post("/v1/calls/:callId/sfu/subscribe", async (request, reply) => {
     return {
       sessionDescription: result.sessionDescription,
       requiresImmediateRenegotiation: result.requiresImmediateRenegotiation ?? true,
-      tracks: outcomes.map((track, index) => ({
-        mid: track.mid,
-        trackName: track.trackName,
-        userId: tracks[index]?.userId,
-        displayName: peers.find((peer) => peer.userId === tracks[index]?.userId)?.displayName
-      }))
+      tracks: outcomes.map((track) => {
+        // Match by publication name, never by array position: SFU result ordering
+        // is not an identity guarantee, and each returned MID belongs to this
+        // subscriber PeerConnection (not the publisher PeerConnection).
+        const publication = tracks.find((item) => item.trackName === track.trackName);
+        return {
+          mid: track.mid,
+          trackName: track.trackName,
+          userId: publication?.userId,
+          displayName: peers.find((peer) => peer.userId === publication?.userId)?.displayName
+        };
+      })
     };
   } catch (error) {
     request.log.error({ error, callId, userId }, "Cloudflare Realtime subscription failed");
