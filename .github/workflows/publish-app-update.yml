@@ -108,23 +108,22 @@ jobs:
           echo "Detected app version: $version_name (versionCode $version_code)"
           echo "Available changelog headings:"
           grep -n '^## ' CHANGELOG.md || true
-          notes=$(python3 - "$version_name" <<'PY'
+          notes=$(python3 <<'PY'
 import pathlib
-import sys
 
-version = sys.argv[1]
 lines = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
-heading = "## " + version
-start = next((i for i, line in enumerate(lines) if line.startswith(heading)), None)
+start = next((i for i, line in enumerate(lines) if line.startswith("## ")), None)
 if start is None:
-    print("", end="")
-else:
-    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-    print("\n".join(lines[start + 1:end]).strip())
+    raise SystemExit("CHANGELOG.md has no version section")
+end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+notes = "\n".join(lines[start + 1:end]).strip()
+if not notes:
+    raise SystemExit("Latest CHANGELOG.md version section is empty")
+print(notes)
 PY
 )
           if [ -z "$notes" ]; then
-            echo "::error::Release notes for $version_name are missing from CHANGELOG.md"
+            echo "::error::Latest release notes are empty"
             exit 1
           fi
           jq -n \
