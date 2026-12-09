@@ -5,6 +5,12 @@ on:
     branches: [ "main", "feature/one-to-one-only" ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      build_apk:
+        description: 'Build an installable APK only after device testing has approved the fix'
+        required: true
+        type: boolean
+        default: false
 
 jobs:
   validate:
@@ -66,7 +72,7 @@ jobs:
           if-no-files-found: ignore
 
   release:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    if: github.event_name == 'workflow_dispatch' && inputs.build_apk == true
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
@@ -112,7 +118,7 @@ jobs:
           if-no-files-found: error
 
   runtime-smoke:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.build_apk == true
     needs: release
     runs-on: ubuntu-latest
     strategy:
@@ -149,7 +155,7 @@ jobs:
             ! adb logcat -d -t 4000 | grep -q "Process: com.lingchat.app"
 
   runtime-smoke-android17:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.build_apk == true
     needs: release
     runs-on: ubuntu-latest
     steps:
