@@ -1034,7 +1034,7 @@ private fun XiaXiaoJiApp() {
                 clearCloudSession(prefs)
                 activeAccount = null
             },
-            onOpen = { detailTitle = it }
+            onOpen = { target -> detailTitle = if (target == "返回") null else target }
         )
         detailTitle == "个人资料" -> ProfileEditorScreen(
             session = signedIn,
