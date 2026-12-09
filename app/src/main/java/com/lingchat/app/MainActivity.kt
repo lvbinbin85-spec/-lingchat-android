@@ -1356,7 +1356,7 @@ private suspend fun requestCloudAuth(path: String, payload: JSONObject): CloudSe
 
 @Composable
 private fun AuthScreen(onLogin: (CloudSession) -> Unit) {
-    var registerMode by remember { mutableStateOf(true) }
+    var registerMode by remember { mutableStateOf(false) }
     var identifier by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -1381,7 +1381,7 @@ private fun AuthScreen(onLogin: (CloudSession) -> Unit) {
             Column(Modifier.padding(20.dp)) {
                 Text(if (registerMode) "创建云端账号" else "登录夏小集", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(7.dp))
-                Text("账号将保存到夏小集云端，可在其他设备登录。当前暂不提供短信验证码。", color = Sub, fontSize = 11.sp, lineHeight = 17.sp)
+                Text(if (registerMode) "首次使用请创建账号；注册后可在其他手机登录。" else "已有账号可直接登录，新手机也使用同一账号。首次使用请点击下方“立即注册”。当前暂不提供短信验证码。", color = Sub, fontSize = 11.sp, lineHeight = 17.sp)
                 Spacer(Modifier.height(18.dp))
                 OutlinedTextField(
                     value = identifier,
