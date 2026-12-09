@@ -88,19 +88,37 @@ jobs:
           second_token=$(printf '%s' "$second" | jq -r '.accessToken')
           second_id=$(printf '%s' "$second" | jq -r '.user.id')
 
+          # The same account must authenticate from another device/session and
+          # resolve to the same cloud user ID; access is never tied to one phone.
+          second_device_login=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/login \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"first@example.test","password":"test-password-123"}')
+          second_device_token=$(printf '%s' "$second_device_login" | jq -r '.accessToken')
+          second_device_user=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/me \
+            -H "Authorization: Bearer $second_device_token")
+          test "$(printf '%s' "$second_device_user" | jq -r '.user.id')" = "$first_id"
+
           push_token="ci-fcm-registration-token-for-first-device-123456"
           register_status=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/push/devices -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"token\":\"$push_token\",\"platform\":\"ANDROID\"}")
           test "$register_status" = "204"
           delete_status=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X DELETE http://127.0.0.1:8080/v1/push/devices -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"token\":\"$push_token\"}")
           test "$delete_status" = "204"
 
-          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/friends/requests \
+          first_request=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/friends/requests \
             -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
-            -d "{\"receiverId\":\"$second_id\"}" > /dev/null
-          request_id=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/friends/requests \
-            -H "Authorization: Bearer $second_token" | jq -r '.requests[0].id')
-          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/friends/requests/$request_id/accept" \
-            -H "Authorization: Bearer $second_token" > /dev/null
+            -d "{\"receiverId\":\"$second_id\"}")
+          printf '%s' "$first_request" | jq -e '.accepted == false'
+
+          # If both users add each other at nearly the same time, merge the
+          # opposite pending request into one accepted friendship.
+          mutual_request=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/friends/requests \
+            -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" \
+            -d "{\"receiverId\":\"$first_id\"}")
+          printf '%s' "$mutual_request" | jq -e '.accepted == true'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/friends \
+            -H "Authorization: Bearer $first_token" | jq --arg id "$second_id" -e 'any(.friends[]; .id == $id)'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/friends \
+            -H "Authorization: Bearer $second_token" | jq --arg id "$first_id" -e 'any(.friends[]; .id == $id)'
 
           conversation=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/conversations \
             -H "Authorization: Bearer $first_token" \
