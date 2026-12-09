@@ -6243,7 +6243,7 @@ private fun SettingsScreen(
                 !systemNotificationsEnabled -> "本机已登记，但系统通知权限未开启"
                 else -> "本机推送设备已成功登记，可以接收后台来电推送"
             }
-            prefs.edit().putString(PushNotifications.PREF_DEVICE_REGISTRATION_STATUS, pushRegistrationStatus).apply()
+            prefs.edit().putString(PushNotifications.registrationStatusKey(session.userId), pushRegistrationStatus).apply()
         }
     }
 
