@@ -1,6 +1,11 @@
 name: Publish signed Xia Xiao Ji app updates
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/publish-app-update.yml'
   workflow_dispatch:
     inputs:
       publish_release:
