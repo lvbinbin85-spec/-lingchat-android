@@ -1292,6 +1292,10 @@ app.post("/v1/friends/requests", async (request, reply) => {
   }
   const receiver = await prisma.user.findUnique({ where: { id: parsed.data.receiverId } });
   if (!receiver) return reply.code(404).send({ error: "USER_NOT_FOUND" });
+  const requester = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { displayName: true }
+  });
 
   // Lock both user rows in deterministic order so opposite-direction requests
   // made at the same time converge to one friendship.
@@ -1368,7 +1372,7 @@ app.post("/v1/friends/requests", async (request, reply) => {
     sendRealtimeEvent(receiver.id, {
       type: "friend.accepted",
       friendId: userId,
-      friendName: (outcome.request as any).sender?.displayName ?? "新好友"
+      friendName: requester?.displayName ?? "新好友"
     });
     sendRealtimeEvent(userId, {
       type: "friend.accepted",
