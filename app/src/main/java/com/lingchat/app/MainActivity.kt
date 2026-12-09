@@ -6196,23 +6196,29 @@ private fun SettingsScreen(
         NotificationManagerCompat.from(context).areNotificationsEnabled()
     var pushStatusRefresh by remember(session.userId) { mutableStateOf(0) }
     var serverDeviceCount by remember(session.userId) { mutableStateOf<Int?>(null) }
+    var currentDeviceServerRegistered by remember(session.userId) { mutableStateOf<Boolean?>(null) }
     var serverDeviceStatusError by remember(session.userId) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(session.userId, session.accessToken, pushStatusRefresh) {
         serverDeviceStatusError = null
-        try {
-            val status = cloudRequest("/v1/push/devices/status", session.accessToken)
-            serverDeviceCount = status.optInt("deviceCount", 0)
-        } catch (error: Exception) {
-            serverDeviceCount = null
-            serverDeviceStatusError = error.message ?: "无法核对服务器登记状态"
+        serverDeviceCount = null
+        currentDeviceServerRegistered = null
+        PushNotifications.verifyCurrentDevice(context, session.accessToken) { registered, count, detail ->
+            currentDeviceServerRegistered = registered
+            serverDeviceCount = count
+            serverDeviceStatusError = if (registered == null) detail ?: "无法核对当前手机登记状态" else null
         }
     }
     val serverDeviceStatusText = when {
-        serverDeviceCount == 0 -> "服务器核验：此账号尚未登记任何设备"
-        serverDeviceCount != null -> "服务器核验：此账号已登记 ${serverDeviceCount} 台设备"
-        serverDeviceStatusError != null -> "服务器核验暂不可用：$serverDeviceStatusError"
-        else -> "正在核对服务器登记情况…"
+        currentDeviceServerRegistered == true ->
+            "服务器核验：当前手机已登记；此账号共登记 ${serverDeviceCount ?: 0} 台设备"
+        currentDeviceServerRegistered == false && (serverDeviceCount ?: 0) > 0 ->
+            "服务器核验：当前手机未登记；此账号另有 ${serverDeviceCount} 台设备"
+        currentDeviceServerRegistered == false ->
+            "服务器核验：当前手机未登记；此账号目前 0 台设备"
+        serverDeviceStatusError != null ->
+            "本机核验暂不可用：$serverDeviceStatusError"
+        else -> "正在核对本机 Firebase 令牌与服务器登记记录…"
     }
 
     fun registerThisDevice() {
@@ -6251,7 +6257,11 @@ private fun SettingsScreen(
                 fontSize = 12.sp
             )
             Text(pushRegistrationStatus, color = Sub, fontSize = 12.sp)
-            Text(serverDeviceStatusText, color = if (serverDeviceCount == 0) Color(0xFFFFB46B) else Sub, fontSize = 12.sp)
+            Text(
+                serverDeviceStatusText,
+                color = if (currentDeviceServerRegistered == false) Color(0xFFFFB46B) else Sub,
+                fontSize = 12.sp
+            )
             Button(
                 onClick = { registerThisDevice() },
                 enabled = !registeringPushDevice,
