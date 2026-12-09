@@ -23,12 +23,17 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 
 private const val PUSH_API_BASE = "https://xiaxiaoji-api-difc.onrender.com"
 private const val PUSH_PREFS = "xia_xiao_ji_local"
 private const val PUSH_TOKEN_KEY = "fcm_device_token"
 private const val CALL_CHANNEL_ID = "incoming_calls"
 private const val MESSAGE_CHANNEL_ID = "chat_messages"
+
+private val deviceRegistrationExecutor = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "xiaxiaoji-device-registration").apply { isDaemon = true }
+}
 
 object PushNotifications {
     const val PREF_APP_FOREGROUND = "push_app_foreground"
@@ -200,7 +205,7 @@ object PushNotifications {
         method: String,
         onResult: ((Boolean, String?) -> Unit)?
     ) {
-        Thread {
+        deviceRegistrationExecutor.execute {
             var result: Pair<Boolean, String?> = false to "设备登记请求未完成"
             for (attempt in 0 until REQUEST_MAX_ATTEMPTS) {
                 var retryable = false
@@ -248,7 +253,7 @@ object PushNotifications {
             onResult?.let { callback ->
                 Handler(Looper.getMainLooper()).post { callback(result.first, result.second) }
             }
-        }.start()
+        }
     }
 }
 
