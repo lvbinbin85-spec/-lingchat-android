@@ -1,0 +1,11 @@
+{
+  "packageName": "com.lingchat.app",
+  "versionName": "0.9.12",
+  "versionCode": 31,
+  "minSupportedVersionCode": 21,
+  "releasedAt": "2026-12-09T16:49:50Z",
+  "notes": "- 多设备统一体验：启动后默认进入已有账号登录，新用户可主动选择注册。\n- 好友搜索改为分页加载，不再只显示前 20 个结果。\n- 精确账号搜索优先返回，二维码扫描不受分页影响。\n- 双向好友申请自动合并为一条好友关系，避免重复好友记录。\n- 会话列表不再固定截断前 100 条。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.12-31/xiaxiaoji-release.apk",
+  "sha256": "ce11398b866846079a37664f9cb3691d3c6f43a431ec3f0cd0141983909d6c43",
+  "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
+}
