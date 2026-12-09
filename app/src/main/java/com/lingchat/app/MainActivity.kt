@@ -205,7 +205,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class MainTab(val title: String) {
-    Messages("聊天"), Contacts("通讯录"), Discover("发现"), Assistant("我")
+    Messages("聊天"), Contacts("好友"), Discover("探索"), Assistant("我")
 }
 
 private data class Conversation(
@@ -1115,14 +1115,6 @@ private fun XiaXiaoJiApp() {
                                         activeChat = chat
                                     } catch (e: Exception) { syncMessage = e.message ?: "创建会话失败" }
                                 }
-                            },
-                            onOpenGroup = { group ->
-                                conversations = listOf(group) + conversations.filterNot { it.id == group.id }
-                                activeChat = group
-                            },
-                            onCreateGroup = { group ->
-                                conversations = listOf(group) + conversations.filterNot { it.id == group.id }
-                                activeChat = group
                             },
                             onOpenDetail = { detailTitle = it }
                         )
@@ -2037,8 +2029,6 @@ private fun ConversationRow(
 private fun ContactsScreen(
     session: CloudSession,
     onCreateChat: (CloudFriend) -> Unit,
-    onOpenGroup: (Conversation) -> Unit,
-    onCreateGroup: (Conversation) -> Unit,
     onOpenDetail: (String) -> Unit
 ) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -2049,15 +2039,10 @@ private fun ContactsScreen(
     var notice by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
-    var showCreateGroup by remember { mutableStateOf(false) }
-    var groupTitle by remember { mutableStateOf("") }
-    var selectedMemberIds by remember { mutableStateOf(emptySet<String>()) }
-    var groupConversations by remember { mutableStateOf(emptyList<Conversation>()) }
     var friendMenuId by remember { mutableStateOf<String?>(null) }
     var profileTarget by remember { mutableStateOf<CloudFriend?>(null) }
     var deleteTarget by remember { mutableStateOf<CloudFriend?>(null) }
     var remarkDraft by remember { mutableStateOf("") }
-    var groupDraft by remember { mutableStateOf("我的好友") }
     var careDraft by remember { mutableStateOf(false) }
     var blockedDraft by remember { mutableStateOf(false) }
     LaunchedEffect(session.accessToken) {
@@ -2079,17 +2064,6 @@ private fun ContactsScreen(
                     add(CloudFriendRequest(item.getString("id"), parseCloudFriend(sender)))
                 }
             }
-            val conversationData = cloudRequest("/v1/conversations", session.accessToken)
-            val conversationArray = conversationData.optJSONArray("conversations") ?: JSONArray()
-            groupConversations = buildList {
-                for (i in 0 until conversationArray.length()) {
-                    val item = conversationArray.getJSONObject(i)
-                    if (!item.optBoolean("isGroup")) continue
-                    val title = item.optString("title").ifBlank { "群聊" }
-                    val last = item.optJSONArray("messages")?.optJSONObject(0)?.optString("content") ?: "开始群聊吧"
-                    add(Conversation(item.optString("id"), title, last, "云端", title.take(1), group = true))
-                }
-            }
         } catch (e: Exception) { notice = e.message ?: "好友列表加载失败" }
     }
     Column(Modifier.fillMaxSize()) {
@@ -2097,8 +2071,7 @@ private fun ContactsScreen(
         Column(Modifier.fillMaxSize().background(AppBg)) {
             ContactShortcut("新的朋友", "＋") { showAdd = true }
             ContactShortcut("我的二维码", "▦") { onOpenDetail("我的二维码") }
-            ContactShortcut("群聊", "群") { showCreateGroup = true }
-            ContactShortcut("标签", "标") { onOpenDetail("标签") }
+            ContactShortcut("扫一扫", "⌗") { onOpenDetail("扫一扫") }
             DividerLine()
             if (requests.isNotEmpty()) {
                 Text("新的朋友（${requests.size}）", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
@@ -2131,22 +2104,6 @@ private fun ContactsScreen(
                 }
                 DividerLine()
             }
-            Text("群聊（${groupConversations.size}）", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
-            if (groupConversations.isEmpty()) {
-                Text("还没有群聊，点击上方群聊入口创建", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-            } else {
-                groupConversations.forEach { group ->
-                    Row(Modifier.fillMaxWidth().clickable { onOpenGroup(group) }.padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(group.avatar, 40, avatarColor(group.id))
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(group.name, color = Ink, fontSize = 14.sp)
-                            Text(group.preview, color = Sub, fontSize = 11.sp, maxLines = 1)
-                        }
-                    }
-                    DividerLine()
-                }
-            }
             Text("好友（${friends.size}）", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
             if (friends.isEmpty()) EmptyMessage("还没有好友，点击右上角＋添加朋友")
             else LazyColumn {
@@ -2160,16 +2117,15 @@ private fun ContactsScreen(
                                 if (friend.specialCare) Text("  特别关心", color = Green, fontSize = 10.sp)
                                 if (friend.blocked) Text("  已屏蔽", color = Color(0xFFD84A43), fontSize = 10.sp)
                             }
-                            Text("${friend.displayName} · ${friend.groupName}", color = Sub, fontSize = 11.sp)
+                            Text("夏小集好友", color = Sub, fontSize = 11.sp)
                         }
                         Box {
                             Text("⋯", color = Sub, fontSize = 22.sp, modifier = Modifier.clickable { friendMenuId = friend.id }.padding(horizontal = 8.dp))
                             DropdownMenu(expanded = friendMenuId == friend.id, onDismissRequest = { friendMenuId = null }) {
-                                DropdownMenuItem(text = { Text("备注与分组") }, onClick = {
+                                DropdownMenuItem(text = { Text("好友备注") }, onClick = {
                                     friendMenuId = null
                                     profileTarget = friend
                                     remarkDraft = friend.remark.orEmpty()
-                                    groupDraft = friend.groupName
                                     careDraft = friend.specialCare
                                     blockedDraft = friend.blocked
                                 })
@@ -2201,47 +2157,6 @@ private fun ContactsScreen(
             if (notice.isNotBlank()) Text(notice, color = Color(0xFFD84A43), fontSize = 12.sp, modifier = Modifier.padding(12.dp))
         }
     }
-    if (showCreateGroup) AlertDialog(
-        onDismissRequest = { showCreateGroup = false; selectedMemberIds = emptySet() },
-        title = { Text("创建群聊") },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp)) {
-                OutlinedTextField(value = groupTitle, onValueChange = { groupTitle = it }, label = { Text("群名称") }, singleLine = true)
-                Spacer(Modifier.height(8.dp))
-                Text("选择好友（至少选择 2 位）", color = Sub, fontSize = 12.sp)
-                LazyColumn(Modifier.weight(1f, fill = false)) {
-                    items(friends, key = { it.id }) { friend ->
-                        Row(Modifier.fillMaxWidth().clickable { selectedMemberIds = if (friend.id in selectedMemberIds) selectedMemberIds - friend.id else selectedMemberIds + friend.id }.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = friend.id in selectedMemberIds, onCheckedChange = { checked -> selectedMemberIds = if (checked) selectedMemberIds + friend.id else selectedMemberIds - friend.id })
-                            Text(friend.remark?.takeIf { it.isNotBlank() } ?: friend.displayName, color = Ink, fontSize = 14.sp)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                if (selectedMemberIds.size < 2) { notice = "创建群聊至少需要选择 2 位好友"; return@TextButton }
-                scope.launch {
-                    try {
-                        val ids = JSONArray()
-                        selectedMemberIds.forEach { ids.put(it) }
-                        val payload = JSONObject().put("participantIds", ids).put("title", groupTitle.trim().ifBlank { "夏小集群聊" })
-                        val result = cloudRequest("/v1/conversations", session.accessToken, "POST", payload)
-                        val item = result.getJSONObject("conversation")
-                        val title = item.optString("title").ifBlank { groupTitle.trim().ifBlank { "夏小集群聊" } }
-                        val group = Conversation(item.getString("id"), title, "群聊已创建，开始聊天吧", "刚刚", title.take(1), group = true)
-                        groupConversations = listOf(group) + groupConversations
-                        onCreateGroup(group)
-                        showCreateGroup = false
-                        groupTitle = ""
-                        selectedMemberIds = emptySet()
-                    } catch (e: Exception) { notice = e.message ?: "创建群聊失败" }
-                }
-            }) { Text("创建", color = Green) }
-        },
-        dismissButton = { TextButton(onClick = { showCreateGroup = false }) { Text("取消") } }
-    )
     if (profileTarget != null) {
         AlertDialog(
             onDismissRequest = { profileTarget = null },
@@ -2250,7 +2165,6 @@ private fun ContactsScreen(
                 Column {
                     OutlinedTextField(value = remarkDraft, onValueChange = { remarkDraft = it }, label = { Text("好友备注") }, singleLine = true)
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = groupDraft, onValueChange = { groupDraft = it }, label = { Text("好友分组") }, singleLine = true)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = careDraft, onCheckedChange = { careDraft = it })
                         Text("特别关心", color = Ink, fontSize = 13.sp)
@@ -2268,11 +2182,10 @@ private fun ContactsScreen(
                         try {
                             val payload = JSONObject()
                                 .put("remark", if (remarkDraft.isBlank()) JSONObject.NULL else remarkDraft.trim())
-                                .put("groupName", groupDraft.trim().ifBlank { "我的好友" })
                                 .put("specialCare", careDraft)
                                 .put("blocked", blockedDraft)
                             cloudRequest("/v1/friends/${target.id}/profile", session.accessToken, "PATCH", payload)
-                            friends = friends.map { if (it.id == target.id) it.copy(remark = remarkDraft.trim().ifBlank { null }, groupName = groupDraft.trim().ifBlank { "我的好友" }, specialCare = careDraft, blocked = blockedDraft) else it }
+                            friends = friends.map { if (it.id == target.id) it.copy(remark = remarkDraft.trim().ifBlank { null }, specialCare = careDraft, blocked = blockedDraft) else it }
                             notice = "好友资料已保存"
                             profileTarget = null
                         } catch (e: Exception) { notice = e.message ?: "保存失败" }
@@ -2378,7 +2291,7 @@ private fun DiscoverScreen(
             DividerLine()
             DiscoverEntry("视频", "记录并分享短视频", "▷") { onOpen("视频") }
             DividerLine()
-            DiscoverEntry("扫一扫", "扫描二维码，快速添加好友", "⌗") { onOpen("扫一扫") }
+            DiscoverEntry("小说", "发现精彩故事与连载作品", "▤") { onOpen("小说") }
             DividerLine()
             DiscoverEntry("短剧", "发现有趣的短剧内容", "▤") { onOpen("短剧") }
             DividerLine()
@@ -5813,7 +5726,6 @@ private fun MeScreen(
         }
         Text("账户与偏好", color = Sub, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 17.dp, top = 2.dp, bottom = 8.dp))
         ProfileRow("AI 助手", "智能聊天、总结与创作", "✦") { onOpen("AI助手") }
-        ProfileRow("扫一扫", "扫描二维码，快速添加好友", "⌗") { onOpen("扫一扫") }
         ProfileRow("我的二维码", "分享二维码，让好友找到你", "▦") { onOpen("我的二维码") }
         ProfileRow("账号资料", "昵称与个人名片", "✎") { onOpen("个人资料") }
         ProfileRow("我的收藏", "珍藏消息和重要内容", "☆") { onOpen("收藏") }
