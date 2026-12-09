@@ -299,6 +299,11 @@ async function sendVivoPushToUser(
         result?: number; desc?: string; taskId?: string; invalidUser?: { status?: number }
       };
       if (!response.ok || result.result !== 0) {
+        if (result.result === 10000) {
+          // Force a fresh provider auth token on the next notification attempt.
+          vivoAuthToken = null;
+          vivoAuthTokenExpiresAt = 0;
+        }
         if (result.result === 10070) {
           // Stop further sends for 24 hours instead of repeatedly hitting a provider quota.
           vivoPushPausedUntil = Date.now() + 24 * 60 * 60 * 1000;
