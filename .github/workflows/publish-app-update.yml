@@ -2,7 +2,7 @@ name: Publish signed Xia Xiao Ji app updates
 
 on:
   push:
-    branches: [ "feature/qq-style-personal-center" ]
+    branches: [ "feature/qq-style-personal-center", "feature/qq-profile-and-navigation-cleanup" ]
   workflow_dispatch:
     inputs:
       publish_release:
@@ -120,7 +120,7 @@ jobs:
           test -n "$version_name"
           test -n "$version_code"
           tag="xiaxiaoji-v${version_name}-${version_code}"
-          if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.publish_release }}" = "true" ]; then
+          if [ "${{ github.ref_name }}" = "feature/qq-style-personal-center" ] || [ "${{ inputs.publish_release }}" = "true" ]; then
             apk_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/xiaxiaoji-release.apk"
           else
             # Private validation artifacts are not published at the public release URL.
@@ -157,7 +157,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish signed APK and update manifest
-        if: steps.signing.outputs.ready == 'true' && (github.event_name == 'push' || inputs.publish_release == true)
+        if: steps.signing.outputs.ready == 'true' && (github.ref_name == 'feature/qq-style-personal-center' || inputs.publish_release == true)
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
