@@ -112,13 +112,20 @@ jobs:
           EXPECTED_CERT="a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
           test "$CERT_DIGEST" = "$EXPECTED_CERT"
           BADGING="$("$AAPT" dump badging "$APK")"
-          echo "$BADGING" | grep -q "package: name='com.lingchat.app' versionCode='23' versionName='0.9.4'"
+          VERSION_NAME=$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)
+          VERSION_CODE=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)
+          test -n "$VERSION_NAME"
+          test -n "$VERSION_CODE"
+          echo "$BADGING" | grep -Fq "package: name='com.lingchat.app' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'"
           APK_SHA256="$(sha256sum "$APK" | awk '{print $1}')"
-          TAG="xiaxiaoji-v0.9.4-23"
+          TAG="xiaxiaoji-v${VERSION_NAME}-${VERSION_CODE}"
           APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/xiaxiaoji-release.apk"
-          jq -n --arg packageName "com.lingchat.app" --arg versionName "0.9.4" --argjson versionCode 23 --argjson minSupportedVersionCode 21 --arg releasedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg notes "夏小集 0.9.4（23）更新。保留现有正式签名，支持覆盖安装。" --arg apkUrl "$APK_URL" --arg sha256 "$APK_SHA256" --arg signerSha256 "$CERT_DIGEST" '{packageName:$packageName,versionName:$versionName,versionCode:$versionCode,minSupportedVersionCode:$minSupportedVersionCode,releasedAt:$releasedAt,notes:$notes,apkUrl:$apkUrl,sha256:$sha256,signerSha256:$signerSha256}' > xiaxiaoji-update.json
+          NOTES="$(awk -v heading="## $VERSION_NAME" 'index($0, heading) == 1 { found=1; next } /^## / && found { exit } found { print }' CHANGELOG.md)"
+          test -n "$NOTES"
+          jq -n --arg packageName "com.lingchat.app" --arg versionName "$VERSION_NAME" --argjson versionCode "$VERSION_CODE" --argjson minSupportedVersionCode 21 --arg releasedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg notes "$NOTES" --arg apkUrl "$APK_URL" --arg sha256 "$APK_SHA256" --arg signerSha256 "$CERT_DIGEST" '{packageName:$packageName,versionName:$versionName,versionCode:$versionCode,minSupportedVersionCode:$minSupportedVersionCode,releasedAt:$releasedAt,notes:$notes,apkUrl:$apkUrl,sha256:$sha256,signerSha256:$signerSha256}' > xiaxiaoji-update.json
           cp "$APK" xiaxiaoji-release.apk
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Publish APK and manifest to GitHub Releases
         if: github.event_name == 'push' || inputs.publish_release == true
@@ -126,9 +133,9 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ steps.metadata.outputs.tag }}
-          name: 夏小集 0.9.4
+          name: 夏小集 ${{ steps.metadata.outputs.version_name }}
           target_commitish: feature/one-to-one-only
-          body: "夏小集 0.9.4（23）正式签名更新包。"
+          body: "夏小集正式签名更新包；更新说明见 APK 内和更新清单。"
           files: |
             xiaxiaoji-release.apk
             xiaxiaoji-update.json
