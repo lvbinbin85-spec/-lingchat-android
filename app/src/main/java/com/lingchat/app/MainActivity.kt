@@ -1094,6 +1094,7 @@ private fun XiaXiaoJiApp() {
                             onNewChat = { selectedTab = MainTab.Contacts },
                             onAddFriend = { selectedTab = MainTab.Contacts; openAddFriendOnContacts = true },
                             onScan = { detailTitle = "扫一扫" },
+                            onMyQrCode = { detailTitle = "我的二维码" },
                             onOpenProfile = { detailTitle = "个人资料" },
                             presenceStatus = presenceStatus,
                             customPresenceText = customPresenceText,
@@ -1614,14 +1615,15 @@ private fun MessagesHeader(
     onPresenceChange: (String, String, String) -> Unit,
     onOpenProfile: () -> Unit,
     onAddFriend: () -> Unit,
-    onScan: () -> Unit
+    onScan: () -> Unit,
+    onMyQrCode: () -> Unit
 ) {
     var quickActionsExpanded by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().height(62.dp).background(AppBg).padding(horizontal = 13.dp),
+        Modifier.fillMaxWidth().height(50.dp).background(AppBg).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Keep the header clean: no account name, avatar, or presence text.
+        Text("聊天", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.weight(1f))
         Box {
             Box(
@@ -1639,6 +1641,10 @@ private fun MessagesHeader(
                 DropdownMenuItem(
                     text = { Text("扫一扫") },
                     onClick = { quickActionsExpanded = false; onScan() }
+                )
+                DropdownMenuItem(
+                    text = { Text("我的二维码") },
+                    onClick = { quickActionsExpanded = false; onMyQrCode() }
                 )
             }
         }
@@ -1708,6 +1714,7 @@ private fun MessagesScreen(
     onNewChat: () -> Unit,
     onAddFriend: () -> Unit,
     onScan: () -> Unit,
+    onMyQrCode: () -> Unit,
     onOpenProfile: () -> Unit,
     presenceStatus: String,
     customPresenceText: String,
@@ -1728,7 +1735,8 @@ private fun MessagesScreen(
             onPresenceChange = onPresenceChange,
             onOpenProfile = onOpenProfile,
             onAddFriend = onAddFriend,
-            onScan = onScan
+            onScan = onScan,
+            onMyQrCode = onMyQrCode
         )
         val filtered = conversations
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 10.dp)) {
@@ -1743,7 +1751,7 @@ private fun MessagesScreen(
                     onDeleteConversation = { onDeleteConversation(conversation) },
                     onClick = { onSearchResult(conversation) }
                 )
-                DividerLine()
+                Box(Modifier.fillMaxWidth().padding(start = 76.dp).height(0.7.dp).background(Line))
             }
             if (filtered.isEmpty()) {
                 item {
@@ -1779,10 +1787,10 @@ private fun ConversationRow(
         Modifier.fillMaxWidth()
             .background(AppBg)
             .combinedClickable(onClick = onClick, onLongClick = { menuExpanded = true })
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(conversation.avatar, 48, avatarColor(conversation.id), imageUrl = conversation.avatarUrl, accessToken = accessToken)
+        Avatar(conversation.avatar, 50, avatarColor(conversation.id), imageUrl = conversation.avatarUrl, accessToken = accessToken)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
