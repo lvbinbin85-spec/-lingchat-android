@@ -206,7 +206,7 @@ function getVivoPushConfig(): VivoPushConfig | null {
   const appId = process.env.VIVO_PUSH_APP_ID?.trim() ?? "";
   const appKey = process.env.VIVO_PUSH_APP_KEY?.trim() ?? "";
   const appSecret = process.env.VIVO_PUSH_APP_SECRET?.trim() ?? "";
-  if (!/^\\d+$/.test(appId) || !appKey || !appSecret) return null;
+  if (!/^\d+$/.test(appId) || !appKey || !appSecret) return null;
   return { appId, appKey, appSecret };
 }
 
