@@ -159,7 +159,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ steps.metadata.outputs.tag }}
           name: 夏小集 ${{ steps.metadata.outputs.version_name }}
-          target_commitish: feature/one-to-one-only
+          target_commitish: feature/qq-style-personal-center
           body_path: CHANGELOG.md
           files: |
             xiaxiaoji-release.apk
