@@ -1631,28 +1631,10 @@ private fun MessagesHeader(
         Modifier.fillMaxWidth().height(62.dp).background(AppBg).padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // QQ-style home header: personal avatar and presence control at top left.
+        // Keep the account name and presence at top left, but remove the personal avatar.
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onOpenProfile),
-                contentAlignment = Alignment.Center
-            ) {
-                Avatar(
-                    displayName,
-                    40,
-                    avatarColor(userId),
-                    imageUrl = avatarUrl,
-                    accessToken = accessToken
-                )
-                Box(
-                    Modifier.align(Alignment.BottomEnd).size(12.dp).background(AppBg, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(Modifier.size(7.dp).background(statusColor, CircleShape))
-                }
-            }
             Column(
-                Modifier.weight(1f).padding(start = 8.dp, end = 5.dp),
+                Modifier.weight(1f).padding(start = 2.dp, end = 5.dp),
                 verticalArrangement = Arrangement.Center
             ) {
                 Box(
