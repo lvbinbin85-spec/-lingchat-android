@@ -1,11 +1,11 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.13",
-  "versionCode": 32,
+  "versionName": "0.9.14",
+  "versionCode": 33,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-09T16:56:00Z",
-  "notes": "- 修复应用内检查更新遇到 GitHub API HTTP 403 的问题。\n- 更新器改为读取公开的原始更新清单，避免依赖未登录 REST API 的请求额度。\n- 正式发布时自动同步最新更新清单，保证下载地址、SHA-256 和签名指纹与当前 Release 一致。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.13-32/xiaxiaoji-release.apk",
-  "sha256": "9e5c28fc681e3e99c113374d7f21646bd6b9e126b64641ba2a6d45fa2b7c0e2c",
+  "releasedAt": "2026-12-09T17:13:31Z",
+  "notes": "- 聊天首页顶部调整为居中标题，右侧增加搜索与快捷添加入口。\n- 会话列表改为深黑背景与浅黑独立圆角卡片，优化头像尺寸、文字层级、时间与未读提示。\n- 增加聊天列表关键词搜索，并优化无结果状态。\n- 修复图片、视频、语音和文件消息在会话预览中显示内部媒体路径的问题。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.14-33/xiaxiaoji-release.apk",
+  "sha256": "4b9c493b3de5bd1249ce23b653df6b43945d9f37f1978182a01f63a834b5c235",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
