@@ -1,6 +1,8 @@
 name: Publish signed Xia Xiao Ji app updates
 
 on:
+  push:
+    branches: [ "feature/qq-style-personal-center" ]
   workflow_dispatch:
     inputs:
       publish_release:
