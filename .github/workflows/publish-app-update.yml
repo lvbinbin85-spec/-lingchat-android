@@ -105,9 +105,26 @@ jobs:
           test -n "$version_code"
           tag="xiaxiaoji-v${version_name}-${version_code}"
           apk_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/xiaxiaoji-release.apk"
-          notes=$(awk -v heading="## $version_name" 'index($0, heading) == 1 { found=1; next } /^## / && found { exit } found { print }' CHANGELOG.md)
+          echo "Detected app version: $version_name (versionCode $version_code)"
+          echo "Available changelog headings:"
+          grep -n '^## ' CHANGELOG.md || true
+          notes=$(python3 - "$version_name" <<'PY'
+import pathlib
+import sys
+
+version = sys.argv[1]
+lines = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+heading = "## " + version
+start = next((i for i, line in enumerate(lines) if line.startswith(heading)), None)
+if start is None:
+    print("", end="")
+else:
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    print("\n".join(lines[start + 1:end]).strip())
+PY
+)
           if [ -z "$notes" ]; then
-            echo "Release notes for $version_name are missing from CHANGELOG.md"
+            echo "::error::Release notes for $version_name are missing from CHANGELOG.md"
             exit 1
           fi
           jq -n \
