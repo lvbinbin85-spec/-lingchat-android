@@ -123,6 +123,76 @@ object PushNotifications {
         sendDeviceRequest(context, accessToken, token, "POST", null)
     }
 
+    fun verifyCurrentDevice(
+        context: Context,
+        accessToken: String,
+        onResult: (Boolean?, Int?, String?) -> Unit
+    ) {
+        fetchCurrentToken(context, attempt = 0) { token, tokenError ->
+            if (token.isNullOrBlank()) {
+                Handler(Looper.getMainLooper()).post { onResult(null, null, tokenError ?: "无法获取本机 Firebase 令牌") }
+                return@fetchCurrentToken
+            }
+            sendDeviceVerificationRequest(accessToken, token, onResult)
+        }
+    }
+
+    private fun sendDeviceVerificationRequest(
+        accessToken: String,
+        token: String,
+        onResult: (Boolean?, Int?, String?) -> Unit
+    ) {
+        Thread {
+            var registered: Boolean? = null
+            var deviceCount: Int? = null
+            var detail: String? = "服务器暂时无法核验本机登记状态"
+            for (attempt in 0 until REQUEST_MAX_ATTEMPTS) {
+                var retryable = false
+                var connection: HttpURLConnection? = null
+                try {
+                    connection = URL("$PUSH_API_BASE/v1/push/devices/verify").openConnection() as HttpURLConnection
+                    connection.requestMethod = "POST"
+                    connection.connectTimeout = 10000
+                    connection.readTimeout = 10000
+                    connection.setRequestProperty("Authorization", "Bearer $accessToken")
+                    connection.setRequestProperty("Content-Type", "application/json")
+                    connection.doOutput = true
+                    connection.outputStream.use {
+                        it.write(JSONObject().put("token", token).put("platform", "ANDROID").toString().toByteArray(Charsets.UTF_8))
+                    }
+                    val code = connection.responseCode
+                    if (code in 200..299) {
+                        val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        val result = JSONObject(body)
+                        registered = result.optBoolean("currentDeviceRegistered")
+                        deviceCount = result.optInt("deviceCount", 0)
+                        detail = if (registered == true) "服务器已确认当前手机登记成功"
+                            else "此账号已有其他设备登记，但当前手机尚未登记"
+                        break
+                    }
+                    val responseBody = runCatching {
+                        (connection.errorStream ?: connection.inputStream).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    }.getOrNull()?.take(240)
+                    retryable = code == 408 || code == 429 || code in 500..599
+                    detail = "服务器核验失败（HTTP $code）" + if (responseBody.isNullOrBlank()) "" else "：$responseBody"
+                } catch (error: Exception) {
+                    retryable = true
+                    detail = error.message ?: "连接推送登记服务失败"
+                } finally {
+                    connection?.disconnect()
+                }
+                if (!retryable || attempt + 1 >= REQUEST_MAX_ATTEMPTS) break
+                try {
+                    Thread.sleep(500L shl attempt)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+            Handler(Looper.getMainLooper()).post { onResult(registered, deviceCount, detail) }
+        }.start()
+    }
+
     private fun sendDeviceRequest(
         context: Context,
         accessToken: String,
