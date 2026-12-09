@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "562324370208",
+    "project_id": "xxji-c710e",
+    "storage_bucket": "xxji-c710e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:562324370208:android:e9bdde894c0c15d0a2dd45",
+        "android_client_info": {
+          "package_name": "com.lingchat.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAChgCITpVVYVYtauoGTLGAfDNrWu62iOo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

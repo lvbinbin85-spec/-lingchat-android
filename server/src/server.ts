@@ -1166,7 +1166,20 @@ async function createMessage(userId: string, conversationId: string, content: st
 app.get("/healthz", async (_request, reply) => {
   try {
     await prisma.$queryRawUnsafe("SELECT 1");
-    return { status: "ok", service: "xiaxiaoji-api", database: "connected" };
+    const firebaseAccount = inspectFirebaseServiceAccount().account;
+    const androidProjectId = process.env.FIREBASE_ANDROID_PROJECT_ID?.trim() || null;
+    return {
+      status: "ok",
+      service: "xiaxiaoji-api",
+      database: "connected",
+      pushConfig: {
+        serverCredentialsConfigured: firebaseAccount !== null,
+        androidProjectConfigured: androidProjectId !== null,
+        projectsMatch: firebaseAccount && androidProjectId
+          ? firebaseAccount.project_id === androidProjectId
+          : null
+      }
+    };
   } catch {
     return reply.code(503).send({ status: "error", service: "xiaxiaoji-api", database: "unavailable" });
   }

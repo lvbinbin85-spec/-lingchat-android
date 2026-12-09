@@ -81,13 +81,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ -z "$FIREBASE_GOOGLE_SERVICES_JSON" ]; then
+          if [ -n "$FIREBASE_GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$FIREBASE_GOOGLE_SERVICES_JSON" > app/google-services.json
+          elif [ -s app/google-services.json ]; then
+            echo "Using the recovered Firebase Android client config bundled with the project."
+          else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Private validation APK may be built, but official publishing is blocked because FIREBASE_GOOGLE_SERVICES_JSON is missing."
+            echo "::warning::Private validation APK may be built, but official publishing is blocked because no Firebase Android client configuration is available."
             exit 0
           fi
-          printf '%s' "$FIREBASE_GOOGLE_SERVICES_JSON" > app/google-services.json
-          node -e 'const c=require("./app/google-services.json"); const p=c.client?.[0]?.client_info?.android_client_info?.package_name; if (p !== "com.lingchat.app") { console.error("Firebase Android package mismatch"); process.exit(1); }'
+          node -e 'const c=require("./app/google-services.json"); const p=c.client?.[0]?.client_info?.android_client_info?.package_name; const id=c.project_info?.project_id; const n=c.project_info?.project_number; const app=c.client?.[0]?.client_info?.mobilesdk_app_id; if (p !== "com.lingchat.app" || id !== "xxji-c710e" || n !== "562324370208" || app !== "1:562324370208:android:e9bdde894c0c15d0a2dd45") { console.error("Firebase Android project/package identity mismatch"); process.exit(1); } console.log("Firebase Android project config validated for " + id + " / " + p);'
           test -s app/google-services.json
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
