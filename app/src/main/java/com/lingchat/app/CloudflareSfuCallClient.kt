@@ -79,6 +79,7 @@ internal class CloudflareSfuCallClient(
     @Volatile private var turnRelayAvailable = false
     @Volatile private var closed = false
     @Volatile private var started = false
+    @Volatile private var currentPublishSessionId: String? = null
     @Volatile private var microphoneEnabled = true
     @Volatile private var cameraEnabled = true
     @Volatile private var speakerEnabled = isVideo
@@ -116,6 +117,11 @@ internal class CloudflareSfuCallClient(
                     if (!publishIceConnected.await(25, TimeUnit.SECONDS)) {
                         throw IllegalStateException("本机视频发布连接超时，尚未向好友开放媒体轨道")
                     }
+                    // Only advertise this publisher as subscribable after the local
+                    // PeerConnection has actually reached ICE connected.
+                    val publishSessionId = currentPublishSessionId
+                        ?: throw IllegalStateException("Cloudflare 发布会话标识丢失")
+                    api("POST", "/v1/calls/$callId/sfu/publish-ready", JSONObject().put("sessionId", publishSessionId))
                     subscribeToPeer()
                     publishState("好友音视频媒体链路已建立")
                     monitorConnection()
@@ -277,6 +283,7 @@ internal class CloudflareSfuCallClient(
     private fun publishTracks() {
         val session = api("POST", "/v1/calls/$callId/sfu/session", JSONObject().put("purpose", "publish"))
         val sessionId = session.getString("sessionId")
+        currentPublishSessionId = sessionId
         val pc = newPeerConnection(onIceState = { state ->
             if (state == PeerConnection.IceConnectionState.CONNECTED || state == PeerConnection.IceConnectionState.COMPLETED) publishIceConnected.countDown()
         })
