@@ -1,6 +1,15 @@
 name: Publish signed Xia Xiao Ji app updates
 
 on:
+  # Build a private signed validation APK after CI-approved app changes.
+  # Public release publishing remains gated by the manual publish_release input.
+  push:
+    branches:
+      - feature/one-to-one-only
+    paths:
+      - "app/**"
+      - "CHANGELOG.md"
+      - ".github/workflows/publish-app-update.yml"
   workflow_dispatch:
     inputs:
       publish_release:
