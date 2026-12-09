@@ -205,7 +205,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class MainTab(val title: String) {
-    Messages("聊天"), Contacts("好友"), Discover("探索"), Assistant("我")
+    Messages("聊天"), Contacts("好友"), Assistant("AI"), Discover("探索"), Me("我")
 }
 
 private data class Conversation(
@@ -408,6 +408,7 @@ private fun XiaXiaoJiApp() {
     var activeAccount by remember { mutableStateOf(loadCloudSession(prefs)) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
     var aiPrefill by remember { mutableStateOf("") }
+    var openAddFriendOnContacts by remember { mutableStateOf(false) }
     var activeChat by remember { mutableStateOf<Conversation?>(null) }
     var activeCall by remember { mutableStateOf<ActiveCall?>(null) }
     var acceptedCallIds by remember { mutableStateOf(emptySet<String>()) }
@@ -972,7 +973,7 @@ private fun XiaXiaoJiApp() {
                 session = signedIn,
                 realtimeEvents = realtimeEvents,
                 availableConversations = conversations,
-                onAskAI = { prompt -> aiPrefill = prompt; activeChat = null; selectedTab = MainTab.Assistant; detailTitle = "AI助手" },
+                onAskAI = { prompt -> aiPrefill = prompt; activeChat = null; selectedTab = MainTab.Assistant; detailTitle = null },
                 onBack = { activeChat = null },
                 onGroupSettings = { if (activeChat?.group == true) showGroupSettings = true },
                 onOpenFavorites = { activeChat = null; detailTitle = "收藏" },
@@ -1091,6 +1092,8 @@ private fun XiaXiaoJiApp() {
                             onOpenChat = { activeChat = it },
                             onSearchResult = { activeChat = it },
                             onNewChat = { selectedTab = MainTab.Contacts },
+                            onAddFriend = { selectedTab = MainTab.Contacts; openAddFriendOnContacts = true },
+                            onScan = { detailTitle = "扫一扫" },
                             onOpenProfile = { detailTitle = "个人资料" },
                             presenceStatus = presenceStatus,
                             customPresenceText = customPresenceText,
@@ -1104,6 +1107,8 @@ private fun XiaXiaoJiApp() {
                         )
                         MainTab.Contacts -> ContactsScreen(
                             session = signedIn,
+                            showAddFriendRequested = openAddFriendOnContacts,
+                            onAddFriendRequestConsumed = { openAddFriendOnContacts = false },
                             onCreateChat = { friend ->
                                 scope.launch {
                                     try {
@@ -1121,7 +1126,12 @@ private fun XiaXiaoJiApp() {
                         MainTab.Discover -> DiscoverScreen(
                             onOpen = { detailTitle = it }
                         )
-                        MainTab.Assistant -> MeScreen(
+                        MainTab.Assistant -> AssistantScreen(
+                            session = signedIn,
+                            initialPrompt = aiPrefill,
+                            onPromptConsumed = { aiPrefill = "" }
+                        )
+                        MainTab.Me -> MeScreen(
                             displayName = signedIn.displayName,
                             accountId = signedIn.identifier,
                             bio = signedIn.bio,
@@ -1604,10 +1614,11 @@ private fun MessagesHeader(
     presenceSymbol: String,
     onPresenceChange: (String, String, String) -> Unit,
     onOpenProfile: () -> Unit,
-    onSearch: () -> Unit,
-    onNewChat: () -> Unit
+    onAddFriend: () -> Unit,
+    onScan: () -> Unit
 ) {
     var showStatusSheet by remember { mutableStateOf(false) }
+    var quickActionsExpanded by remember { mutableStateOf(false) }
     val statusLabel = if (presenceStatus == "自定义状态") customPresenceText.ifBlank { "自定义状态" } else presenceStatus
     val statusColor = when (presenceStatus) {
         "在线" -> Green
@@ -1671,14 +1682,25 @@ private fun MessagesHeader(
                 }
             }
         }
-        Box(
-            Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onSearch),
-            contentAlignment = Alignment.Center
-        ) { Text("⌕", color = Ink, fontSize = 25.sp) }
-        Box(
-            Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onNewChat),
-            contentAlignment = Alignment.Center
-        ) { Text("＋", color = Ink, fontSize = 25.sp) }
+        Box {
+            Box(
+                Modifier.size(40.dp).clip(CircleShape).clickable { quickActionsExpanded = true },
+                contentAlignment = Alignment.Center
+            ) { Text("＋", color = Ink, fontSize = 27.sp) }
+            DropdownMenu(
+                expanded = quickActionsExpanded,
+                onDismissRequest = { quickActionsExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("添加好友") },
+                    onClick = { quickActionsExpanded = false; onAddFriend() }
+                )
+                DropdownMenuItem(
+                    text = { Text("扫一扫") },
+                    onClick = { quickActionsExpanded = false; onScan() }
+                )
+            }
+        }
 
     }
     if (showStatusSheet) {
@@ -1756,6 +1778,8 @@ private fun MessagesScreen(
     onOpenChat: (Conversation) -> Unit,
     onSearchResult: (Conversation) -> Unit,
     onNewChat: () -> Unit,
+    onAddFriend: () -> Unit,
+    onScan: () -> Unit,
     onOpenProfile: () -> Unit,
     presenceStatus: String,
     customPresenceText: String,
@@ -1763,14 +1787,7 @@ private fun MessagesScreen(
     onPresenceChange: (String, String, String) -> Unit,
     notice: String
 ) {
-    var query by remember { mutableStateOf("") }
-    var showSearch by remember { mutableStateOf(false) }
-    var showMessageSearch by remember { mutableStateOf(false) }
-    var messageSearchQuery by remember { mutableStateOf("") }
-    var messageSearchResults by remember { mutableStateOf(emptyList<MessageSearchResult>()) }
-    var messageSearchLoading by remember { mutableStateOf(false) }
-    var messageSearchError by remember { mutableStateOf("") }
-    val searchScope = rememberCoroutineScope()
+    
     Column(Modifier.fillMaxSize()) {
         MessagesHeader(
             displayName = session.displayName,
@@ -1782,34 +1799,10 @@ private fun MessagesScreen(
             presenceSymbol = presenceSymbol,
             onPresenceChange = onPresenceChange,
             onOpenProfile = onOpenProfile,
-            onSearch = { showSearch = !showSearch },
-            onNewChat = onNewChat
+            onAddFriend = onAddFriend,
+            onScan = onScan
         )
-        if (showSearch) {
-            Surface(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
-                color = PanelRaised,
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Row(Modifier.padding(horizontal = 13.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("⌕", color = Sub, fontSize = 20.sp)
-                    Spacer(Modifier.width(8.dp))
-                    androidx.compose.foundation.text.BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(color = Ink, fontSize = 14.sp),
-                        decorationBox = { inner ->
-                            if (query.isEmpty()) Text("搜索联系人或聊天记录", color = Sub, fontSize = 14.sp)
-                            inner()
-                        }
-                    )
-                    Text("搜消息", color = Green, fontSize = 12.sp, modifier = Modifier.clickable { showMessageSearch = true }.padding(start = 12.dp))
-                }
-            }
-        }
-        val filtered = conversations.filter { it.name.contains(query, true) || it.preview.contains(query, true) }
+        val filtered = conversations
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 10.dp)) {
             items(filtered, key = { it.id }) { conversation ->
                 ConversationRow(
@@ -1827,114 +1820,19 @@ private fun MessagesScreen(
             if (filtered.isEmpty()) {
                 item {
                     Column(Modifier.fillMaxWidth().padding(top = 54.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(if (query.isBlank()) "还没有聊天" else "没有找到相关聊天", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("还没有聊天", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(8.dp))
-                        Text(if (query.isBlank()) "添加朋友后，你们的聊天会显示在这里" else "试试其他昵称或消息关键词", color = Sub, fontSize = 12.sp)
-                        if (query.isBlank()) {
+                        Text("添加朋友后，你们的聊天会显示在这里", color = Sub, fontSize = 12.sp)
+                        {
                             Spacer(Modifier.height(16.dp))
-                            Text("去通讯录添加朋友  ›", color = Green, fontSize = 13.sp, modifier = Modifier.clickable(onClick = onNewChat).padding(8.dp))
+                            Text("去好友页面添加朋友  ›", color = Green, fontSize = 13.sp, modifier = Modifier.clickable(onClick = onNewChat).padding(8.dp))
                         }
                     }
                 }
             }
         }
     }
-    if (showMessageSearch) {
-        AlertDialog(
-            onDismissRequest = { showMessageSearch = false },
-            title = { Text("搜索聊天记录") },
-            text = {
-                Column(Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
-                    OutlinedTextField(
-                        value = messageSearchQuery,
-                        onValueChange = { messageSearchQuery = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        placeholder = { Text("输入要查找的文字") }
-                    )
-                    if (messageSearchError.isNotBlank()) {
-                        Text(messageSearchError, color = Color(0xFFD84A43), fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-                    }
-                    if (messageSearchLoading) {
-                        Text("正在搜索云端聊天记录…", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(vertical = 12.dp))
-                    }
-                    LazyColumn(Modifier.weight(1f, fill = false)) {
-                        items(messageSearchResults, key = { it.messageId }) { result ->
-                            Column(
-                                Modifier.fillMaxWidth().clickable {
-                                    showMessageSearch = false
-                                    onSearchResult(result.conversation)
-                                }.padding(vertical = 10.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(result.conversation.name, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                                    Text(result.time, color = Sub, fontSize = 10.sp)
-                                }
-                                Text(result.senderName + "：" + result.content, color = Sub, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                            DividerLine()
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = messageSearchQuery.trim().isNotEmpty() && !messageSearchLoading,
-                    onClick = {
-                        val term = messageSearchQuery.trim()
-                        messageSearchLoading = true
-                        messageSearchError = ""
-                        searchScope.launch {
-                            try {
-                                val encoded = java.net.URLEncoder.encode(term, "UTF-8")
-                                val response = cloudRequest("/v1/messages/search?q=" + encoded, session.accessToken)
-                                val array = response.optJSONArray("results") ?: JSONArray()
-                                messageSearchResults = buildList {
-                                    for (i in 0 until array.length()) {
-                                        val item = array.getJSONObject(i)
-                                        val conversationJson = item.optJSONObject("conversation") ?: continue
-                                        val isGroup = conversationJson.optBoolean("isGroup")
-                                        val members = conversationJson.optJSONArray("members") ?: JSONArray()
-                                        var conversationName = conversationJson.optString("title").takeIf { it.isNotBlank() && it != "null" } ?: "聊天"
-                                        if (!isGroup) {
-                                            for (j in 0 until members.length()) {
-                                                val member = members.getJSONObject(j)
-                                                if (member.optString("userId") != session.userId) {
-                                                    conversationName = member.optString("displayName", conversationName)
-                                                    break
-                                                }
-                                            }
-                                        }
-                                        val kind = item.optString("type")
-                                        val rawContent = item.optString("content")
-                                        val displayContent = when (kind) {
-                                            "IMAGE" -> "[图片]"
-                                            "VOICE" -> "[语音]"
-                                            "FILE" -> "[文件]"
-                                            else -> rawContent
-                                        }
-                                        add(MessageSearchResult(
-                                            messageId = item.optString("id"),
-                                            content = displayContent,
-                                            senderName = item.optJSONObject("sender")?.optString("displayName") ?: "成员",
-                                            time = item.optString("createdAt").take(16).replace("T", " "),
-                                            conversation = Conversation(conversationJson.optString("id"), conversationName, displayContent, "搜索结果", conversationName.take(1), group = isGroup)
-                                        ))
-                                    }
-                                }
-                                if (messageSearchResults.isEmpty()) messageSearchError = "没有找到相关聊天记录"
-                            } catch (e: Exception) {
-                                messageSearchError = e.message ?: "搜索失败，请稍后重试"
-                            } finally {
-                                messageSearchLoading = false
-                            }
-                        }
-                    }
-                ) { Text("搜索") }
-            },
-            dismissButton = { TextButton(onClick = { showMessageSearch = false }) { Text("关闭") } }
-        )
-    }
+
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2028,6 +1926,8 @@ private fun ConversationRow(
 @Composable
 private fun ContactsScreen(
     session: CloudSession,
+    showAddFriendRequested: Boolean,
+    onAddFriendRequestConsumed: () -> Unit,
     onCreateChat: (CloudFriend) -> Unit,
     onOpenDetail: (String) -> Unit
 ) {
@@ -2039,6 +1939,12 @@ private fun ContactsScreen(
     var notice by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
+    LaunchedEffect(showAddFriendRequested) {
+        if (showAddFriendRequested) {
+            showAdd = true
+            onAddFriendRequestConsumed()
+        }
+    }
     var friendMenuId by remember { mutableStateOf<String?>(null) }
     var profileTarget by remember { mutableStateOf<CloudFriend?>(null) }
     var deleteTarget by remember { mutableStateOf<CloudFriend?>(null) }
@@ -6602,6 +6508,18 @@ private fun MainTabGlyph(tab: MainTab, tint: Color) {
                 drawCircle(tint, radius = w * 0.045f, center = Offset(w * 0.50f, h * 0.50f))
             }
             MainTab.Assistant -> {
+                val cx = w * 0.50f
+                val cy = h * 0.50f
+                drawLine(tint, Offset(cx, h * 0.06f), Offset(cx, h * 0.34f), sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(cx, h * 0.66f), Offset(cx, h * 0.94f), sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.06f, cy), Offset(w * 0.34f, cy), sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.66f, cy), Offset(w * 0.94f, cy), sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.18f, h * 0.18f), Offset(w * 0.38f, h * 0.38f), sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.62f, h * 0.62f), Offset(w * 0.82f, h * 0.82f), sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.82f, h * 0.18f), Offset(w * 0.62f, h * 0.38f), sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.38f, h * 0.62f), Offset(w * 0.18f, h * 0.82f), sw, cap = StrokeCap.Round)
+            }
+            MainTab.Me -> {
                 drawCircle(tint, radius = w * 0.15f, center = Offset(w * 0.50f, h * 0.27f), style = Stroke(sw))
                 drawArc(tint, 200f, 140f, false, Offset(w * 0.15f, h * 0.42f), Size(w * 0.70f, h * 0.52f), style = Stroke(sw))
             }
