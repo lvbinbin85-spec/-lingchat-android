@@ -201,24 +201,26 @@ object PushNotifications {
                 return@Thread
             }
             Handler(Looper.getMainLooper()).post {
-                VivoPushBridge.start(context) { regId ->
-                    val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
-                    prefs.edit().putString(VIVO_TOKEN_KEY, regId).apply()
-                    sendDeviceRequest(context, accessToken, regId, "POST", "VIVO") { registered, error ->
-                        if (!registered) {
-                            onResult(false, error ?: "vivo RegId 登记失败")
-                            return@sendDeviceRequest
+                VivoPushBridge.start(
+                    context,
+                    onReady = { regId ->
+                        val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+                        prefs.edit().putString(VIVO_TOKEN_KEY, regId).apply()
+                        sendDeviceRequest(context, accessToken, regId, "POST", "VIVO") { registered, error ->
+                            if (!registered) {
+                                onResult(false, error ?: "vivo RegId 登记失败")
+                                return@sendDeviceRequest
+                            }
+                            prefs.edit().putBoolean("vivo_push_active", true).apply()
+                            val fcmToken = prefs.getString(PUSH_TOKEN_KEY, null)
+                            if (!fcmToken.isNullOrBlank()) {
+                                sendDeviceRequest(context, accessToken, fcmToken, "DELETE", "ANDROID", null)
+                            }
+                            onResult(true, "vivo/iQOO 系统推送通道")
                         }
-                        prefs.edit().putBoolean("vivo_push_active", true).apply()
-                        val fcmToken = prefs.getString(PUSH_TOKEN_KEY, null)
-                        if (!fcmToken.isNullOrBlank()) {
-                            sendDeviceRequest(context, accessToken, fcmToken, "DELETE", "ANDROID", null)
-                        }
-                        onResult(true, "vivo/iQOO 系统推送通道")
-                    }
-                } { error ->
-                    onResult(false, error)
-                }
+                    },
+                    onFailure = { error -> onResult(false, error) }
+                )
             }
         }.start()
     }
