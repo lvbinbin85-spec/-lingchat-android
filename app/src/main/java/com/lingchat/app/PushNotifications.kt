@@ -22,6 +22,7 @@ import com.google.firebase.messaging.RemoteMessage
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 private const val PUSH_API_BASE = "https://xiaxiaoji-api-difc.onrender.com"
 private const val PUSH_PREFS = "xia_xiao_ji_local"
@@ -36,6 +37,9 @@ object PushNotifications {
     const val PREF_DEVICE_REGISTRATION_STATUS = "push_device_registration_status"
     fun registrationStatusKey(userId: String): String = "${PREF_DEVICE_REGISTRATION_STATUS}_$userId"
 
+    private const val TOKEN_MAX_ATTEMPTS = 4
+    private const val REQUEST_MAX_ATTEMPTS = 3
+
     fun registerCurrentToken(
         context: Context,
         accessToken: String,
@@ -44,28 +48,66 @@ object PushNotifications {
         fun report(success: Boolean, detail: String?) {
             onResult?.let { callback -> Handler(Looper.getMainLooper()).post { callback(success, detail) } }
         }
+        fetchCurrentToken(context, attempt = 0) { token, detail ->
+            if (token.isNullOrBlank()) {
+                report(false, detail ?: "无法获取 FCM 设备令牌")
+                return@fetchCurrentToken
+            }
+            context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+                .edit().putString(PUSH_TOKEN_KEY, token).apply()
+            sendDeviceRequest(context, accessToken, token, "POST", ::report)
+        }
+    }
+
+    private fun fetchCurrentToken(
+        context: Context,
+        attempt: Int,
+        onResult: (String?, String?) -> Unit
+    ) {
         if (FirebaseApp.getApps(context).isEmpty()) {
-            report(false, "应用未加载 Firebase 配置")
+            onResult(null, "应用未加载 Firebase 配置（缺少 google-services.json）")
             return
         }
         try {
             FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
-                if (!task.isSuccessful) {
-                    report(false, task.exception?.message ?: "无法获取 FCM 设备令牌")
+                val token = if (task.isSuccessful) task.result?.takeIf { it.isNotBlank() } else null
+                if (token != null) {
+                    onResult(token, null)
                     return@addOnCompleteListener
                 }
-                val token = task.result?.takeIf { it.isNotBlank() }
-                if (token == null) {
-                    report(false, "Firebase 返回空设备令牌")
-                    return@addOnCompleteListener
+
+                val detail = task.exception?.message ?: "Firebase 返回空设备令牌"
+                if (attempt + 1 < TOKEN_MAX_ATTEMPTS) {
+                    // SERVICE_NOT_AVAILABLE is commonly transient on mobile networks.
+                    // Retry with bounded backoff; never leave a registration attempt to fail silently.
+                    val delayMs = 1000L shl attempt
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        fetchCurrentToken(context, attempt + 1, onResult)
+                    }, delayMs)
+                } else {
+                    onResult(null, detail)
                 }
-                context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
-                    .edit().putString(PUSH_TOKEN_KEY, token).apply()
-                sendDeviceRequest(context, accessToken, token, "POST", ::report)
             }
         } catch (error: Exception) {
-            report(false, error.message ?: "Firebase 初始化失败")
+            val detail = error.message ?: "Firebase 初始化失败"
+            if (attempt + 1 < TOKEN_MAX_ATTEMPTS) {
+                Handler(Looper.getMainLooper()).postDelayed({
+                    fetchCurrentToken(context, attempt + 1, onResult)
+                }, 1000L shl attempt)
+            } else {
+                onResult(null, detail)
+            }
         }
+    }
+
+    fun areMessageNotificationsEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+        val identifier = prefs.getString("cloud_identifier", null) ?: return true
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256").digest(identifier.toByteArray(Charsets.UTF_8))
+            val prefix = "account_" + digest.take(8).joinToString("") { "%02x".format(it) }
+            prefs.getBoolean(prefix + "_notifications", true)
+        }.getOrDefault(true)
     }
 
     fun unregisterCurrentToken(context: Context, accessToken: String) {
@@ -90,9 +132,11 @@ object PushNotifications {
     ) {
         Thread {
             var result: Pair<Boolean, String?> = false to "设备登记请求未完成"
-            try {
-                val connection = (URL("$PUSH_API_BASE/v1/push/devices").openConnection() as HttpURLConnection)
+            for (attempt in 0 until REQUEST_MAX_ATTEMPTS) {
+                var retryable = false
+                var connection: HttpURLConnection? = null
                 try {
+                    connection = URL("$PUSH_API_BASE/v1/push/devices").openConnection() as HttpURLConnection
                     connection.requestMethod = method
                     connection.connectTimeout = 10000
                     connection.readTimeout = 10000
@@ -105,18 +149,31 @@ object PushNotifications {
                     val code = connection.responseCode
                     if (code in 200..299) {
                         result = true to null
-                    } else {
-                        val detail = runCatching {
-                            (connection.errorStream ?: connection.inputStream)
-                                .bufferedReader(Charsets.UTF_8).use { it.readText() }
-                        }.getOrNull()?.take(240)
-                        result = false to ("服务器拒绝设备登记（HTTP $code）" + if (detail.isNullOrBlank()) "" else "：$detail")
+                        break
                     }
+                    val detail = runCatching {
+                        (connection.errorStream ?: connection.inputStream)
+                            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    }.getOrNull()?.take(240)
+                    retryable = code == 408 || code == 429 || code in 500..599
+                    result = false to (
+                        "服务器拒绝设备登记（HTTP $code）" +
+                            if (detail.isNullOrBlank()) "" else "：$detail"
+                        )
+                } catch (error: Exception) {
+                    retryable = true
+                    result = false to (error.message ?: "连接推送登记服务失败")
                 } finally {
-                    connection.disconnect()
+                    connection?.disconnect()
                 }
-            } catch (error: Exception) {
-                result = false to (error.message ?: "连接推送登记服务失败")
+
+                if (!retryable || attempt + 1 >= REQUEST_MAX_ATTEMPTS) break
+                try {
+                    Thread.sleep(500L shl attempt)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
             }
             onResult?.let { callback ->
                 Handler(Looper.getMainLooper()).post { callback(result.first, result.second) }
@@ -260,6 +317,7 @@ class XiaXiaoJiMessagingService : FirebaseMessagingService() {
         if (conversationId.isBlank()) return
 
         val prefs = getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+        if (!PushNotifications.areMessageNotificationsEnabled(this)) return
         val appForeground = prefs.getBoolean(PushNotifications.PREF_APP_FOREGROUND, false)
         val activeConversation = prefs.getString(PushNotifications.PREF_ACTIVE_CONVERSATION, "").orEmpty()
         if (appForeground && activeConversation == conversationId) return
