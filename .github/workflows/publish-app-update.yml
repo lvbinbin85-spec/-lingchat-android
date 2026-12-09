@@ -112,6 +112,8 @@ jobs:
           "$APKSIGNER" verify --verbose "$APK"
           signer_sha256=$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest/ { print tolower($2); exit }')
           test "${#signer_sha256}" -eq 64
+          expected_signer_sha256="a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
+          test "$signer_sha256" = "$expected_signer_sha256"
           apk_sha256=$(sha256sum "$APK" | awk '{print $1}')
           version_name=$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)
           version_code=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)
