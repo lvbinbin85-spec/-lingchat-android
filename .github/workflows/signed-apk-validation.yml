@@ -103,8 +103,13 @@ jobs:
           APKSIGNER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/36.0.0/apksigner"
           test -s "$APK"
           "$APKSIGNER" verify --verbose "$APK"
-          "$APKSIGNER" verify --print-certs "$APK" | grep -q 'Signer #1 certificate SHA-256 digest'
-          echo "Signed APK verification passed."
+          CERT_DIGEST="$( "$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest/ {print tolower($2)}' )"
+          EXPECTED_CERT="a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
+          test "$CERT_DIGEST" = "$EXPECTED_CERT"
+          AAPT="$(dirname "$APKSIGNER")/aapt"
+          BADGING="$("$AAPT" dump badging "$APK")"
+          echo "$BADGING" | grep -q "package: name='com.lingchat.app' versionCode='23' versionName='0.9.4'"
+          echo "Signed APK certificate, package, and version verification passed."
 
       - name: Upload APK for private validation only
         uses: actions/upload-artifact@v4
