@@ -281,7 +281,7 @@ async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
         error?: { details?: Array<{ errorCode?: string }>; status?: string; message?: string }
       };
       const unregistered = errorBody.error?.details?.some((detail) => detail.errorCode === "UNREGISTERED");
-      if (unregistered || response.status === 404) {
+      if (unregistered) {
         await prisma.pushDevice.deleteMany({ where: { token, userId: recipientId } });
         app.log.warn({ callId: call.callId, recipientId }, "FCM removed an unregistered device token");
       } else {
@@ -310,13 +310,19 @@ async function sendNewMessagePush(
   recipientId: string
 ) {
   const account = getFirebaseServiceAccount();
-  if (!account) return;
+  if (!account) {
+    app.log.warn({ messageId: message.id, recipientId }, "FCM new message push skipped: Firebase service account is not configured");
+    return;
+  }
 
   const devices = await prisma.pushDevice.findMany({
     where: { userId: recipientId },
     select: { token: true }
   });
-  if (devices.length === 0) return;
+  if (devices.length === 0) {
+    app.log.warn({ messageId: message.id, recipientId }, "FCM new message push skipped: recipient has no registered device");
+    return;
+  }
 
   const senderName = message.sender.displayName || "好友";
   const preview = message.type === "IMAGE" ? "给你发了一张图片"
@@ -342,12 +348,12 @@ async function sendNewMessagePush(
 
     if (!response.ok) {
       const errorBody = await response.json().catch(() => ({})) as {
-        error?: { details?: Array<{ errorCode?: string }>; status?: string }
+        error?: { details?: Array<{ errorCode?: string }>; status?: string; message?: string }
       };
       const unregistered = errorBody.error?.details?.some((detail) => detail.errorCode === "UNREGISTERED");
-      if (unregistered || response.status === 404) {
+      if (unregistered) {
         await prisma.pushDevice.deleteMany({ where: { token, userId: recipientId } });
-        app.log.warn({ recipientId }, "FCM removed an unregistered message-push device token");
+        app.log.warn({ messageId: message.id, recipientId }, "FCM removed an unregistered message-push device token");
       } else {
         app.log.warn({ status: response.status, fcmStatus: errorBody.error?.status, recipientId }, "FCM new message push failed");
       }
