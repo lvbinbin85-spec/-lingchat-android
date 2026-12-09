@@ -392,7 +392,7 @@ async function sendNewMessagePush(
     : message.type === "VIDEO" ? "给你发了一段视频"
     : message.type === "VOICE" ? "给你发了一条语音"
     : message.type === "FILE" ? "给你发了一个文件"
-    : message.content.replace(/[\\r\\n]+/g, " ").slice(0, 120);
+    : message.content.replace(/[\r\n]+/g, " ").slice(0, 120);
 
   if (account && devices.length > 0) {
     try {
