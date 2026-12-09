@@ -1,8 +1,9 @@
 name: Publish signed Xia Xiao Ji app updates
 
 on:
-  # Build a private signed validation APK after CI-approved app changes.
-  # Public release publishing remains gated by the manual publish_release input.
+  # Build a signed validation APK after approved app changes.
+  # Publish automatically only when the pushed versionCode is newer than the latest public release.
+  # Manual workflow_dispatch publishing remains explicitly gated by publish_release.
   push:
     branches:
       - feature/one-to-one-only
@@ -13,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Only enable this after the first-install migration has been approved'
+        description: 'Publish this signed version to the official in-app update feed after compatibility checks'
         required: true
         type: boolean
         default: false
@@ -111,6 +112,8 @@ jobs:
         if: steps.signing.outputs.ready == 'true'
         id: metadata
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/release/app-release.apk"
@@ -125,12 +128,29 @@ jobs:
           test -n "$version_name"
           test -n "$version_code"
           tag="xiaxiaoji-v${version_name}-${version_code}"
-          if [ "${{ inputs.publish_release }}" = "true" ]; then
+          should_publish=false
+          if [ "${{ github.event_name }}" = "push" ]; then
+            latest_tag=$(curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" \
+              | jq -r '.tag_name // empty' || true)
+            latest_code=$(printf '%s' "$latest_tag" | sed -nE 's/^xiaxiaoji-v[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)$/\1/p')
+            latest_code=${latest_code:-0}
+            if [ "$version_code" -gt "$latest_code" ]; then
+              should_publish=true
+            fi
+          elif [ "${{ inputs.publish_release }}" = "true" ]; then
+            should_publish=true
+          fi
+          if [ "$should_publish" = "true" ]; then
             apk_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/xiaxiaoji-release.apk"
           else
-            # Private validation artifacts are not published at the public release URL.
+            # Private validation artifacts are not exposed through the public update feed.
             apk_url=""
           fi
+          echo "should_publish=$should_publish" >> "$GITHUB_OUTPUT"
           notes=$(awk -v heading="## $version_name" 'index($0, heading) == 1 { found=1; next } /^## / && found { exit } found { print }' CHANGELOG.md)
           if [ -z "$notes" ]; then
             echo "Release notes for $version_name are missing from CHANGELOG.md"
@@ -162,7 +182,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish signed APK and update manifest
-        if: steps.signing.outputs.ready == 'true' && inputs.publish_release == true
+        if: steps.signing.outputs.ready == 'true' && steps.metadata.outputs.should_publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
