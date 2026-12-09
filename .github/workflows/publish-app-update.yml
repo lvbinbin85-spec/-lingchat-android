@@ -144,4 +144,4 @@ jobs:
             xiaxiaoji-update.json
           fail_on_unmatched_files: true
 
-# Trigger signed release for Xia Xiao Ji 0.9.10 (versionCode 29).
+# Trigger signed release for Xia Xiao Ji 0.9.11 (versionCode 30).
