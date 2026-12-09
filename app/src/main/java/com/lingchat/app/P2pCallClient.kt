@@ -63,7 +63,7 @@ import livekit.org.webrtc.StatsObserver
 import livekit.org.webrtc.StatsReport
 import livekit.org.webrtc.SdpObserver
 import livekit.org.webrtc.SessionDescription
-import io.livekit.android.renderer.TextureViewRenderer
+import io.livekit.android.renderer.SurfaceViewRenderer
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.SurfaceTextureHelper
 import livekit.org.webrtc.VideoFrame
@@ -809,8 +809,8 @@ internal fun P2pCallScreen(
     }
     var remoteTrack by remember(callId) { mutableStateOf<VideoTrack?>(null) }
     var localTrack by remember(callId) { mutableStateOf<VideoTrack?>(null) }
-    var remoteTexturePixels by remember(callId) { mutableStateOf("等待采样") }
-    var localTexturePixels by remember(callId) { mutableStateOf("等待采样") }
+    var remoteRendererState by remember(callId) { mutableStateOf("等待远端渲染器") }
+    var localRendererState by remember(callId) { mutableStateOf("等待本机渲染器") }
     var localRawFramePixels by remember(callId) { mutableStateOf("等待摄像头帧") }
     var remoteRawFramePixels by remember(callId) { mutableStateOf("等待对方视频帧") }
     var micOn by remember(callId) { mutableStateOf(true) }
@@ -924,9 +924,9 @@ internal fun P2pCallScreen(
                                     eglContext = activeClient.eglContext,
                                     mirror = false,
                                     modifier = Modifier.fillMaxSize(),
-                                    onRenderedPixels = { remoteTexturePixels = it },
+                                    onRendererState = { remoteRendererState = it },
                                     onFirstFrameRendered = {
-                                        connectionState = "对方视频帧已提交，正在检查实际纹理像素"
+                                        connectionState = "对方视频画面已显示"
                                     }
                                 )
                             } else {
@@ -942,9 +942,9 @@ internal fun P2pCallScreen(
                                         activeClient.eglContext,
                                         mirror = true,
                                         modifier = Modifier.fillMaxSize(),
-                                        onRenderedPixels = { localTexturePixels = it },
+                                        onRendererState = { localRendererState = it },
                                         onFirstFrameRendered = {
-                                            connectionState = "本机视频帧已提交，正在检查实际纹理像素"
+                                            connectionState = "本机视频画面已显示"
                                         }
                                     )
                                 }
@@ -976,7 +976,7 @@ internal fun P2pCallScreen(
                         modifier = Modifier.padding(top = 8.dp)
                     )
                     Text(
-                        "屏幕纹理采样：本机 $localTexturePixels · 对方 $remoteTexturePixels",
+                        "视频渲染器：本机 $localRendererState · 对方 $remoteRendererState",
                         color = CallSub,
                         fontSize = 10.sp,
                         textAlign = TextAlign.Center,
@@ -995,50 +995,43 @@ private fun WebRtcVideoSurface(
     mirror: Boolean,
     modifier: Modifier = Modifier,
     onFirstFrameRendered: (() -> Unit)? = null,
-    onRenderedPixels: ((String) -> Unit)? = null
+    onRendererState: ((String) -> Unit)? = null
 ) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val latestFirstFrameCallback = rememberUpdatedState(onFirstFrameRendered)
-    val latestPixelCallback = rememberUpdatedState(onRenderedPixels)
-    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    val latestRendererStateCallback = rememberUpdatedState(onRendererState)
+    var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
     val scalingType = if (mirror) RendererCommon.ScalingType.SCALE_ASPECT_FIT
         else RendererCommon.ScalingType.SCALE_ASPECT_FILL
 
     AndroidView(
         factory = { viewContext ->
-            // Mirror LiveKit's Compose renderer hierarchy: FrameLayout owns a full-size
-            // TextureView child, rather than using TextureView as the AndroidView root.
-            val container = android.widget.FrameLayout(viewContext).apply {
-                clipChildren = true
-                clipToPadding = true
-                val videoView = TextureViewRenderer(viewContext).apply {
-                    init(eglContext, object : RendererCommon.RendererEvents {
-                        override fun onFirstFrameRendered() {
-                            latestFirstFrameCallback.value?.let { callback -> mainHandler.post(callback) }
+            SurfaceViewRenderer(viewContext).apply {
+                init(eglContext, object : RendererCommon.RendererEvents {
+                    override fun onFirstFrameRendered() {
+                        mainHandler.post {
+                            latestRendererStateCallback.value?.invoke("首帧已显示")
+                            latestFirstFrameCallback.value?.invoke()
                         }
-                        override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
-                    })
-                    setMirror(mirror)
-                    setEnableHardwareScaler(false)
-                    setScalingType(scalingType)
-                    renderer = this
-                }
-                addView(
-                    videoView,
-                    android.widget.FrameLayout.LayoutParams(
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                        android.view.Gravity.CENTER
-                    )
-                )
+                    }
+
+                    override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
+                        mainHandler.post {
+                            latestRendererStateCallback.value?.invoke("已接收 ${videoWidth}×${videoHeight} 视频帧")
+                        }
+                    }
+                })
+                setEnableHardwareScaler(true)
+                setZOrderMediaOverlay(mirror)
+                setMirror(mirror)
+                setScalingType(scalingType)
+                renderer = this
             }
-            container
         },
-        update = { container: android.widget.FrameLayout ->
-            (container.getChildAt(0) as? TextureViewRenderer)?.let { view ->
-                view.setMirror(mirror)
-                view.setScalingType(scalingType)
-            }
+        update = { view ->
+            view.setZOrderMediaOverlay(mirror)
+            view.setMirror(mirror)
+            view.setScalingType(scalingType)
         },
         modifier = modifier
     )
@@ -1046,70 +1039,20 @@ private fun WebRtcVideoSurface(
     DisposableEffect(track, renderer) {
         val currentTrack = track
         val currentRenderer = renderer
-        if (currentTrack != null && currentRenderer != null) currentTrack.addSink(currentRenderer)
+        if (currentTrack != null && currentRenderer != null) {
+            currentTrack.addSink(currentRenderer)
+            latestRendererStateCallback.value?.invoke("渲染器已连接视频轨道")
+        }
         onDispose {
-            if (currentTrack != null && currentRenderer != null) currentTrack.removeSink(currentRenderer)
+            if (currentTrack != null && currentRenderer != null) {
+                currentTrack.removeSink(currentRenderer)
+            }
         }
     }
 
     DisposableEffect(renderer) {
         val currentRenderer = renderer
-        var disposed = false
-        val pixelSampler = object : Runnable {
-            override fun run() {
-                if (disposed) return
-                val view = currentRenderer
-                val result = when {
-                    view == null -> "渲染视图未创建"
-                    !view.isAvailable -> "纹理表面未就绪"
-                    view.width <= 0 || view.height <= 0 -> "纹理尺寸为0"
-                    else -> {
-                        val bitmap = runCatching { view.getBitmap(64, 64) }.getOrNull()
-                        if (bitmap == null) {
-                            "无法读取纹理"
-                        } else {
-                            try {
-                                var minLuma = 255
-                                var maxLuma = 0
-                                var brightPixels = 0
-                                val sampledWidth = (bitmap.width + 3) / 4
-                                val sampledHeight = (bitmap.height + 3) / 4
-                                for (y in 0 until bitmap.height step 4) {
-                                    for (x in 0 until bitmap.width step 4) {
-                                        val pixel = bitmap.getPixel(x, y)
-                                        val red = android.graphics.Color.red(pixel)
-                                        val green = android.graphics.Color.green(pixel)
-                                        val blue = android.graphics.Color.blue(pixel)
-                                        val luma = (red * 299 + green * 587 + blue * 114) / 1000
-                                        minLuma = minOf(minLuma, luma)
-                                        maxLuma = maxOf(maxLuma, luma)
-                                        if (luma > 24) brightPixels++
-                                    }
-                                }
-                                val sampled = sampledWidth * sampledHeight
-                                val brightPercent = if (sampled > 0) brightPixels * 100 / sampled else 0
-                                when {
-                                    maxLuma <= 12 || brightPercent == 0 ->
-                                        "纹理近乎全黑($minLuma-$maxLuma)"
-                                    maxLuma - minLuma <= 8 ->
-                                        "纹理亮度单一($minLuma-$maxLuma)"
-                                    else ->
-                                        "纹理有图像($brightPercent%亮像素)"
-                                }
-                            } finally {
-                                bitmap.recycle()
-                            }
-                        }
-                    }
-                }
-                latestPixelCallback.value?.invoke(result)
-                mainHandler.postDelayed(this, 2500L)
-            }
-        }
-        mainHandler.postDelayed(pixelSampler, 1200L)
         onDispose {
-            disposed = true
-            mainHandler.removeCallbacks(pixelSampler)
             currentRenderer?.release()
         }
     }
