@@ -1248,6 +1248,17 @@ app.get("/v1/users/search", async (request, reply) => {
     return reply.code(400).send({ error: "INVALID_QUERY", message: "搜索内容至少需要 2 个字符。" });
   }
 
+  // Exact account lookups (QR-code scans and pasted IDs) must resolve
+  // independently of pagination so a user is never hidden on a later page.
+  const exactAccount = await prisma.user.findFirst({
+    where: {
+      id: { not: userId },
+      identifier: { equals: normalizeIdentifier(query.data.q), mode: "insensitive" }
+    },
+    select: { id: true, identifier: true, displayName: true, avatarUrl: true, createdAt: true }
+  });
+  if (exactAccount) return { users: [exactAccount], hasMore: false, nextCursor: null };
+
   const pageSize = 20;
   const page = await prisma.user.findMany({
     where: {
