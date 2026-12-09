@@ -26,6 +26,7 @@ import java.net.URL
 private const val PUSH_API_BASE = "https://xiaxiaoji-api-difc.onrender.com"
 private const val PUSH_PREFS = "xia_xiao_ji_local"
 private const val PUSH_TOKEN_KEY = "fcm_device_token"
+private const val VIVO_TOKEN_KEY = "vivo_device_token"
 private const val CALL_CHANNEL_ID = "incoming_calls"
 private const val MESSAGE_CHANNEL_ID = "chat_messages"
 
@@ -33,6 +34,7 @@ object PushNotifications {
     const val PREF_APP_FOREGROUND = "push_app_foreground"
     const val PREF_ACTIVE_CONVERSATION = "push_active_conversation_id"
     const val PREF_OPEN_CONVERSATION = "push_open_conversation_id"
+    const val PREF_VIVO_PUSH_CONSENT = "vivo_push_privacy_consent"
     const val PREF_DEVICE_REGISTRATION_STATUS = "push_device_registration_status"
     fun registrationStatusKey(userId: String): String = "${PREF_DEVICE_REGISTRATION_STATUS}_$userId"
 
@@ -41,44 +43,184 @@ object PushNotifications {
         accessToken: String,
         onResult: ((Boolean, String?) -> Unit)? = null
     ) {
-        fun report(success: Boolean, detail: String?) {
-            onResult?.let { callback -> Handler(Looper.getMainLooper()).post { callback(success, detail) } }
-        }
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            report(false, "应用未加载 Firebase 配置")
-            return
-        }
-        try {
-            FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
-                if (!task.isSuccessful) {
-                    report(false, task.exception?.message ?: "无法获取 FCM 设备令牌")
-                    return@addOnCompleteListener
+        val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+        if (isVivoDevice() && prefs.getBoolean(PREF_VIVO_PUSH_CONSENT, false)) {
+            tryRegisterVivo(context, accessToken) { vivoReady, detail ->
+                if (vivoReady) {
+                    onResult?.let { callback -> Handler(Looper.getMainLooper()).post { callback(true, detail) } }
+                } else {
+                    registerFcmToken(context, accessToken, "vivo通道暂不可用：${detail ?: "未完成配置"}", onResult)
                 }
-                val token = task.result?.takeIf { it.isNotBlank() }
-                if (token == null) {
-                    report(false, "Firebase 返回空设备令牌")
-                    return@addOnCompleteListener
-                }
-                context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
-                    .edit().putString(PUSH_TOKEN_KEY, token).apply()
-                sendDeviceRequest(context, accessToken, token, "POST", ::report)
             }
-        } catch (error: Exception) {
-            report(false, error.message ?: "Firebase 初始化失败")
+        } else {
+            registerFcmToken(context, accessToken, null, onResult)
         }
     }
 
+    fun setVivoPushConsent(
+        context: Context,
+        accessToken: String,
+        enabled: Boolean,
+        onResult: ((Boolean, String?) -> Unit)? = null
+    ) {
+        val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(PREF_VIVO_PUSH_CONSENT, enabled).apply()
+        if (enabled) {
+            registerCurrentToken(context, accessToken, onResult)
+            return
+        }
+
+        prefs.edit().putBoolean("vivo_push_active", false).apply()
+        val vivoToken = prefs.getString(VIVO_TOKEN_KEY, null)
+        if (!vivoToken.isNullOrBlank()) {
+            sendDeviceRequest(context, accessToken, vivoToken, "DELETE", "VIVO", null)
+        }
+        prefs.edit().remove(VIVO_TOKEN_KEY).apply()
+        VivoPushBridge.stop(context)
+        registerFcmToken(context, accessToken, null, onResult)
+    }
+
     fun unregisterCurrentToken(context: Context, accessToken: String) {
-        val token = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
-            .getString(PUSH_TOKEN_KEY, null) ?: return
-        sendDeviceRequest(context, accessToken, token, "DELETE", null)
+        val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+        val fcmToken = prefs.getString(PUSH_TOKEN_KEY, null)
+        val vivoToken = prefs.getString(VIVO_TOKEN_KEY, null)
+        if (!fcmToken.isNullOrBlank()) {
+            sendDeviceRequest(context, accessToken, fcmToken, "DELETE", "ANDROID", null)
+        }
+        if (!vivoToken.isNullOrBlank()) {
+            sendDeviceRequest(context, accessToken, vivoToken, "DELETE", "VIVO", null)
+        }
+        prefs.edit()
+            .remove(VIVO_TOKEN_KEY)
+            .putBoolean("vivo_push_active", false)
+            .apply()
+        VivoPushBridge.stop(context)
     }
 
     fun onNewToken(context: Context, token: String) {
         val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
         prefs.edit().putString(PUSH_TOKEN_KEY, token).apply()
         val accessToken = prefs.getString("cloud_access_token", null) ?: return
-        sendDeviceRequest(context, accessToken, token, "POST", null)
+        registerCurrentToken(context, accessToken)
+    }
+
+    private fun registerFcmToken(
+        context: Context,
+        accessToken: String,
+        fallbackReason: String?,
+        onResult: ((Boolean, String?) -> Unit)?
+    ) {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            onResult?.let { callback ->
+                Handler(Looper.getMainLooper()).post { callback(false, "应用未加载 Firebase 配置") }
+            }
+            return
+        }
+        try {
+            FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                if (!task.isSuccessful) {
+                    onResult?.let { callback ->
+                        callback(false, task.exception?.message ?: "无法获取 FCM 设备令牌")
+                    }
+                    return@addOnCompleteListener
+                }
+                val token = task.result?.takeIf { it.isNotBlank() }
+                if (token == null) {
+                    onResult?.let { callback -> callback(false, "Firebase 返回空设备令牌") }
+                    return@addOnCompleteListener
+                }
+                context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+                    .edit().putString(PUSH_TOKEN_KEY, token).apply()
+                sendDeviceRequest(context, accessToken, token, "POST", "ANDROID") { registered, detail ->
+                    val message = if (registered) {
+                        if (fallbackReason.isNullOrBlank()) "FCM" else "FCM 回退通道（$fallbackReason）"
+                    } else detail
+                    onResult?.let { callback -> callback(registered, message) }
+                }
+            }
+        } catch (error: Exception) {
+            onResult?.let { callback ->
+                Handler(Looper.getMainLooper()).post {
+                    callback(false, error.message ?: "Firebase 初始化失败")
+                }
+            }
+        }
+    }
+
+    private fun isVivoDevice(): Boolean {
+        val identity = (Build.BRAND + " " + Build.MANUFACTURER + " " + Build.PRODUCT)
+            .lowercase(java.util.Locale.ROOT)
+        return identity.contains("vivo") || identity.contains("iqoo")
+    }
+
+    private fun isVivoSdkConfigured(context: Context): Boolean {
+        return runCatching {
+            val info = context.packageManager.getApplicationInfo(
+                context.packageName,
+                PackageManager.GET_META_DATA
+            )
+            val appId = info.metaData?.get("com.vivo.push.app_id")?.toString().orEmpty()
+            val appKey = info.metaData?.get("com.vivo.push.api_key")?.toString().orEmpty()
+            appId.isNotBlank() && appId != "0" && appKey.isNotBlank() && appKey != "0"
+        }.getOrDefault(false)
+    }
+
+    private fun vivoBackendReady(accessToken: String): Boolean {
+        return runCatching {
+            val connection = (URL("$PUSH_API_BASE/v1/push/providers").openConnection() as HttpURLConnection)
+            try {
+                connection.requestMethod = "GET"
+                connection.connectTimeout = 8000
+                connection.readTimeout = 8000
+                connection.setRequestProperty("Authorization", "Bearer $accessToken")
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) return false
+                val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                JSONObject(body).optJSONObject("providers")?.optBoolean("vivo", false) == true
+            } finally {
+                connection.disconnect()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun tryRegisterVivo(
+        context: Context,
+        accessToken: String,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        Thread {
+            if (!isVivoSdkConfigured(context)) {
+                Handler(Looper.getMainLooper()).post {
+                    onResult(false, "尚未配置 vivo 开放平台 AppID/AppKey 或官方 SDK")
+                }
+                return@Thread
+            }
+            if (!vivoBackendReady(accessToken)) {
+                Handler(Looper.getMainLooper()).post {
+                    onResult(false, "服务器尚未配置 vivo 推送凭据")
+                }
+                return@Thread
+            }
+            Handler(Looper.getMainLooper()).post {
+                VivoPushBridge.start(context) { regId ->
+                    val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+                    prefs.edit().putString(VIVO_TOKEN_KEY, regId).apply()
+                    sendDeviceRequest(context, accessToken, regId, "POST", "VIVO") { registered, error ->
+                        if (!registered) {
+                            onResult(false, error ?: "vivo RegId 登记失败")
+                            return@sendDeviceRequest
+                        }
+                        prefs.edit().putBoolean("vivo_push_active", true).apply()
+                        val fcmToken = prefs.getString(PUSH_TOKEN_KEY, null)
+                        if (!fcmToken.isNullOrBlank()) {
+                            sendDeviceRequest(context, accessToken, fcmToken, "DELETE", "ANDROID", null)
+                        }
+                        onResult(true, "vivo/iQOO 系统推送通道")
+                    }
+                } { error ->
+                    onResult(false, error)
+                }
+            }
+        }.start()
     }
 
     private fun sendDeviceRequest(
@@ -86,6 +228,7 @@ object PushNotifications {
         accessToken: String,
         token: String,
         method: String,
+        platform: String = "ANDROID",
         onResult: ((Boolean, String?) -> Unit)?
     ) {
         Thread {
@@ -100,7 +243,7 @@ object PushNotifications {
                     connection.setRequestProperty("Content-Type", "application/json")
                     connection.doOutput = true
                     connection.outputStream.use {
-                        it.write(JSONObject().put("token", token).put("platform", "ANDROID").toString().toByteArray(Charsets.UTF_8))
+                        it.write((if (method == "POST") JSONObject().put("token", token).put("platform", platform) else JSONObject().put("token", token)).toString().toByteArray(Charsets.UTF_8))
                     }
                     val code = connection.responseCode
                     if (code in 200..299) {
