@@ -6328,7 +6328,7 @@ private fun SettingsScreen(
             onDismissRequest = { showVivoPushConsentDialog = false },
             title = { Text("启用 vivo / iQOO 系统推送") },
             text = {
-                Text("启用后，夏小集会调用 vivo 官方 Push SDK，为这台手机申请并登记推送标识（RegId），由 vivo 推送服务协助送达消息和来电通知。启用前请阅读 vivo SDK 隐私政策；你可以随时关闭此通道。SDK 只有在你点击“同意并启用”后才会初始化。")
+                Text("启用后，夏小集会调用 vivo 官方 Push SDK，为这台手机申请并登记推送标识（RegId）。vivo 官方说明，SDK 为提供推送服务会处理应用基本信息（包名、版本、AppID、AppKey、SDK 版本）、RegId、设备类型及 Android 系统类型/版本，并统计 SDK 接口调用情况。启用前请阅读 vivo SDK 隐私政策；你可以随时关闭此通道。SDK 只有在你点击“同意并启用”后才会初始化。")
             },
             confirmButton = {
                 TextButton(
