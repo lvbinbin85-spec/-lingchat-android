@@ -202,6 +202,14 @@ type VivoPushNotification = {
 };
 let vivoAuthToken: string | null = null;
 let vivoAuthTokenExpiresAt = 0;
+let vivoPushPausedUntil = 0;
+
+function vivoPushTestMode() {
+  const configured = process.env.VIVO_PUSH_TEST_MODE?.trim().toLowerCase();
+  // Default to test-only delivery. Production mode must be explicitly enabled after
+  // vivo store approval and the system-message classification has been confirmed.
+  return configured !== "false" && configured !== "0";
+}
 
 function getVivoPushConfig(): VivoPushConfig | null {
   const appId = process.env.VIVO_PUSH_APP_ID?.trim() ?? "";
@@ -245,6 +253,10 @@ async function sendVivoPushToUser(
 ) {
   const config = getVivoPushConfig();
   if (!config) return;
+  if (Date.now() < vivoPushPausedUntil) {
+    app.log.warn({ recipientId }, "vivo push temporarily paused after provider rate-limit response");
+    return;
+  }
   const devices = await prisma.pushDevice.findMany({
     where: { userId: recipientId, platform: "VIVO" },
     select: { token: true }
@@ -278,7 +290,8 @@ async function sendVivoPushToUser(
           timeToLive: Math.max(60, Math.min(604800, notification.timeToLive)),
           skipType: 1,
           clientCustomMap: notification.customData,
-          requestId
+          requestId,
+          pushMode: vivoPushTestMode() ? 1 : 0
         }),
         signal: AbortSignal.timeout(15000)
       });
@@ -286,15 +299,23 @@ async function sendVivoPushToUser(
         result?: number; desc?: string; taskId?: string; invalidUser?: { status?: number }
       };
       if (!response.ok || result.result !== 0) {
-        if (result.result === 10302 || result.invalidUser) {
+        if (result.result === 10070) {
+          // Stop further sends for 24 hours instead of repeatedly hitting a provider quota.
+          vivoPushPausedUntil = Date.now() + 24 * 60 * 60 * 1000;
+        } else if (result.result === 10072) {
+          // Provider rate limit: cool down before any later notification.
+          vivoPushPausedUntil = Date.now() + 60 * 1000;
+        }
+        if (result.result === 10302 && !vivoPushTestMode()) {
           await prisma.pushDevice.deleteMany({ where: { userId: recipientId, token } });
-          app.log.info({ recipientId }, "vivo removed an invalid push registration");
+          app.log.info({ recipientId }, "vivo removed an invalid production RegId");
           return;
         }
         app.log.warn({
           recipientId,
           status: response.status,
-          resultCode: result.result
+          resultCode: result.result,
+          testMode: vivoPushTestMode()
         }, "vivo push send failed");
         return;
       }
