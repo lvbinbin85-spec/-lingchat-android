@@ -1,3 +1,4 @@
+# In-app release publishing is intentionally triggered by this exact commit message: Publish Xia Xiao Ji 0.9.4 in-app update
 name: Publish signed Xia Xiao Ji app updates
 
 on:
@@ -63,7 +64,7 @@ jobs:
           set -euo pipefail
           SDKMANAGER="$(command -v sdkmanager || find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
           test -n "$SDKMANAGER"
-          printf 'y\n%.0s' {1..100} | "$SDKMANAGER" --licenses >/dev/null
+          printf 'y\\n%.0s' {1..100} | "$SDKMANAGER" --licenses >/dev/null
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           "$SDKMANAGER" "platforms;android-37.0" "build-tools;36.0.0"
           if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
@@ -104,15 +105,13 @@ jobs:
           signer_sha256=$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest/ { print tolower($2); exit }')
           test "${#signer_sha256}" -eq 64
           apk_sha256=$(sha256sum "$APK" | awk '{print $1}')
-          version_name=$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)
-          version_code=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)
+          version_name=$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\\1/p' app/build.gradle.kts | head -n 1)
+          version_code=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\\1/p' app/build.gradle.kts | head -n 1)
           test -n "$version_name"
           test -n "$version_code"
           tag="xiaxiaoji-v${version_name}-${version_code}"
           apk_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/xiaxiaoji-release.apk"
           echo "Detected app version: $version_name (versionCode $version_code)"
-          echo "Available changelog headings:"
-          grep -n '^## ' CHANGELOG.md || true
           notes=$(python3 <<'PY'
 import pathlib
 
@@ -121,7 +120,7 @@ start = next((i for i, line in enumerate(lines) if line.startswith("## ")), None
 if start is None:
     raise SystemExit("CHANGELOG.md has no version section")
 end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-notes = "\n".join(lines[start + 1:end]).strip()
+notes = "\\n".join(lines[start + 1:end]).strip()
 if not notes:
     raise SystemExit("Latest CHANGELOG.md version section is empty")
 print(notes)
@@ -131,17 +130,17 @@ PY
             echo "::error::Latest release notes are empty"
             exit 1
           fi
-          jq -n \
-            --arg packageName "com.lingchat.app" \
-            --arg versionName "$version_name" \
-            --argjson versionCode "$version_code" \
-            --argjson minSupportedVersionCode 21 \
-            --arg releasedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --arg notes "$notes" \
-            --arg apkUrl "$apk_url" \
-            --arg sha256 "$apk_sha256" \
-            --arg signerSha256 "$signer_sha256" \
-            '{packageName:$packageName,versionName:$versionName,versionCode:$versionCode,minSupportedVersionCode:$minSupportedVersionCode,releasedAt:$releasedAt,notes:$notes,apkUrl:$apkUrl,sha256:$sha256,signerSha256:$signerSha256}' > xiaxiaoji-update.json
+          jq -n \\
+            --arg packageName "com.lingchat.app" \\
+            --arg versionName "$version_name" \\
+            --argjson versionCode "$version_code" \\
+            --argjson minSupportedVersionCode 21 \\
+            --arg releasedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \\
+            --arg notes "$notes" \\
+            --arg apkUrl "$apk_url" \\
+            --arg sha256 "$apk_sha256" \\
+            --arg signerSha256 "$signer_sha256" \\
+            '{packageName:$packageName,versionName:$versionName,versionCode:$version_code,minSupportedVersionCode:$minSupportedVersionCode,releasedAt:$releasedAt,notes:$notes,apkUrl:$apkUrl,sha256:$sha256,signerSha256:$signerSha256}' > xiaxiaoji-update.json
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version_name=$version_name" >> "$GITHUB_OUTPUT"
           cp "$APK" xiaxiaoji-release.apk
