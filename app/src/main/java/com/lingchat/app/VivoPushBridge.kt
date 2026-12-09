@@ -54,9 +54,14 @@ object VivoPushBridge {
     fun stop(context: Context) {
         runCatching {
             val clientClass = Class.forName("com.vivo.push.PushClient")
+            val listenerClass = Class.forName("com.vivo.push.IPushActionListener")
             val client = clientClass.getMethod("getInstance", Context::class.java)
                 .invoke(null, context.applicationContext)
-            clientClass.getMethod("turnOffPush").invoke(client)
+            val listener = Proxy.newProxyInstance(
+                listenerClass.classLoader,
+                arrayOf(listenerClass)
+            ) { _, _, _ -> null }
+            clientClass.getMethod("turnOffPush", listenerClass).invoke(client, listener)
         }
     }
 }
