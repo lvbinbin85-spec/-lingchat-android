@@ -55,7 +55,7 @@ jobs:
           test -n "$SDKMANAGER"
           printf 'y\n%.0s' {1..100} | "$SDKMANAGER" --licenses >/dev/null
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0"
+          "$SDKMANAGER" "platforms;android-37.0" "build-tools;36.0.0"\n          if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then\n            ln -s android-37.0 "$SDK_ROOT/platforms/android-37"\n          fi
 
       - name: Restore protected signing keystore
         shell: bash
