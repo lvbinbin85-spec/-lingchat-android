@@ -206,6 +206,18 @@ object PushNotifications {
         onResult: ((Boolean, String?) -> Unit)?
     ) {
         deviceRegistrationExecutor.execute {
+            if (method == "POST") {
+                val currentAccessToken = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+                    .getString("cloud_access_token", null)
+                if (currentAccessToken != accessToken) {
+                    onResult?.let { callback ->
+                        Handler(Looper.getMainLooper()).post {
+                            callback(false, "登录状态已变化，已取消旧账号的迟到设备登记")
+                        }
+                    }
+                    return@execute
+                }
+            }
             var result: Pair<Boolean, String?> = false to "设备登记请求未完成"
             for (attempt in 0 until REQUEST_MAX_ATTEMPTS) {
                 var retryable = false
