@@ -551,6 +551,21 @@ jobs:
           printf "%s" "$ice_config" | jq -e '.turnConfigured == false and (.iceServers | length) > 0 and ([.iceServers[].urls[]?] | any(startswith("stun:")))'
           publication=$(curl --fail --silent --show-error "http://127.0.0.1:8082/v1/calls/$call_id/sfu/remote-publication" -H "Authorization: Bearer $first_token")
           printf "%s" "$publication" | jq -e '.ready == false and .expectedCount == 1 and (.publications | length) == 0'
+          # A participant cannot mark an arbitrary or another publisher's session
+          # ready. Until an owned publish session and registered tracks exist,
+          # remote publication must remain unavailable.
+          wrong_session_status=$(curl --silent --show-error -o /tmp/wrong-publish-ready.json -w "%{http_code}" \
+            -X POST "http://127.0.0.1:8082/v1/calls/$call_id/sfu/publish-ready" \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d '{"sessionId":"not-this-participants-session"}')
+          test "$wrong_session_status" = "403"
+          jq -e '.error == "SFU_SESSION_NOT_OWNED_BY_PARTICIPANT"' /tmp/wrong-publish-ready.json
+          unauthenticated_ready_status=$(curl --silent --show-error -o /tmp/unauth-publish-ready.json -w "%{http_code}" \
+            -X POST "http://127.0.0.1:8082/v1/calls/$call_id/sfu/publish-ready" \
+            -H "Content-Type: application/json" -d '{"sessionId":"not-this-participants-session"}')
+          test "$unauthenticated_ready_status" = "401"
+          publication_after_rejection=$(curl --fail --silent --show-error "http://127.0.0.1:8082/v1/calls/$call_id/sfu/remote-publication" -H "Authorization: Bearer $first_token")
+          printf "%s" "$publication_after_rejection" | jq -e '.ready == false and (.publications | length) == 0'
           reconnect=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8082/v1/calls/$call_id/reconnect" -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d "{}")
           printf "%s" "$reconnect" | jq -e '.transport == "CLOUDFLARE" and .participantCount == 2 and (.participants | length) == 2'
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8082/v1/calls/$call_id/end" -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{}" | jq -e '.ok == true'
