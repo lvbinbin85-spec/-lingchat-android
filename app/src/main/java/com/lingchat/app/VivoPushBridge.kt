@@ -20,6 +20,14 @@ object VivoPushBridge {
             val client = clientClass.getMethod("getInstance", Context::class.java)
                 .invoke(null, appContext)
 
+            val supported = runCatching {
+                clientClass.getMethod("isSupport").invoke(client) as? Boolean
+            }.getOrNull()
+            if (supported == false) {
+                onFailure("这台 vivo/iQOO 设备或当前系统版本不支持 vivo Push")
+                return
+            }
+
             clientClass.getMethod("initialize").invoke(client)
 
             val completed = java.util.concurrent.atomic.AtomicBoolean(false)
