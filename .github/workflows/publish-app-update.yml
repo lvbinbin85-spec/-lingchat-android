@@ -1,5 +1,6 @@
 name: Publish signed Xia Xiao Ji app updates
 # Update publishing source: feature branch, dynamic app version.
+# Release refresh: publish latest verified feature branch build.
 
 on:
   push:
