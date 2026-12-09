@@ -1870,6 +1870,8 @@ private fun ContactsScreen(
     var requests by remember { mutableStateOf(emptyList<CloudFriendRequest>()) }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf(emptyList<CloudFriend>()) }
+    var resultsNextCursor by remember { mutableStateOf<String?>(null) }
+    var resultsHasMore by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
@@ -1885,6 +1887,52 @@ private fun ContactsScreen(
     var remarkDraft by remember { mutableStateOf("") }
     var careDraft by remember { mutableStateOf(false) }
     var blockedDraft by remember { mutableStateOf(false) }
+
+    fun searchUsers(loadMore: Boolean) {
+        val term = query.trim()
+        if (term.length < 2) {
+            notice = "请输入至少 2 个字符"
+            return
+        }
+        if (searching) return
+        val cursor = if (loadMore) resultsNextCursor else null
+        if (loadMore && cursor.isNullOrBlank()) return
+        searching = true
+        scope.launch {
+            try {
+                val url = buildString {
+                    append("/v1/users/search?q=")
+                    append(java.net.URLEncoder.encode(term, "UTF-8"))
+                    if (!cursor.isNullOrBlank()) {
+                        append("&cursor=")
+                        append(java.net.URLEncoder.encode(cursor, "UTF-8"))
+                    }
+                }
+                val data = cloudRequest(url, session.accessToken)
+                val arr = data.optJSONArray("users") ?: JSONArray()
+                val page = buildList {
+                    for (i in 0 until arr.length()) {
+                        val u = arr.getJSONObject(i)
+                        add(CloudFriend(
+                            u.getString("id"),
+                            u.optString("identifier"),
+                            u.optString("displayName"),
+                            avatarUrl = u.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
+                        ))
+                    }
+                }
+                results = if (loadMore) (results + page).distinctBy { it.id } else page
+                resultsNextCursor = data.optString("nextCursor").takeIf { it.isNotBlank() && it != "null" }
+                resultsHasMore = data.optBoolean("hasMore")
+                if (!loadMore && results.isEmpty()) notice = "没有找到匹配的夏小集用户"
+            } catch (e: Exception) {
+                notice = e.message ?: "搜索失败"
+            } finally {
+                searching = false
+            }
+        }
+    }
+
     LaunchedEffect(session.accessToken) {
         try {
             val data = cloudRequest("/v1/friends", session.accessToken)
@@ -2061,24 +2109,20 @@ private fun ContactsScreen(
         title = { Text("添加朋友") },
         text = {
             Column {
-                OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true, label = { Text("搜索昵称或手机号/邮箱") })
-                TextButton(enabled = !searching, onClick = {
-                    if (query.trim().length < 2) { notice = "请输入至少 2 个字符"; return@TextButton }
-                    searching = true
-                    scope.launch {
-                        try {
-                            val data = cloudRequest("/v1/users/search?q=" + java.net.URLEncoder.encode(query.trim(), "UTF-8"), session.accessToken)
-                            val arr = data.optJSONArray("users") ?: JSONArray()
-                            results = buildList {
-                                for (i in 0 until arr.length()) {
-                                    val u = arr.getJSONObject(i)
-                                    add(CloudFriend(u.getString("id"), u.optString("identifier"), u.optString("displayName"), avatarUrl = u.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }))
-                                }
-                            }
-                        } catch (e: Exception) { notice = e.message ?: "搜索失败" }
-                        finally { searching = false }
-                    }
-                }) { Text(if (searching) "搜索中…" else "搜索", color = Green) }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = {
+                        query = it
+                        results = emptyList()
+                        resultsNextCursor = null
+                        resultsHasMore = false
+                    },
+                    singleLine = true,
+                    label = { Text("搜索昵称或手机号/邮箱") }
+                )
+                TextButton(enabled = !searching, onClick = { searchUsers(loadMore = false) }) {
+                    Text(if (searching) "搜索中…" else "搜索", color = Green)
+                }
                 results.forEach { friend ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -2088,14 +2132,36 @@ private fun ContactsScreen(
                         TextButton(onClick = {
                             scope.launch {
                                 try {
-                                    cloudRequest("/v1/friends/requests", session.accessToken, "POST", JSONObject().put("receiverId", friend.id))
-                                    notice = "好友申请已发送"
+                                    val response = cloudRequest("/v1/friends/requests", session.accessToken, "POST", JSONObject().put("receiverId", friend.id))
+                                    if (response.optBoolean("accepted")) {
+                                        val refreshed = cloudRequest("/v1/friends", session.accessToken)
+                                        val refreshedArray = refreshed.optJSONArray("friends") ?: JSONArray()
+                                        friends = buildList {
+                                            for (i in 0 until refreshedArray.length()) {
+                                                add(parseCloudFriend(refreshedArray.getJSONObject(i)))
+                                            }
+                                        }
+                                        notice = "你们已互相申请，已经成为好友"
+                                    } else {
+                                        notice = "好友申请已发送"
+                                    }
                                     showAdd = false
                                     results = emptyList()
+                                    resultsNextCursor = null
+                                    resultsHasMore = false
                                     query = ""
                                 } catch (e: Exception) { notice = e.message ?: "申请发送失败" }
                             }
                         }) { Text("添加", color = Green) }
+                    }
+                }
+                if (resultsHasMore) {
+                    TextButton(
+                        enabled = !searching,
+                        onClick = { searchUsers(loadMore = true) },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text(if (searching) "正在加载…" else "加载更多用户", color = Green)
                     }
                 }
             }
