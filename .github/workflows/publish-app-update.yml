@@ -143,3 +143,5 @@ jobs:
             xiaxiaoji-release.apk
             xiaxiaoji-update.json
           fail_on_unmatched_files: true
+
+# Trigger signed release for Xia Xiao Ji 0.9.9 (versionCode 28).
