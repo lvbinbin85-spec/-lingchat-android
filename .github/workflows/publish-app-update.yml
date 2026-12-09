@@ -73,19 +73,23 @@ jobs:
             ln -s android-37.0 "$SDK_ROOT/platforms/android-37"
           fi
 
-      - name: Add Firebase Android configuration when configured
+      - name: Validate Firebase Android configuration
         if: steps.signing.outputs.ready == 'true'
+        id: firebase
         env:
           FIREBASE_GOOGLE_SERVICES_JSON: ${{ secrets.FIREBASE_GOOGLE_SERVICES_JSON }}
         shell: bash
         run: |
           set -euo pipefail
           if [ -z "$FIREBASE_GOOGLE_SERVICES_JSON" ]; then
-            echo "::warning::FCM is not configured in this signed build; background call notifications will not work."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Private validation APK may be built, but official publishing is blocked because FIREBASE_GOOGLE_SERVICES_JSON is missing."
             exit 0
           fi
           printf '%s' "$FIREBASE_GOOGLE_SERVICES_JSON" > app/google-services.json
           node -e 'const c=require("./app/google-services.json"); const p=c.client?.[0]?.client_info?.android_client_info?.package_name; if (p !== "com.lingchat.app") { console.error("Firebase Android package mismatch"); process.exit(1); }'
+          test -s app/google-services.json
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Restore protected release keystore
         if: steps.signing.outputs.ready == 'true'
@@ -114,6 +118,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          FIREBASE_ANDROID_READY: ${{ steps.firebase.outputs.ready }}
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/release/app-release.apk"
@@ -150,6 +155,10 @@ jobs:
             # Private validation artifacts are not exposed through the public update feed.
             apk_url=""
           fi
+          if [ "$FIREBASE_ANDROID_READY" != "true" ]; then
+            should_publish=false
+            echo "::warning::Official release blocked: this APK does not include the Firebase Android client configuration required for device registration."
+          fi
           echo "should_publish=$should_publish" >> "$GITHUB_OUTPUT"
           notes=$(awk -v heading="## $version_name" 'index($0, heading) == 1 { found=1; next } /^## / && found { exit } found { print }' CHANGELOG.md)
           if [ -z "$notes" ]; then
@@ -182,7 +191,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish signed APK and update manifest
-        if: steps.signing.outputs.ready == 'true' && steps.metadata.outputs.should_publish == 'true'
+        if: steps.signing.outputs.ready == 'true' && steps.firebase.outputs.ready == 'true' && steps.metadata.outputs.should_publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -196,7 +205,7 @@ jobs:
           fail_on_unmatched_files: true
 
       - name: Publish manifest to public raw update feed
-        if: steps.signing.outputs.ready == 'true' && steps.metadata.outputs.should_publish == 'true'
+        if: steps.signing.outputs.ready == 'true' && steps.firebase.outputs.ready == 'true' && steps.metadata.outputs.should_publish == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -210,7 +219,12 @@ jobs:
           git commit -m "chore: publish update manifest for ${{ steps.metadata.outputs.version_name }}"
           git push origin "HEAD:${GITHUB_REF_NAME}"
 
-      - name: Explain how to enable signed publishing
-        if: steps.signing.outputs.ready != 'true'
+      - name: Explain why official publishing was blocked
+        if: steps.signing.outputs.ready != 'true' || steps.firebase.outputs.ready != 'true'
         run: |
-          echo "No APK release was published. Configure the four ANDROID_RELEASE_* repository secrets, then run this workflow again."
+          if [ "${{ steps.signing.outputs.ready }}" != "true" ]; then
+            echo "::notice::No signed APK was built. Configure all four ANDROID_RELEASE_* repository secrets."
+          fi
+          if [ "${{ steps.firebase.outputs.ready }}" != "true" ]; then
+            echo "::notice::No official APK release was published. Restore FIREBASE_GOOGLE_SERVICES_JSON with package com.lingchat.app, then rerun this workflow."
+          fi
