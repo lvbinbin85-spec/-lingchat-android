@@ -1240,21 +1240,35 @@ app.get("/v1/users/:userId/avatar", async (request, reply) => {
 app.get("/v1/users/search", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
-  const query = z.string().trim().min(2).max(64).safeParse((request.query as { q?: string }).q ?? "");
-  if (!query.success) return reply.code(400).send({ error: "INVALID_QUERY", message: "搜索内容至少需要 2 个字符。" });
-  const users = await prisma.user.findMany({
+  const query = z.object({
+    q: z.string().trim().min(2).max(64),
+    cursor: z.string().cuid().optional()
+  }).safeParse(request.query);
+  if (!query.success) {
+    return reply.code(400).send({ error: "INVALID_QUERY", message: "搜索内容至少需要 2 个字符。" });
+  }
+
+  const pageSize = 20;
+  const page = await prisma.user.findMany({
     where: {
       id: { not: userId },
       OR: [
-        { identifier: { contains: query.data, mode: "insensitive" } },
-        { displayName: { contains: query.data, mode: "insensitive" } }
+        { identifier: { contains: query.data.q, mode: "insensitive" } },
+        { displayName: { contains: query.data.q, mode: "insensitive" } }
       ]
     },
-    take: 20,
-    orderBy: { displayName: "asc" },
+    ...(query.data.cursor ? { cursor: { id: query.data.cursor }, skip: 1 } : {}),
+    take: pageSize + 1,
+    orderBy: [{ displayName: "asc" }, { id: "asc" }],
     select: { id: true, identifier: true, displayName: true, avatarUrl: true, createdAt: true }
   });
-  return { users };
+  const hasMore = page.length > pageSize;
+  const users = hasMore ? page.slice(0, pageSize) : page;
+  return {
+    users,
+    hasMore,
+    nextCursor: hasMore ? users[users.length - 1]?.id ?? null : null
+  };
 });
 
 app.post("/v1/friends/requests", async (request, reply) => {
@@ -1267,18 +1281,98 @@ app.post("/v1/friends/requests", async (request, reply) => {
   }
   const receiver = await prisma.user.findUnique({ where: { id: parsed.data.receiverId } });
   if (!receiver) return reply.code(404).send({ error: "USER_NOT_FOUND" });
-  try {
-    const friendRequest = await prisma.friendRequest.create({
-      data: { senderId: userId, receiverId: receiver.id },
-      include: { sender: { select: { id: true, displayName: true, identifier: true, avatarUrl: true } } }
+
+  // Lock both user rows in deterministic order so opposite-direction requests
+  // made at the same time converge to one friendship.
+  const outcome = await prisma.$transaction(async (tx) => {
+    const pairIds = [userId, receiver.id].sort();
+    await tx.$queryRaw<{ id: string }[]>\`
+      SELECT "id" FROM "User"
+      WHERE "id" IN (${pairIds[0]}, ${pairIds[1]})
+      ORDER BY "id"
+      FOR UPDATE
+    \`;
+
+    const existing = await tx.friendRequest.findMany({
+      where: {
+        OR: [
+          { senderId: userId, receiverId: receiver.id },
+          { senderId: receiver.id, receiverId: userId }
+        ]
+      },
+      orderBy: { createdAt: "desc" }
     });
-    return reply.code(201).send({ request: friendRequest });
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-      return reply.code(409).send({ error: "REQUEST_EXISTS", message: "好友申请已发送或已存在。" });
+
+    const accepted = existing.find((item) => item.status === "ACCEPTED");
+    if (accepted) return { kind: "already_friends" as const, request: accepted };
+
+    const reversePending = existing.find((item) =>
+      item.senderId === receiver.id && item.receiverId === userId && item.status === "PENDING"
+    );
+    if (reversePending) {
+      const acceptedRequest = await tx.friendRequest.update({
+        where: { id: reversePending.id },
+        data: { status: "ACCEPTED" },
+        include: {
+          sender: { select: { id: true, displayName: true, identifier: true, avatarUrl: true } },
+          receiver: { select: { id: true, displayName: true, identifier: true, avatarUrl: true } }
+        }
+      });
+      const duplicatePendingIds = existing
+        .filter((item) => item.status === "PENDING" && item.id !== reversePending.id)
+        .map((item) => item.id);
+      if (duplicatePendingIds.length) {
+        await tx.friendRequest.deleteMany({ where: { id: { in: duplicatePendingIds } } });
+      }
+      return { kind: "mutually_accepted" as const, request: acceptedRequest };
     }
-    throw error;
+
+    const sameDirection = existing.find((item) =>
+      item.senderId === userId && item.receiverId === receiver.id
+    );
+    if (sameDirection?.status === "PENDING") {
+      return { kind: "already_pending" as const, request: sameDirection };
+    }
+
+    const requestRow = sameDirection
+      ? await tx.friendRequest.update({
+          where: { id: sameDirection.id },
+          data: { status: "PENDING" },
+          include: { sender: { select: { id: true, displayName: true, identifier: true, avatarUrl: true } } }
+        })
+      : await tx.friendRequest.create({
+          data: { senderId: userId, receiverId: receiver.id },
+          include: { sender: { select: { id: true, displayName: true, identifier: true, avatarUrl: true } } }
+        });
+    return { kind: "created" as const, request: requestRow };
+  });
+
+  if (outcome.kind === "already_friends") {
+    return reply.code(409).send({ error: "ALREADY_FRIENDS", message: "你们已经是好友了。" });
   }
+  if (outcome.kind === "already_pending") {
+    return reply.code(409).send({ error: "REQUEST_EXISTS", message: "好友申请已发送，请等待对方确认。" });
+  }
+  if (outcome.kind === "mutually_accepted") {
+    sendRealtimeEvent(receiver.id, {
+      type: "friend.accepted",
+      friendId: userId,
+      friendName: (outcome.request as any).sender?.displayName ?? "新好友"
+    });
+    sendRealtimeEvent(userId, {
+      type: "friend.accepted",
+      friendId: receiver.id,
+      friendName: receiver.displayName
+    });
+    return reply.send({ request: outcome.request, accepted: true, message: "你们已互相申请，已自动成为好友。" });
+  }
+  sendRealtimeEvent(receiver.id, {
+    type: "friend.request",
+    requestId: outcome.request.id,
+    senderId: userId,
+    senderName: (outcome.request as any).sender?.displayName ?? "新用户"
+  });
+  return reply.code(201).send({ request: outcome.request, accepted: false });
 });
 
 app.get("/v1/friends/requests", async (request, reply) => {
@@ -1296,14 +1390,47 @@ app.post("/v1/friends/requests/:requestId/accept", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const requestId = (request.params as { requestId: string }).requestId;
-  const friendRequest = await prisma.friendRequest.findFirst({
+  const pending = await prisma.friendRequest.findFirst({
     where: { id: requestId, receiverId: userId, status: "PENDING" }
   });
-  if (!friendRequest) return reply.code(404).send({ error: "REQUEST_NOT_FOUND" });
-  const updated = await prisma.friendRequest.update({
-    where: { id: requestId },
-    data: { status: "ACCEPTED" },
-    include: { sender: { select: { id: true, displayName: true } } }
+  if (!pending) return reply.code(404).send({ error: "REQUEST_NOT_FOUND" });
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const pairIds = [pending.senderId, userId].sort();
+    await tx.$queryRaw<{ id: string }[]>\`
+      SELECT "id" FROM "User"
+      WHERE "id" IN (${pairIds[0]}, ${pairIds[1]})
+      ORDER BY "id"
+      FOR UPDATE
+    \`;
+    const current = await tx.friendRequest.findFirst({
+      where: { id: requestId, receiverId: userId, status: "PENDING" }
+    });
+    if (!current) return null;
+    const acceptedRequest = await tx.friendRequest.update({
+      where: { id: requestId },
+      data: { status: "ACCEPTED" },
+      include: { sender: { select: { id: true, displayName: true } } }
+    });
+    await tx.friendRequest.deleteMany({
+      where: {
+        senderId: userId,
+        receiverId: current.senderId,
+        status: "PENDING"
+      }
+    });
+    return acceptedRequest;
+  });
+  if (!updated) return reply.code(409).send({ error: "REQUEST_ALREADY_HANDLED", message: "这条好友申请已处理，请刷新好友列表。" });
+  sendRealtimeEvent(updated.senderId, {
+    type: "friend.accepted",
+    friendId: userId,
+    friendName: updated.sender.displayName
+  });
+  sendRealtimeEvent(userId, {
+    type: "friend.accepted",
+    friendId: updated.senderId,
+    friendName: updated.sender.displayName
   });
   return { request: updated };
 });
@@ -1320,8 +1447,13 @@ app.get("/v1/friends", async (request, reply) => {
   });
   const profiles = await prisma.friendProfile.findMany({ where: { ownerId: userId } });
   const profileByFriend = new Map(profiles.map((profile) => [profile.friendId, profile]));
+  const uniqueFriends = new Map<string, (typeof edges)[number]>();
+  for (const edge of edges) {
+    const friendId = edge.senderId === userId ? edge.receiverId : edge.senderId;
+    if (!uniqueFriends.has(friendId)) uniqueFriends.set(friendId, edge);
+  }
   return {
-    friends: edges.map((edge) => {
+    friends: [...uniqueFriends.values()].map((edge) => {
       const friend = edge.senderId === userId ? edge.receiver : edge.sender;
       const profile = profileByFriend.get(friend.id);
       return {
@@ -1428,8 +1560,8 @@ app.get("/v1/conversations", async (request, reply) => {
         take: 1
       }
     },
-    orderBy: { updatedAt: "desc" },
-    take: 100
+    // Do not silently hide conversations after the first 100.
+    orderBy: [{ updatedAt: "desc" }, { id: "desc" }]
   });
   const withUnreadCounts = await Promise.all(conversations.map(async (conversation) => {
     const currentMember = conversation.members.find((member) => member.userId === userId);
