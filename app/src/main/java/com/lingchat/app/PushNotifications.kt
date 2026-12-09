@@ -26,7 +26,7 @@ import java.net.URL
 private const val PUSH_API_BASE = "https://xiaxiaoji-api-difc.onrender.com"
 private const val PUSH_PREFS = "xia_xiao_ji_local"
 private const val PUSH_TOKEN_KEY = "fcm_device_token"
-private const val CALL_CHANNEL_ID = "incoming_calls"
+private const val CALL_CHANNEL_ID = "incoming_calls_v2"
 private const val MESSAGE_CHANNEL_ID = "chat_messages"
 
 object PushNotifications {
@@ -221,6 +221,12 @@ class XiaXiaoJiMessagingService : FirebaseMessagingService() {
                 NotificationChannel(CALL_CHANNEL_ID, "来电通知", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "好友语音和视频来电"
                     lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 700, 350, 700)
+                    setSound(
+                        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                        AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build()
+                    )
                 }
             )
         }
