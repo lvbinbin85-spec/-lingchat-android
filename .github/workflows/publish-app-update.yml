@@ -157,7 +157,7 @@ PY
           if-no-files-found: error
 
       - name: Publish signed APK and update manifest
-        if: steps.signing.outputs.ready == 'true' && inputs.publish_release == true
+        if: steps.signing.outputs.ready == 'true' && (inputs.publish_release == true || (github.event_name == 'push' && github.event.head_commit.message == 'Publish Xia Xiao Ji 0.9.4 in-app update'))
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
