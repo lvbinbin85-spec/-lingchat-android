@@ -805,15 +805,21 @@ private fun XiaXiaoJiApp() {
                     when {
                         !registered -> {
                             val message = "后台来电提醒登记失败：${detail ?: "请检查 Firebase 配置"}"
+                            prefs.edit().putString(PushNotifications.PREF_DEVICE_REGISTRATION_STATUS, message).apply()
                             syncMessage = message
                             callNotice = message
                         }
                         !notificationsAllowed -> {
                             val message = "设备已登记，但系统通知权限未开启，请允许夏小集发送通知"
+                            prefs.edit().putString(PushNotifications.PREF_DEVICE_REGISTRATION_STATUS, message).apply()
                             syncMessage = message
                             callNotice = message
                         }
-                        else -> syncMessage = "后台来电提醒设备已登记"
+                        else -> {
+                            val message = "后台来电提醒设备已登记"
+                            prefs.edit().putString(PushNotifications.PREF_DEVICE_REGISTRATION_STATUS, message).apply()
+                            syncMessage = message
+                        }
                     }
                 }
             }
@@ -1039,7 +1045,7 @@ private fun XiaXiaoJiApp() {
             }
         )
         detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
-        detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, onBack = { detailTitle = null })
+        detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, session = signedIn, onBack = { detailTitle = null })
         detailTitle == "扫一扫" -> QrScanScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle == "我的二维码" -> MyQrCodeScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle != null -> SimpleDetailScreen(
@@ -6178,10 +6184,48 @@ private fun FavoritesScreen(session: CloudSession, onBack: () -> Unit) {
 }
 
 @Composable
-private fun SettingsScreen(prefs: android.content.SharedPreferences, storagePrefix: String, onBack: () -> Unit) {
+private fun SettingsScreen(
+    prefs: android.content.SharedPreferences,
+    storagePrefix: String,
+    session: CloudSession,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
     var notifications by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_notifications", true)) }
     var sounds by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_message_sounds", true)) }
     var privacy by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_profile_public", true)) }
+    var registeringPushDevice by remember { mutableStateOf(false) }
+    var pushRegistrationStatus by remember {
+        mutableStateOf(prefs.getString(PushNotifications.PREF_DEVICE_REGISTRATION_STATUS, "尚未确认本机推送登记") ?: "尚未确认本机推送登记")
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        pushRegistrationStatus = if (granted) {
+            "系统通知权限已开启；请重新登记本机设备"
+        } else {
+            "系统通知权限未开启，后台消息和来电可能无法显示"
+        }
+    }
+    val runtimeNotificationPermissionGranted = Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    val systemNotificationsEnabled = runtimeNotificationPermissionGranted &&
+        NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    fun registerThisDevice() {
+        registeringPushDevice = true
+        pushRegistrationStatus = "正在获取 Firebase 令牌并登记本机设备…"
+        PushNotifications.registerCurrentToken(context, session.accessToken) { registered, detail ->
+            registeringPushDevice = false
+            pushRegistrationStatus = when {
+                !registered -> "本机登记失败：" + (detail ?: "请检查网络和 Firebase 配置")
+                !systemNotificationsEnabled -> "本机已登记，但系统通知权限未开启"
+                else -> "本机推送设备已成功登记，可以接收后台来电推送"
+            }
+            prefs.edit().putString(PushNotifications.PREF_DEVICE_REGISTRATION_STATUS, pushRegistrationStatus).apply()
+        }
+    }
+
     Column(Modifier.fillMaxSize().background(AppBg).verticalScroll(rememberScrollState())) {
         TopBar("设置", showBack = true, onBack = onBack)
         Column(Modifier.fillMaxWidth().background(White)) {
@@ -6190,6 +6234,44 @@ private fun SettingsScreen(prefs: android.content.SharedPreferences, storagePref
             SettingToggleRow("消息提示音", "控制应用内消息提示音开关", sounds) { sounds = it; prefs.edit().putBoolean(storagePrefix + "_message_sounds", it).apply() }
             DividerLine()
             SettingToggleRow("个人资料可见", "关闭后减少个人资料展示", privacy) { privacy = it; prefs.edit().putBoolean(storagePrefix + "_profile_public", it).apply() }
+        }
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+                .background(White, RoundedCornerShape(18.dp)).padding(15.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("后台消息与来电", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                if (systemNotificationsEnabled) "系统通知权限：已开启" else "系统通知权限：未开启",
+                color = if (systemNotificationsEnabled) Green else Color(0xFFFFB46B),
+                fontSize = 12.sp
+            )
+            Text(pushRegistrationStatus, color = Sub, fontSize = 12.sp)
+            Button(
+                onClick = { registerThisDevice() },
+                enabled = !registeringPushDevice,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (registeringPushDevice) "正在登记…" else "重新登记本机推送设备")
+            }
+            if (!systemNotificationsEnabled) {
+                OutlinedButton(
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= 33 && !runtimeNotificationPermissionGranted) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            runCatching {
+                                context.startActivity(
+                                    Intent("android.settings.APP_NOTIFICATION_SETTINGS")
+                                        .putExtra("android.provider.extra.APP_PACKAGE", context.packageName)
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("开启系统通知权限") }
+            }
+            Text("每台接收来电的手机都需要登录对应账号并完成本机登记；一台手机登记成功不代表好友的手机也已登记。", color = Sub, fontSize = 11.sp)
         }
         Text("通知接收还受系统权限和后台省电策略影响。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(16.dp))
         AppUpdateSettingsSection()
