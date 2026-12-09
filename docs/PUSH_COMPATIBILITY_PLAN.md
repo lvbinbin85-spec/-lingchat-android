@@ -12,7 +12,7 @@
 - Android 依赖 Firebase Messaging；客户端获取 FCM token 并向 `POST /v1/push/devices` 登记。
 - 服务端 `PushDevice` 以 token 唯一、按 userId 建索引，可为一个账号保存多台设备。
 - 原始基线仅发送 FCM；阶段 A 的后端适配已先行加入：登记接口可接受 `VIVO` provider，消息与来电按 `FCM` / `VIVO` token 分流，并有受登录保护的 `/v1/push/providers` 配置状态接口。
-- Android 客户端目前仍只获取并登记 FCM token；vivo SDK、RegId 回调、通知点击处理与隐私授权流程尚未完成。
+- Android 客户端已加入 vivo/iQOO 设备识别、明确同意后才初始化的设置开关、反射式 PushClient 桥接、RegId 登记和 FCM 回退；但官方 SDK JAR 尚未加入，尚未取得实际 AppID/AppKey/AppSecret，也未完成 RegId 变化回调和点击路由的最终 SDK 版本适配。没有官方 SDK 和凭据时会退回 FCM，不会误报为 vivo 已启用。
 - 仓库目前没有 iOS 工程；没有 APNs token 注册、APNs provider 或 iOS 客户端。
 - Render 环境变量名审计中未见 vivo/Huawei/Xiaomi/OPPO/APNs 凭据配置。不得把密钥提交到仓库。
 
@@ -46,8 +46,8 @@
 
 ### 阶段 A：vivo / iQOO + 现有 FCM
 
-- 已完成：服务端增加 vivo 鉴权缓存、单设备消息发送、来电发送、无效 RegId 清理、配置状态接口；原有 ANDROID/FCM 令牌仍保留发送路径。
-- 待完成：从 vivo 开放平台下载当前官方 Android SDK，并对照官方接口版本接入初始化、RegId 获取/刷新、通知点击路由及用户隐私授权；随后在 iQOO 真机测试。
+- 已完成：服务端增加 vivo 鉴权缓存、单设备消息发送、来电发送、无效 RegId 清理、配置状态接口；原有 ANDROID/FCM 令牌仍保留发送路径。Android 设置页也已加入设备识别、vivo SDK 隐私同意提示和 FCM 回退。
+- 待完成：从 vivo 开放平台下载当前官方 Android SDK（JAR），放入 `app/libs`；补充开放平台的 AppID/AppKey，服务器端配置 AppSecret；再按该 SDK 的真实接口完善 RegId 刷新接收器/通知点击行为，并在 iQOO 真机验收。
 - Render 需配置 `VIVO_PUSH_APP_ID`、`VIVO_PUSH_APP_KEY`、`VIVO_PUSH_APP_SECRET`；服务端 sender 已按这三个变量读取，密钥不得放在客户端或 Git。
 - 在 vivo 开发者平台创建应用并取得 appId/appKey/appSecret 等必要凭据；未提供前不能完成真实发送验收。
 
@@ -77,3 +77,11 @@
 - 所有密钥仅放 Render secrets；不放 Android APK、iOS App 或 Git 仓库。
 - 只登记当前登录用户自己的设备，不需要用户逐个好友操作；设备令牌不能被其他用户读取。
 - 推送服务接受成功不等于手机已显示通知，必须做真机端到端验收。
+
+
+## vivo 测试与正式推送限制
+
+- vivo 开发者平台应用包名必须与 Android `applicationId` 一致，本项目包名为 `com.lingchat.app`。
+- 公开的 2026-10-21 接入指引指出，未上架 vivo 应用商店的应用只能向已配置的测试设备发送测试消息；正式消息推送需满足上架和推送服务审核条件。首轮将优先把用户的 iQOO 设备加入测试设备名单，不宣称已具备面向所有 vivo 用户的正式推送资格。
+- 聊天即时消息应在 vivo 平台申请并按要求使用系统消息/IM 分类；不得把系统消息能力用于营销通知。
+- vivo 推送接口对超量返回码有明确限流要求，发送量超限后当天应停止继续调用，不进行高频重试。
