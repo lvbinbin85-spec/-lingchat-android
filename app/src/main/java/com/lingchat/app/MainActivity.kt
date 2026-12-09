@@ -1849,24 +1849,24 @@ private fun ConversationRow(
     var confirmDelete by remember(conversation.id) { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth()
-            .background(Color(0xFF222222))
+            .background(AppBg)
             .combinedClickable(onClick = onClick, onLongClick = { menuExpanded = true })
-            .padding(horizontal = 15.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(conversation.avatar, 44, avatarColor(conversation.id), imageUrl = conversation.avatarUrl, accessToken = accessToken)
+        Avatar(conversation.avatar, 48, avatarColor(conversation.id), imageUrl = conversation.avatarUrl, accessToken = accessToken)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 conversation.name,
                 color = Ink,
                 fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(4.dp))
-            Text(conversation.preview, color = Color(0xFF9A9A9A), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(conversation.preview, color = Sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(10.dp))
         Column(horizontalAlignment = Alignment.End) {
