@@ -58,6 +58,41 @@ jobs:
         run: npx prisma migrate deploy
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+      - name: Start mock FCM server
+        run: |
+          node scripts/mock-fcm-server.mjs > /tmp/xiaxiaoji-mock-fcm.log 2>&1 &
+          echo $! > /tmp/xiaxiaoji-mock-fcm.pid
+          for attempt in $(seq 1 20); do
+            if curl --fail --silent http://127.0.0.1:9090/healthz; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/xiaxiaoji-mock-fcm.log
+          exit 1
+      - name: Generate isolated Firebase test credentials
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from "node:fs";
+          import { generateKeyPairSync } from "node:crypto";
+          const { privateKey } = generateKeyPairSync("rsa", {
+            modulusLength: 2048,
+            publicKeyEncoding: { type: "spki", format: "pem" },
+            privateKeyEncoding: { type: "pkcs8", format: "pem" }
+          });
+          const account = {
+            project_id: "xiaxiaoji-ci",
+            client_email: "ci-fcm@example.test",
+            private_key: privateKey,
+            token_uri: "http://127.0.0.1:9090/oauth"
+          };
+          const encoded = Buffer.from(JSON.stringify(account), "utf8").toString("base64");
+          appendFileSync(process.env.GITHUB_ENV, [
+            "FIREBASE_SERVICE_ACCOUNT_JSON_BASE64=" + encoded,
+            "FIREBASE_MESSAGING_API_BASE_URL=http://127.0.0.1:9090/fcm/projects",
+            "RTC_SIGNALING_URL=https://signal.example.test",
+            "RTC_SIGNALING_JWT_SECRET=ci-only-secret-for-call-signing-that-exceeds-32-characters",
+            ""
+          ].join("\\n"));
+          NODE
       - name: Start API
         run: |
           npm start > /tmp/xiaxiaoji-api.log 2>&1 &
@@ -73,35 +108,13 @@ jobs:
           JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
           PORT: "8080"
           HOST: 0.0.0.0
-      - name: Test push device registration and incoming-call recovery
-        run: |
-          set -euo pipefail
-          account=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
-            -H "Content-Type: application/json" \
-            -d '{"identifier":"push-ci@example.test","displayName":"推送测试账号","password":"push-ci-password-123"}')
-          token=$(printf '%s' "$account" | jq -r '.accessToken')
-          test -n "$token"
-          device_token="ci-fcm-token-abcdefghijklmnopqrstuvwxyz012345"
-          registered=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/push/devices \
-            -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
-            -d "{\"token\":\"$device_token\",\"platform\":\"ANDROID\"}")
-          test "$registered" = "204"
-          device_status=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/push/devices/status \
-            -H "Authorization: Bearer $token")
-          printf '%s' "$device_status" | jq -e '.deviceCount == 1'
-          incoming=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/calls/incoming \
-            -H "Authorization: Bearer $token")
-          printf '%s' "$incoming" | jq -e '.calls == []'
-          removed=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X DELETE http://127.0.0.1:8080/v1/push/devices \
-            -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
-            -d "{\"token\":\"$device_token\"}")
-          test "$removed" = "204"
-          device_status_after_delete=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/push/devices/status \
-            -H "Authorization: Bearer $token")
-          printf '%s' "$device_status_after_delete" | jq -e '.deviceCount == 0'
-      - name: Show API log on failure
+      - name: Validate multi-account and multi-device push delivery
+        run: node scripts/push-validation.mjs
+      - name: Show API and mock FCM logs on failure
         if: failure()
-        run: cat /tmp/xiaxiaoji-api.log || true
+        run: |
+          cat /tmp/xiaxiaoji-api.log || true
+          cat /tmp/xiaxiaoji-mock-fcm.log || true
 
   worker:
     runs-on: ubuntu-latest
