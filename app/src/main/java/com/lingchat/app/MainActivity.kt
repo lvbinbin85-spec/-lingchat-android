@@ -6342,7 +6342,7 @@ private fun SettingsScreen(
                             pushRegistrationStatus = when {
                                 registered && systemNotificationsEnabled -> "vivo / iQOO 厂商推送设备已登记"
                                 registered -> "vivo 设备已登记，但系统通知权限未开启"
-                                else -> "vivo 通道暂未启用，已尝试回退 FCM：\${detail ?: "请稍后重试"}"
+                                else -> "vivo 通道暂未启用，已尝试回退 FCM：${detail ?: "请稍后重试"}"
                             }
                             prefs.edit().putString(PushNotifications.registrationStatusKey(session.userId), pushRegistrationStatus).apply()
                         }
