@@ -43,6 +43,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -86,6 +87,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -198,7 +204,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class MainTab(val title: String) {
-    Messages("聊天"), Contacts("好友"), Discover("探索"), Assistant("AI")
+    Messages("聊天"), Contacts("通讯录"), Discover("发现"), Assistant("我")
 }
 
 private data class Conversation(
@@ -965,7 +971,7 @@ private fun XiaXiaoJiApp() {
                 session = signedIn,
                 realtimeEvents = realtimeEvents,
                 availableConversations = conversations,
-                onAskAI = { prompt -> aiPrefill = prompt; activeChat = null; selectedTab = MainTab.Assistant },
+                onAskAI = { prompt -> aiPrefill = prompt; activeChat = null; selectedTab = MainTab.Assistant; detailTitle = "AI助手" },
                 onBack = { activeChat = null },
                 onGroupSettings = { if (activeChat?.group == true) showGroupSettings = true },
                 onOpenFavorites = { activeChat = null; detailTitle = "收藏" },
@@ -1044,6 +1050,7 @@ private fun XiaXiaoJiApp() {
                 activeAccount = updated
             }
         )
+        detailTitle == "AI助手" -> AssistantScreen(session = signedIn, initialPrompt = aiPrefill, onPromptConsumed = { aiPrefill = "" })
         detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, session = signedIn, onBack = { detailTitle = null })
         detailTitle == "扫一扫" -> QrScanScreen(session = signedIn, onBack = { detailTitle = null })
@@ -1084,10 +1091,6 @@ private fun XiaXiaoJiApp() {
                             onSearchResult = { activeChat = it },
                             onNewChat = { selectedTab = MainTab.Contacts },
                             onOpenProfile = { detailTitle = "个人资料" },
-                            onOpenFavorites = { detailTitle = "收藏" },
-                            onOpenSettings = { detailTitle = "设置" },
-                            onOpenQrScan = { detailTitle = "扫一扫" },
-                            onOpenMyQr = { detailTitle = "我的二维码" },
                             presenceStatus = presenceStatus,
                             customPresenceText = customPresenceText,
                             presenceSymbol = presenceSymbol,
@@ -1125,7 +1128,19 @@ private fun XiaXiaoJiApp() {
                         MainTab.Discover -> DiscoverScreen(
                             onOpen = { detailTitle = it }
                         )
-                        MainTab.Assistant -> AssistantScreen(session = signedIn, initialPrompt = aiPrefill, onPromptConsumed = { aiPrefill = "" })
+                        MainTab.Assistant -> MeScreen(
+                            displayName = signedIn.displayName,
+                            accountId = signedIn.identifier,
+                            bio = signedIn.bio,
+                            avatarUrl = signedIn.avatarUrl,
+                            accessToken = signedIn.accessToken,
+                            onLogout = {
+                                PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
+                                clearCloudSession(prefs)
+                                activeAccount = null
+                            },
+                            onOpen = { detailTitle = it }
+                        )
                     }
                 }
                 BottomNavigationBar(selectedTab) { selectedTab = it }
@@ -1596,14 +1611,9 @@ private fun MessagesHeader(
     presenceSymbol: String,
     onPresenceChange: (String, String, String) -> Unit,
     onOpenProfile: () -> Unit,
-    onOpenFavorites: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenQrScan: () -> Unit,
-    onOpenMyQr: () -> Unit,
     onSearch: () -> Unit,
     onNewChat: () -> Unit
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
     var showStatusSheet by remember { mutableStateOf(false) }
     val statusLabel = if (presenceStatus == "自定义状态") customPresenceText.ifBlank { "自定义状态" } else presenceStatus
     val statusColor = when (presenceStatus) {
@@ -1676,19 +1686,7 @@ private fun MessagesHeader(
             Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onNewChat),
             contentAlignment = Alignment.Center
         ) { Text("＋", color = Ink, fontSize = 25.sp) }
-        Box {
-            Box(
-                Modifier.size(38.dp).clip(CircleShape).clickable { menuExpanded = true },
-                contentAlignment = Alignment.Center
-            ) { Text("···", color = Ink, fontSize = 20.sp) }
-            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                DropdownMenuItem(text = { Text("个人资料") }, onClick = { menuExpanded = false; onOpenProfile() })
-                DropdownMenuItem(text = { Text("我的收藏") }, onClick = { menuExpanded = false; onOpenFavorites() })
-                DropdownMenuItem(text = { Text("扫一扫") }, onClick = { menuExpanded = false; onOpenQrScan() })
-                DropdownMenuItem(text = { Text("我的二维码") }, onClick = { menuExpanded = false; onOpenMyQr() })
-                DropdownMenuItem(text = { Text("设置") }, onClick = { menuExpanded = false; onOpenSettings() })
-            }
-        }
+
     }
     if (showStatusSheet) {
         PresenceStatusSheet(
@@ -1766,10 +1764,6 @@ private fun MessagesScreen(
     onSearchResult: (Conversation) -> Unit,
     onNewChat: () -> Unit,
     onOpenProfile: () -> Unit,
-    onOpenFavorites: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenQrScan: () -> Unit,
-    onOpenMyQr: () -> Unit,
     presenceStatus: String,
     customPresenceText: String,
     presenceSymbol: String,
@@ -1795,10 +1789,6 @@ private fun MessagesScreen(
             presenceSymbol = presenceSymbol,
             onPresenceChange = onPresenceChange,
             onOpenProfile = onOpenProfile,
-            onOpenFavorites = onOpenFavorites,
-            onOpenSettings = onOpenSettings,
-            onOpenQrScan = onOpenQrScan,
-            onOpenMyQr = onOpenMyQr,
             onSearch = { showSearch = !showSearch },
             onNewChat = onNewChat
         )
@@ -1827,13 +1817,6 @@ private fun MessagesScreen(
             }
         }
         val filtered = conversations.filter { it.name.contains(query, true) || it.preview.contains(query, true) }
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("最近消息", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            Text("${filtered.size} 个聊天", color = Sub, fontSize = 11.sp)
-            Spacer(Modifier.width(12.dp))
-            Text("＋ 新聊天", color = Green, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onNewChat))
-        }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 10.dp)) {
             items(filtered, key = { it.id }) { conversation ->
                 ConversationRow(
@@ -1975,38 +1958,42 @@ private fun ConversationRow(
     var menuExpanded by remember(conversation.id) { mutableStateOf(false) }
     var confirmDelete by remember(conversation.id) { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().background(if (isPinned) Color(0xFF192A23) else AppBg).clickable(onClick = onClick).padding(horizontal = 17.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth()
+            .background(Color(0xFF222222))
+            .combinedClickable(onClick = onClick, onLongClick = { menuExpanded = true })
+            .padding(horizontal = 15.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(conversation.avatar, 48, avatarColor(conversation.id), imageUrl = conversation.avatarUrl, accessToken = accessToken)
+        Avatar(conversation.avatar, 44, avatarColor(conversation.id), imageUrl = conversation.avatarUrl, accessToken = accessToken)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(conversation.name, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (isPinned) {
-                    Spacer(Modifier.width(6.dp))
-                    Text("置顶", color = Green, fontSize = 10.sp)
-                }
-                if (isMuted) {
-                    Spacer(Modifier.width(5.dp))
-                    Text("免打扰", color = Sub, fontSize = 10.sp)
-                }
-            }
-            Spacer(Modifier.height(5.dp))
-            Text(conversation.preview, color = Sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                conversation.name,
+                color = Ink,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(conversation.preview, color = Color(0xFF9A9A9A), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(10.dp))
         Column(horizontalAlignment = Alignment.End) {
-            Text(conversation.time, color = Color(0xFFB0B3B8), fontSize = 11.sp)
+            Text(conversation.time, color = Color(0xFF888888), fontSize = 11.sp)
             if (conversation.unread > 0 && !isMuted) {
                 Spacer(Modifier.height(7.dp))
-                Box(Modifier.defaultMinSize(minWidth = 18.dp, minHeight = 18.dp).background(Color(0xFFFA5A52), CircleShape).padding(horizontal = 5.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                        .background(Color(0xFFFA5A52), CircleShape)
+                        .padding(horizontal = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(conversation.unread.toString(), color = Color.White, fontSize = 10.sp)
                 }
             }
         }
-        Box {
-            Text("⋯", color = Sub, fontSize = 22.sp, modifier = Modifier.clickable { menuExpanded = true }.padding(start = 10.dp, end = 2.dp))
+        Box(Modifier.width(1.dp).height(1.dp)) {
             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                 DropdownMenuItem(
                     text = { Text(if (isPinned) "取消置顶" else "置顶聊天") },
@@ -5780,7 +5767,7 @@ private fun MeScreen(
     onLogout: () -> Unit,
     onOpen: (String) -> Unit
 ) {
-    Column(Modifier.fillMaxSize().background(AppBg)) {
+    Column(Modifier.fillMaxSize().background(AppBg).verticalScroll(rememberScrollState())) {
         Box(
             Modifier.fillMaxWidth().height(282.dp).background(
                 Brush.linearGradient(listOf(Color(0xFF173E35), Color(0xFF233D48), Color(0xFF171D25)))
@@ -5823,11 +5810,14 @@ private fun MeScreen(
             ProfileQuickAction("设置", "⚙", Modifier.weight(1f)) { onOpen("设置") }
         }
         Text("账户与偏好", color = Sub, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 17.dp, top = 2.dp, bottom = 8.dp))
+        ProfileRow("AI 助手", "智能聊天、总结与创作", "✦") { onOpen("AI助手") }
+        ProfileRow("扫一扫", "扫描二维码，快速添加好友", "⌗") { onOpen("扫一扫") }
+        ProfileRow("我的二维码", "分享二维码，让好友找到你", "▦") { onOpen("我的二维码") }
         ProfileRow("账号资料", "昵称与个人名片", "✎") { onOpen("个人资料") }
         ProfileRow("我的收藏", "珍藏消息和重要内容", "☆") { onOpen("收藏") }
         ProfileRow("设置与隐私", "通知、账号和个人隐私", "⚙") { onOpen("设置") }
         ProfileRow("退出登录", "安全退出当前账号", "↪") { onLogout() }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(12.dp))
         Text("夏小集 · 把心意好好收藏", color = Color(0xFF707B83), fontSize = 10.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp))
     }
 }
@@ -6670,9 +6660,45 @@ private fun VoiceRecordingOverlay(
 }
 
 @Composable
+private fun MainTabGlyph(tab: MainTab, tint: Color) {
+    Canvas(Modifier.size(25.dp)) {
+        val sw = 1.8.dp.toPx()
+        val w = size.width
+        val h = size.height
+        when (tab) {
+            MainTab.Messages -> {
+                drawRoundRect(
+                    tint,
+                    topLeft = Offset(w * 0.10f, h * 0.12f),
+                    size = Size(w * 0.80f, h * 0.62f),
+                    cornerRadius = CornerRadius(w * 0.16f),
+                    style = Stroke(sw)
+                )
+                drawLine(tint, Offset(w * 0.28f, h * 0.72f), Offset(w * 0.19f, h * 0.91f), sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.19f, h * 0.91f), Offset(w * 0.48f, h * 0.72f), sw, cap = StrokeCap.Round)
+            }
+            MainTab.Contacts -> {
+                drawCircle(tint, radius = w * 0.15f, center = Offset(w * 0.40f, h * 0.28f), style = Stroke(sw))
+                drawArc(tint, 205f, 130f, false, Offset(w * 0.12f, h * 0.43f), Size(w * 0.60f, h * 0.48f), style = Stroke(sw))
+                drawCircle(tint, radius = w * 0.10f, center = Offset(w * 0.75f, h * 0.40f), style = Stroke(sw))
+            }
+            MainTab.Discover -> {
+                drawCircle(tint, radius = w * 0.35f, center = Offset(w * 0.50f, h * 0.50f), style = Stroke(sw))
+                drawLine(tint, Offset(w * 0.50f, h * 0.50f), Offset(w * 0.72f, h * 0.26f), sw, cap = StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.045f, center = Offset(w * 0.50f, h * 0.50f))
+            }
+            MainTab.Assistant -> {
+                drawCircle(tint, radius = w * 0.15f, center = Offset(w * 0.50f, h * 0.27f), style = Stroke(sw))
+                drawArc(tint, 200f, 140f, false, Offset(w * 0.15f, h * 0.42f), Size(w * 0.70f, h * 0.52f), style = Stroke(sw))
+            }
+        }
+    }
+}
+
+@Composable
 private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(68.dp).background(Color(0xFF151A1E)).padding(horizontal = 5.dp, vertical = 5.dp),
+        Modifier.fillMaxWidth().height(62.dp).background(Color(0xFF121212)).padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -6683,17 +6709,9 @@ private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) 
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val symbol = when (tab) {
-                    MainTab.Messages -> "▣"
-                    MainTab.Contacts -> "♧"
-                    MainTab.Discover -> "◌"
-                    MainTab.Assistant -> "✦"
-                }
-                Box(Modifier.size(31.dp).background(if (active) Color(0xFF213B2E) else Color.Transparent, CircleShape), contentAlignment = Alignment.Center) {
-                    Text(symbol, color = if (active) Green else Color(0xFF879198), fontSize = 18.sp)
-                }
-                Spacer(Modifier.height(2.dp))
-                Text(tab.title, color = if (active) Green else Color(0xFF879198), fontSize = 10.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+                MainTabGlyph(tab, if (active) Green else Color(0xFF8A8A8A))
+                Spacer(Modifier.height(3.dp))
+                Text(tab.title, color = if (active) Green else Color(0xFF8A8A8A), fontSize = 11.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
             }
         }
     }
