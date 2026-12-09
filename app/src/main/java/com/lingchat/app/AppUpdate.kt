@@ -85,8 +85,7 @@ internal data class AppRelease(
 internal data class InstalledAppVersion(val versionName: String, val versionCode: Long)
 
 internal object AppUpdateManager {
-    private const val REPOSITORY = "lvbinbin85-spec/-lingchat-android"
-    private const val MANIFEST_ASSET = "xiaxiaoji-update.json"
+    private const val MANIFEST_URL = "https://raw.githubusercontent.com/lvbinbin85-spec/-lingchat-android/feature/one-to-one-only/xiaxiaoji-update.json"
     private const val APK_MAX_BYTES = 250L * 1024L * 1024L
     private const val PREFS = "xia_xiao_ji_app_update"
     private val http = OkHttpClient.Builder()
@@ -106,26 +105,17 @@ internal object AppUpdateManager {
     }
 
     suspend fun checkLatest(context: Context): AppRelease? = withContext(Dispatchers.IO) {
-        val latestUrl = "https://api.github.com/repos/$REPOSITORY/releases/latest"
-        val releaseJson = getJson(latestUrl) ?: return@withContext null
-        val assets = releaseJson.optJSONArray("assets") ?: throw IllegalStateException("更新发布记录缺少附件列表")
-        var manifestUrl: String? = null
-        for (index in 0 until assets.length()) {
-            val asset = assets.optJSONObject(index) ?: continue
-            if (asset.optString("name") == MANIFEST_ASSET) {
-                manifestUrl = asset.optString("browser_download_url").takeIf { it.startsWith("https://") }
-                break
-            }
-        }
-        val url = manifestUrl ?: throw IllegalStateException("最新版本尚未提供安全更新清单")
-        val json = getJson(url) ?: throw IllegalStateException("更新版本清单暂时无法读取")
+        // Read the small public manifest directly instead of calling GitHub's
+        // unauthenticated REST API, which can return HTTP 403 when rate-limited.
+        val manifestUrl = "$MANIFEST_URL?cacheBust=${System.currentTimeMillis()}"
+        val json = getJson(manifestUrl) ?: return@withContext null
         val release = AppRelease(
             packageName = json.getString("packageName"),
             versionName = json.getString("versionName"),
             versionCode = json.getLong("versionCode"),
             minSupportedVersionCode = json.optLong("minSupportedVersionCode", 1L),
             releasedAt = json.optString("releasedAt"),
-            notes = json.optString("notes").ifBlank { releaseJson.optString("body") },
+            notes = json.optString("notes"),
             apkUrl = json.getString("apkUrl"),
             sha256 = normalizeFingerprint(json.getString("sha256")),
             signerSha256 = normalizeFingerprint(json.getString("signerSha256"))
@@ -144,8 +134,9 @@ internal object AppUpdateManager {
     private fun getJson(url: String): JSONObject? {
         val request = Request.Builder()
             .url(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache, no-store")
+            .header("Pragma", "no-cache")
             .header("User-Agent", "XiaXiaoJi-Android-Updater")
             .build()
         http.newCall(request).execute().use { response ->
