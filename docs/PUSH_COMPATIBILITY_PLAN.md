@@ -11,8 +11,8 @@
 - 当前 Android 工程为 Kotlin 原生应用。
 - Android 依赖 Firebase Messaging；客户端获取 FCM token 并向 `POST /v1/push/devices` 登记。
 - 服务端 `PushDevice` 以 token 唯一、按 userId 建索引，可为一个账号保存多台设备。
-- 消息和来电的服务端发送函数目前只查询并发送 FCM token。
-- 当前登记接口接受 `token` 和 `platform`，但尚无厂商 SDK token 获取/回调/发送适配器。
+- 原始基线仅发送 FCM；阶段 A 的后端适配已先行加入：登记接口可接受 `VIVO` provider，消息与来电按 `FCM` / `VIVO` token 分流，并有受登录保护的 `/v1/push/providers` 配置状态接口。
+- Android 客户端目前仍只获取并登记 FCM token；vivo SDK、RegId 回调、通知点击处理与隐私授权流程尚未完成。
 - 仓库目前没有 iOS 工程；没有 APNs token 注册、APNs provider 或 iOS 客户端。
 - Render 环境变量名审计中未见 vivo/Huawei/Xiaomi/OPPO/APNs 凭据配置。不得把密钥提交到仓库。
 
@@ -46,9 +46,9 @@
 
 ### 阶段 A：vivo / iQOO + 现有 FCM
 
-- 获取并核实 vivo Push 官方 SDK、当前 Android Gradle/Kotlin 兼容版本和服务端发送 API。
-- 在 vivo/iQOO 设备检测到可用 vivo Push 服务时注册 token；保留 FCM 作为可用的辅助/回退通道。
-- 服务端新增 vivo sender，密钥只放 Render 环境变量。
+- 已完成：服务端增加 vivo 鉴权缓存、单设备消息发送、来电发送、无效 RegId 清理、配置状态接口；原有 ANDROID/FCM 令牌仍保留发送路径。
+- 待完成：从 vivo 开放平台下载当前官方 Android SDK，并对照官方接口版本接入初始化、RegId 获取/刷新、通知点击路由及用户隐私授权；随后在 iQOO 真机测试。
+- Render 需配置 `VIVO_PUSH_APP_ID`、`VIVO_PUSH_APP_KEY`、`VIVO_PUSH_APP_SECRET`；服务端 sender 已按这三个变量读取，密钥不得放在客户端或 Git。
 - 在 vivo 开发者平台创建应用并取得 appId/appKey/appSecret 等必要凭据；未提供前不能完成真实发送验收。
 
 ### 阶段 B：其他 Android 厂商
