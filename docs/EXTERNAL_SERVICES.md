@@ -55,8 +55,8 @@ Neon AI Gateway 已在 Neon 项目侧启用，但当前服务端代码没有通�
 
 ## 尚未接入的外部能力
 
-- **远程推送**：需要 Firebase/FCM 项目、应用标识匹配和服务端凭据；当前本机通知设置不等于远程推送。
-- **语音/视频通话**：客户端使用 LiveKit Android SDK 传输 WebRTC 音视频，服务端使用 `livekit-server-sdk` 签发短时房间 Token，并通过现有 WebSocket 投递呼叫邀请/状态。需要配置 `LIVEKIT_URL`、`LIVEKIT_API_KEY`、`LIVEKIT_API_SECRET`；未配置时接口会 fail-closed，客户端提示服务未就绪。当前 Android 前台在线时支持一对一呼叫、接听、拒绝和挂断；后台来电通知仍需接入 FCM，服务重启后尚未接受的内存呼叫状态也会丢失。
+- **远程推送**：需要 Firebase/FCM 项目、应用标识匹配和服务端凭据；当前本机通知设置不等于远程推送。FCM 本身免消息费，但送达受 Android 系统后台策略和厂商限制。
+- **语音/视频通话**：保留 LiveKit 旧通道作为回退；新增 P2P 信令 Worker 原型，使用 Cloudflare Worker + SQLite Durable Objects 只传输 Offer/Answer/ICE，不转发媒体。启用 P2P 需配置 Render `RTC_SIGNALING_URL` 和 `RTC_SIGNALING_JWT_SECRET`，并在 Worker 中以 Secret 设置相同随机值 `APP_JWT_SECRET`。当前 P2P Android 客户端使用 WebRTC/Cloudflare STUN，尚未提供 TURN 中继，因此部分 NAT 网络可能无法直连；后台 FCM 来电仍未接入。当前呼叫活动状态在 Render 内存中，服务重启可能丢失，不能视为正式高可用方案。
 - **短信/邮箱验证**：需要供应商账号、签名/模板和合规配置；当前账号标识不代表手机号或邮箱已验证。
 - **真实支付**：需要合规支付服务商、商户开通、证书和回调验签；当前钱包旧数据与支付能力必须分开处理。未完成前不开放真实资金操作。
 
