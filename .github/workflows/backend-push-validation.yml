@@ -91,7 +91,7 @@ jobs:
             "RTC_SIGNALING_URL=https://signal.example.test",
             "RTC_SIGNALING_JWT_SECRET=ci-only-secret-for-call-signing-that-exceeds-32-characters",
             ""
-          ].join("\\n"));
+          ].join("\n"));
           NODE
       - name: Start API
         run: |
