@@ -1165,6 +1165,7 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 20, timeWindow: "1 mi
     create: { userId, token: parsed.data.token, platform: parsed.data.platform },
     update: { userId, platform: parsed.data.platform, lastSeenAt: new Date() }
   });
+  request.log.info({ userId, platform: parsed.data.platform }, "Push device registration completed");
   return reply.code(204).send();
 });
 
@@ -2301,6 +2302,7 @@ app.get("/ws/:callId", { websocket: true }, (socket, request) => {
   const client = { socket, userId, peerId };
   room.add(client);
   rtcSignalSockets.set(callId, room);
+  app.log.info({ callId, userId, activeSockets: room.size }, "P2P signaling websocket connected");
 
   const now = Date.now();
   const pending = (rtcSignalPending.get(callId) ?? [])
@@ -2397,7 +2399,10 @@ app.get("/ws/:callId", { websocket: true }, (socket, request) => {
     }
   });
 
+  let cleanedUp = false;
   const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
     const current = rtcSignalSockets.get(callId);
     current?.delete(client);
     const peers = [...(rtcSignalSockets.get(callId) ?? [])].filter((entry) =>
@@ -2408,8 +2413,20 @@ app.get("/ws/:callId", { websocket: true }, (socket, request) => {
     }
     if (current?.size === 0) rtcSignalSockets.delete(callId);
   };
-  socket.on("close", cleanup);
-  socket.on("error", cleanup);
+  socket.on("close", (code: number, reason: Buffer) => {
+    cleanup();
+    app.log.warn(
+      { callId, userId, code, reason: reason.toString("utf8").slice(0, 160) },
+      "P2P signaling websocket closed"
+    );
+  });
+  socket.on("error", (error: Error) => {
+    cleanup();
+    app.log.warn(
+      { callId, userId, errorName: error.name, errorMessage: error.message.slice(0, 160) },
+      "P2P signaling websocket error"
+    );
+  });
 });
 
 
