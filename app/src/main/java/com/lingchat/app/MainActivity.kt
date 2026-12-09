@@ -784,6 +784,7 @@ private fun XiaXiaoJiApp() {
         var reconnectDelay = 1000L
         var reconnectScheduled = false
         var pushRegistrationInFlight = false
+        var pushRegistrationRetryDelay = 15_000L
         var currentSocket: WebSocket? = null
         lateinit var connect: () -> Unit
         fun closeSocket() {
@@ -804,16 +805,27 @@ private fun XiaXiaoJiApp() {
                             NotificationManagerCompat.from(context).areNotificationsEnabled()
                     when {
                         !registered -> {
-                            val message = "后台来电提醒登记失败：${detail ?: "请检查 Firebase 配置"}"
+                            val message = "后台来电提醒登记失败：${detail ?: "请检查 Firebase 配置"}，正在自动重试"
                             syncMessage = message
                             callNotice = message
+                            // A transient token/network failure must not leave this
+                            // device permanently absent from the server push registry.
+                            val retryAfter = pushRegistrationRetryDelay
+                            pushRegistrationRetryDelay = (pushRegistrationRetryDelay * 2).coerceAtMost(60_000L)
+                            handler.postDelayed({
+                                if (!disposed && foreground) registerPushDevice()
+                            }, retryAfter)
                         }
                         !notificationsAllowed -> {
+                            pushRegistrationRetryDelay = 15_000L
                             val message = "设备已登记，但系统通知权限未开启，请允许夏小集发送通知"
                             syncMessage = message
                             callNotice = message
                         }
-                        else -> syncMessage = "后台来电提醒设备已登记"
+                        else -> {
+                            pushRegistrationRetryDelay = 15_000L
+                            syncMessage = "后台来电提醒设备已登记"
+                        }
                     }
                 }
             }
