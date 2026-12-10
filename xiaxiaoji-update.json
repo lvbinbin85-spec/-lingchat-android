@@ -1,11 +1,11 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.24",
-  "versionCode": 43,
+  "versionName": "0.9.25",
+  "versionCode": 44,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T15:52:30Z",
-  "notes": "- 优化聊天列表实时刷新：合并短时间内的消息事件，减少重复请求，网络意外重连时仍会补齐会话。\n- 将会话、消息缓存和 AI 历史记录的序列化移出界面主线程，避免频繁重绘时重复处理大型 JSON。\n- 一对一已读回执改为本地更新，避免收到回执时重新下载整段聊天历史；保留群聊按服务端数据核对已读人数。\n- 后端将各会话未读数改为批量统计，减少数据库往返。\n- 拆分 AI 历史和输入草稿的保存触发，避免编辑草稿时反复序列化聊天历史。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.24-43/xiaxiaoji-release.apk",
-  "sha256": "aacb7f6d15dbef2d3aa13c3f86b611d0218f2520fa33677c70d06731392449bf",
+  "releasedAt": "2026-12-10T16:17:08Z",
+  "notes": "- 修复头像每次切换页面后都重新下载的问题：增加共享内存缓存，同一头像返回页面时直接显示缓存图片，并合并相同头像的并发下载。\n- 头像上传成功后立即把本地已处理图片写入缓存，个人中心、资料页和好友列表不必等待再次下载新头像。\n- 好友页增加按账号隔离的页面数据缓存；再次进入时先显示上次好友与好友申请列表，同时在后台刷新云端数据，避免页面切换后列表空白等待。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.25-44/xiaxiaoji-release.apk",
+  "sha256": "3ca980680fbc78e97d9cf787a862c049cf1482e53e66c409312de4e5db25e0a6",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
