@@ -129,8 +129,9 @@ jobs:
           uploaded=$(curl --fail --silent --show-error -X PUT http://127.0.0.1:8080/v1/media/upload -H "Authorization: Bearer $first_token" -H "X-Upload-Ticket: $upload_ticket" -H "X-Upload-Content-Type: text/plain" -H "Content-Type: application/octet-stream" --data-binary "$upload_payload")
           printf '%s' "$uploaded" | jq -e --arg key "$upload_key" --argjson size "$upload_size" '.success == true and .key == $key and .size == $size'
           mock_upload=$(curl --fail --silent --show-error http://127.0.0.1:8090/__last-upload)
+          echo "Upload smoke expected key: $upload_key; expected size: $upload_size"
           echo "Mock S3 received upload metadata: $mock_upload"
-          printf '%s' "$mock_upload" | jq -e --arg user "$first_id" --argjson size "$upload_size" '.method == "PUT" and (.path | contains($user)) and .contentType == "text/plain" and .size == $size'
+          printf '%s' "$mock_upload" | jq -e --arg key "$upload_key" --argjson size "$upload_size" '.method == "PUT" and .path == ("/xiaxiaoji-ci/" + $key) and .contentType == "text/plain" and .size == $size'
 
           # The same account must authenticate from another device/session and
           # resolve to the same cloud user ID; access is never tied to one phone.
