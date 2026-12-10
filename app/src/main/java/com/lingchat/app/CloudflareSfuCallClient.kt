@@ -6,6 +6,10 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import livekit.org.webrtc.Camera2Enumerator
+import livekit.org.webrtc.Camera1Enumerator
+import livekit.org.webrtc.CameraEnumerator
+import livekit.org.webrtc.CapturerObserver
+import livekit.org.webrtc.VideoFrame
 import livekit.org.webrtc.CameraVideoCapturer
 import livekit.org.webrtc.DefaultVideoDecoderFactory
 import livekit.org.webrtc.DefaultVideoEncoderFactory
@@ -71,9 +75,11 @@ internal class CloudflareSfuCallClient(
     private var textureHelper: SurfaceTextureHelper? = null
     private var localVideo: VideoTrack? = null
     private val remoteOwnerByMid = mutableMapOf<String, String>()
+    private val pendingRemoteVideoByMid = mutableMapOf<String, VideoTrack>()
     @Volatile private var publishIceConnected = CountDownLatch(1)
     @Volatile private var subscribeIceConnected = CountDownLatch(1)
     @Volatile private var remoteAudioTrackReceived = CountDownLatch(1)
+    @Volatile private var remoteVideoTrackReceived = CountDownLatch(1)
     private var configuredIceServers: List<PeerConnection.IceServer> = emptyList()
     @Volatile private var turnRelayAvailable = false
     @Volatile private var closed = false
@@ -98,6 +104,7 @@ internal class CloudflareSfuCallClient(
                         publishIceConnected = CountDownLatch(1)
                         subscribeIceConnected = CountDownLatch(1)
                         remoteAudioTrackReceived = CountDownLatch(1)
+                        remoteVideoTrackReceived = CountDownLatch(1)
                         Thread.sleep(attempt * 1500L)
                     } else {
                         publishState("正在获取安全网络连接配置…")
@@ -174,7 +181,10 @@ internal class CloudflareSfuCallClient(
         factory = null
         runCatching { audioModule?.release() }
         audioModule = null
-        synchronized(remoteOwnerByMid) { remoteOwnerByMid.clear() }
+        synchronized(remoteOwnerByMid) {
+            remoteOwnerByMid.clear()
+            pendingRemoteVideoByMid.clear()
+        }
         mainHandler.post {
             if (!closed) {
                 onLocalVideo(null)
@@ -206,20 +216,75 @@ internal class CloudflareSfuCallClient(
         audioTrack?.setEnabled(true)
 
         if (isVideo) {
-            val enumerator = Camera2Enumerator(appContext)
-            val name = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
-                ?: enumerator.deviceNames.firstOrNull()
-                ?: throw IllegalStateException("未找到可用摄像头")
-            camera = enumerator.createCapturer(name, null)
-                ?: throw IllegalStateException("无法打开摄像头")
-            videoSource = factory?.createVideoSource(false)
+            // Create and enable the track before starting camera capture so early frames
+            // cannot be lost before the media track exists.
+            val source = factory?.createVideoSource(false)
                 ?: throw IllegalStateException("无法创建视频源")
-            textureHelper = SurfaceTextureHelper.create("XiaXiaoJiCloudflareCamera", egl.eglBaseContext)
-            camera?.initialize(textureHelper, appContext, videoSource?.capturerObserver)
-            camera?.startCapture(640, 480, 24)
-            localVideo = factory?.createVideoTrack("xiaxiaoji-sfu-video", videoSource)
-            localVideo?.setEnabled(true)
-            mainHandler.post { if (!closed) onLocalVideo(localVideo) }
+            val track = factory?.createVideoTrack("xiaxiaoji-sfu-video", source)
+                ?: throw IllegalStateException("无法创建本地视频轨道")
+            track.setEnabled(cameraEnabled)
+            videoSource = source
+            localVideo = track
+
+            val enumerators: List<CameraEnumerator> = listOf(
+                Camera2Enumerator(appContext),
+                Camera1Enumerator(true)
+            )
+            var lastCameraError: String? = null
+            var started = false
+            for (enumerator in enumerators) {
+                val names = enumerator.deviceNames.sortedByDescending { enumerator.isFrontFacing(it) }
+                for (name in names) {
+                    val capturer = runCatching { enumerator.createCapturer(name, null) }.getOrNull() ?: continue
+                    val helper = runCatching {
+                        SurfaceTextureHelper.create("XiaXiaoJiCloudflareCamera", egl.eglBaseContext)
+                    }.getOrNull()
+                    if (helper == null) {
+                        runCatching { capturer.dispose() }
+                        continue
+                    }
+                    try {
+                        val upstreamObserver = source.capturerObserver
+                        val observer = object : CapturerObserver {
+                            override fun onCapturerStarted(success: Boolean) {
+                                upstreamObserver.onCapturerStarted(success)
+                                publishState(if (success) "Cloudflare 本机摄像头已启动，等待首帧…" else "Cloudflare 本机摄像头启动失败")
+                            }
+
+                            override fun onCapturerStopped() {
+                                upstreamObserver.onCapturerStopped()
+                            }
+
+                            override fun onFrameCaptured(frame: VideoFrame) {
+                                upstreamObserver.onFrameCaptured(frame)
+                            }
+                        }
+                        capturer.initialize(helper, appContext, observer)
+                        capturer.startCapture(640, 480, 24)
+                        camera = capturer
+                        textureHelper = helper
+                        started = true
+                        publishState("已打开${if (enumerator.isFrontFacing(name)) "前置" else "后置"}摄像头（${name}）")
+                        mainHandler.post { if (!closed) onLocalVideo(track) }
+                        break
+                    } catch (error: Exception) {
+                        lastCameraError = error.message ?: error.javaClass.simpleName
+                        runCatching { capturer.stopCapture() }
+                        runCatching { capturer.dispose() }
+                        runCatching { helper.dispose() }
+                    }
+                }
+                if (started) break
+            }
+            if (!started) {
+                localVideo = null
+                videoSource = null
+                runCatching { track.dispose() }
+                runCatching { source.dispose() }
+                throw IllegalStateException(
+                    "前后摄像头均无法启动" + (lastCameraError?.let { "：$it" } ?: "，请检查系统摄像头权限")
+                )
+            }
         }
     }
 
@@ -321,8 +386,15 @@ internal class CloudflareSfuCallClient(
         val pc = newPeerConnection(onRemoteTrack = { mid, track ->
             if (track?.kind() == "audio") remoteAudioTrackReceived.countDown()
             if (track is VideoTrack) {
-                val ownerId = synchronized(remoteOwnerByMid) { remoteOwnerByMid[mid] }
-                if (ownerId != null) mainHandler.post { if (!closed) onRemoteVideo(ownerId, track) }
+                val ownerId = synchronized(remoteOwnerByMid) {
+                    val owner = remoteOwnerByMid[mid]
+                    if (owner == null) pendingRemoteVideoByMid[mid] = track
+                    owner
+                }
+                if (ownerId != null) {
+                    remoteVideoTrackReceived.countDown()
+                    mainHandler.post { if (!closed) onRemoteVideo(ownerId, track) }
+                }
             }
         }, onIceState = { state ->
             if (state == PeerConnection.IceConnectionState.CONNECTED || state == PeerConnection.IceConnectionState.COMPLETED) subscribeIceConnected.countDown()
@@ -334,13 +406,22 @@ internal class CloudflareSfuCallClient(
             JSONObject().put("sessionId", sessionId)
         )
         val remoteTracks = offerResponse.optJSONArray("tracks") ?: JSONArray()
-        synchronized(remoteOwnerByMid) {
+        val pendingVideoDeliveries = synchronized(remoteOwnerByMid) {
             for (index in 0 until remoteTracks.length()) {
                 val item = remoteTracks.optJSONObject(index) ?: continue
                 val mid = item.optString("mid")
                 val userId = item.optString("userId")
                 if (mid.isNotBlank() && userId.isNotBlank()) remoteOwnerByMid[mid] = userId
             }
+            val ready = pendingRemoteVideoByMid.mapNotNull { (mid, track) ->
+                remoteOwnerByMid[mid]?.let { owner -> Triple(mid, owner, track) }
+            }
+            ready.forEach { pendingRemoteVideoByMid.remove(it.first) }
+            ready
+        }
+        pendingVideoDeliveries.forEach { (_, ownerId, track) ->
+            remoteVideoTrackReceived.countDown()
+            mainHandler.post { if (!closed) onRemoteVideo(ownerId, track) }
         }
         val remoteOffer = offerResponse.getJSONObject("sessionDescription")
         setDescription(
@@ -362,6 +443,9 @@ internal class CloudflareSfuCallClient(
         if (!publishIceConnected.await(25, TimeUnit.SECONDS)) throw IllegalStateException("本机到 Cloudflare 的媒体链路连接超时")
         if (!subscribeIceConnected.await(25, TimeUnit.SECONDS)) throw IllegalStateException("好友媒体链路连接超时，请检查网络或稍后重试")
         if (!remoteAudioTrackReceived.await(15, TimeUnit.SECONDS)) throw IllegalStateException("媒体链路已建立，但尚未收到好友语音轨道")
+        if (isVideo && !remoteVideoTrackReceived.await(15, TimeUnit.SECONDS)) {
+            throw IllegalStateException("媒体网络已连接，但未收到好友视频轨道；请检查好友摄像头是否已采集并发布视频")
+        }
     }
 
     private fun parseLocalTrackMids(sdp: String): JSONArray {
@@ -562,7 +646,12 @@ internal class CloudflareSfuCallClient(
         camera = null
         mainHandler.post {
             onLocalVideo(null)
-            synchronized(remoteOwnerByMid) { remoteOwnerByMid.values.toSet() }.forEach { onRemoteVideo(it, null) }
+            synchronized(remoteOwnerByMid) {
+                remoteOwnerByMid.values.toSet()
+            }.forEach { onRemoteVideo(it, null) }
+            synchronized(remoteOwnerByMid) {
+                pendingRemoteVideoByMid.clear()
+            }
         }
         runCatching { publishPc?.close() }
         runCatching { publishPc?.dispose() }
