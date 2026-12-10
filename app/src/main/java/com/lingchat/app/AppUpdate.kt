@@ -440,7 +440,7 @@ internal object AppUpdateManager {
                     }
                 }
                 val statusIntent = Intent(context, AppUpdateInstallStatusActivity::class.java)
-                    .setAction(AppUpdateInstallStatusReceiver.ACTION_INSTALL_STATUS)
+                    .setAction(AppUpdateInstallStatusActivity.ACTION_INSTALL_STATUS)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
                 val callbackOptions = if (
@@ -812,8 +812,8 @@ internal fun AppUpdateSettingsSection() {
     var installAllowed by remember { mutableStateOf(AppUpdateManager.hasInstallPermission(context)) }
     var lastInstallResult by remember {
         mutableStateOf(
-            context.getSharedPreferences(AppUpdateInstallStatusReceiver.PREFS, Context.MODE_PRIVATE)
-                .getString(AppUpdateInstallStatusReceiver.KEY_LAST_INSTALL_RESULT, null)
+            context.getSharedPreferences(AppUpdateInstallStatusActivity.PREFS, Context.MODE_PRIVATE)
+                .getString(AppUpdateInstallStatusActivity.KEY_LAST_INSTALL_RESULT, null)
         )
     }
 
@@ -912,8 +912,8 @@ internal fun AppUpdateSettingsSection() {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 installAllowed = AppUpdateManager.hasInstallPermission(context)
-                lastInstallResult = context.getSharedPreferences(AppUpdateInstallStatusReceiver.PREFS, Context.MODE_PRIVATE)
-                    .getString(AppUpdateInstallStatusReceiver.KEY_LAST_INSTALL_RESULT, null)
+                lastInstallResult = context.getSharedPreferences(AppUpdateInstallStatusActivity.PREFS, Context.MODE_PRIVATE)
+                    .getString(AppUpdateInstallStatusActivity.KEY_LAST_INSTALL_RESULT, null)
                 if (lastInstallResult == "安装成功") downloadedFile = null
             }
         }
