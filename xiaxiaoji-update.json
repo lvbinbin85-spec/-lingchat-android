@@ -1,11 +1,11 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.29",
-  "versionCode": 48,
+  "versionName": "0.9.30",
+  "versionCode": 49,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T17:59:04Z",
-  "notes": "- 修复重新登录或重新打开应用后好友列表需要等待网络请求才出现的问题：应用启动后立即后台预加载好友及好友申请，并按账号保存最新联系人快照。\n- 好友页优先使用本地已保存的好友快照显示联系人、分组、备注、特别关心和屏蔽状态，再并行同步云端变化。\n- 优化已缓存好友头像在退出应用、重新进入后的读取路径，保留本地磁盘头像缓存，并在下载到新头像后更新缓存。\n- 修复联系人预加载过程中协程取消被误判为普通网络错误的问题。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.29-48/xiaxiaoji-release.apk",
-  "sha256": "f9841af6b081a004047b2056db9b6fa30f822e23c149a2808780d92596170669",
+  "releasedAt": "2026-12-10T18:08:37Z",
+  "notes": "- 修复部分设备检查更新时报错“Required SETTINGS preface not received”的问题：更新清单请求与 APK 下载统一固定使用 HTTP/1.1，绕开异常的 HTTP/2 SETTINGS 握手。\n- 保留公开更新源、备用 Release 清单读取、APK SHA-256 与正式签名校验；更新仍与登录账号无关。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.30-49/xiaxiaoji-release.apk",
+  "sha256": "61a6beb3cfb57215f88adfbda57b7ca3ce00cad4ad60e10124cdcd2e1b514b57",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
