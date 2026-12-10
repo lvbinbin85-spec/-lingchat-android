@@ -29,4 +29,19 @@ class AppUpdatePolicyTest {
         assertTrue(AppUpdatePolicy.isValidSha256(compact))
         assertFalse(AppUpdatePolicy.isValidSha256("not-a-fingerprint"))
     }
+    @Test
+    fun partialDownloadIsAppendedOnlyWhenServerHonorsRangeRequest() {
+        assertTrue(AppUpdatePolicy.shouldAppendPartial(1024L, 206))
+        assertFalse(AppUpdatePolicy.shouldAppendPartial(0L, 206))
+        assertFalse(AppUpdatePolicy.shouldAppendPartial(1024L, 200))
+    }
+
+    @Test
+    fun invalidContentRangeNeverAppendsToExistingPartialFile() {
+        assertTrue(AppUpdatePolicy.isValidRangeStart(200, 1024L, null))
+        assertTrue(AppUpdatePolicy.isValidRangeStart(206, 1024L, 1024L))
+        assertFalse(AppUpdatePolicy.isValidRangeStart(206, 1024L, 0L))
+        assertFalse(AppUpdatePolicy.isValidRangeStart(206, 1024L, null))
+    }
+
 }
