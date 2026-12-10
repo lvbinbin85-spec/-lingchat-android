@@ -120,21 +120,13 @@ jobs:
           # S3-compatible endpoint and never requires a client-to-storage PUT.
           upload_payload="xiaxiaoji upload proxy smoke test"
           upload_size=$(printf '%s' "$upload_payload" | wc -c | tr -d ' ')
-          upload_metadata=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/media/upload-url \\
-            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \\
-            -d "$(jq -nc --arg name "ci-proxy-smoke.txt" --argjson size "$upload_size" '{fileName:$name,contentType:"text/plain",size:$size}')")
+          upload_metadata=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/media/upload-url -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "$(jq -nc --arg name "ci-proxy-smoke.txt" --argjson size "$upload_size" '{fileName:$name,contentType:"text/plain",size:$size}')")
           upload_key=$(printf '%s' "$upload_metadata" | jq -r '.key')
           upload_ticket=$(printf '%s' "$upload_metadata" | jq -r '.uploadTicket')
           test -n "$upload_key" -a -n "$upload_ticket" -a "$upload_ticket" != "null"
-          wrong_account_status=$(curl --silent --show-error -o /tmp/xiaxiaoji-wrong-upload.json -w "%{http_code}" -X PUT http://127.0.0.1:8080/v1/media/upload \\
-            -H "Authorization: Bearer $second_token" -H "X-Upload-Ticket: $upload_ticket" \\
-            -H "X-Upload-Content-Type: text/plain" -H "Content-Type: application/octet-stream" \\
-            --data-binary "$upload_payload")
+          wrong_account_status=$(curl --silent --show-error -o /tmp/xiaxiaoji-wrong-upload.json -w "%{http_code}" -X PUT http://127.0.0.1:8080/v1/media/upload -H "Authorization: Bearer $second_token" -H "X-Upload-Ticket: $upload_ticket" -H "X-Upload-Content-Type: text/plain" -H "Content-Type: application/octet-stream" --data-binary "$upload_payload")
           test "$wrong_account_status" = "403"
-          uploaded=$(curl --fail --silent --show-error -X PUT http://127.0.0.1:8080/v1/media/upload \\
-            -H "Authorization: Bearer $first_token" -H "X-Upload-Ticket: $upload_ticket" \\
-            -H "X-Upload-Content-Type: text/plain" -H "Content-Type: application/octet-stream" \\
-            --data-binary "$upload_payload")
+          uploaded=$(curl --fail --silent --show-error -X PUT http://127.0.0.1:8080/v1/media/upload -H "Authorization: Bearer $first_token" -H "X-Upload-Ticket: $upload_ticket" -H "X-Upload-Content-Type: text/plain" -H "Content-Type: application/octet-stream" --data-binary "$upload_payload")
           printf '%s' "$uploaded" | jq -e --arg key "$upload_key" --argjson size "$upload_size" '.success == true and .key == $key and .size == $size'
           mock_upload=$(curl --fail --silent --show-error http://127.0.0.1:8090/__last-upload)
           printf '%s' "$mock_upload" | jq -e --arg user "$first_id" --argjson size "$upload_size" '.method == "PUT" and (.path | contains($user)) and .contentType == "text/plain" and .size == $size'
