@@ -218,6 +218,62 @@ private data class Conversation(
     val group: Boolean = false,
     val avatarUrl: String? = null
 )
+
+private fun formatConversationTime(rawTimestamp: String?): String {
+    if (rawTimestamp.isNullOrBlank() || rawTimestamp == "null") return ""
+    val parsed = listOf(
+        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+        "yyyy-MM-dd'T'HH:mm:ssXXX",
+        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss'Z'"
+    ).firstNotNullOfOrNull { pattern ->
+        runCatching {
+            java.text.SimpleDateFormat(pattern, Locale.US).apply {
+                isLenient = false
+                if (pattern.endsWith("'Z'")) timeZone = java.util.TimeZone.getTimeZone("UTC")
+            }.parse(rawTimestamp)?.time
+        }.getOrNull()
+    } ?: return rawTimestamp
+
+    return formatConversationTime(parsed)
+}
+
+private fun formatConversationTime(timestampMillis: Long): String {
+    val today = java.util.Calendar.getInstance()
+    val messageDay = java.util.Calendar.getInstance().apply { timeInMillis = timestampMillis }
+    val todayStart = (today.clone() as java.util.Calendar).apply {
+        set(java.util.Calendar.HOUR_OF_DAY, 0)
+        set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val messageStart = (messageDay.clone() as java.util.Calendar).apply {
+        set(java.util.Calendar.HOUR_OF_DAY, 0)
+        set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val dayDistance = java.util.concurrent.TimeUnit.MILLISECONDS.toDays(
+        todayStart.timeInMillis - messageStart.timeInMillis
+    ).toInt()
+
+    return when {
+        dayDistance <= 0 -> java.text.SimpleDateFormat("HH:mm", Locale.getDefault())
+            .format(java.util.Date(timestampMillis))
+        dayDistance == 1 -> "昨天"
+        dayDistance in 2..6 -> when (messageDay.get(java.util.Calendar.DAY_OF_WEEK)) {
+            java.util.Calendar.MONDAY -> "周一"
+            java.util.Calendar.TUESDAY -> "周二"
+            java.util.Calendar.WEDNESDAY -> "周三"
+            java.util.Calendar.THURSDAY -> "周四"
+            java.util.Calendar.FRIDAY -> "周五"
+            java.util.Calendar.SATURDAY -> "周六"
+            else -> "周日"
+        }
+        else -> java.text.SimpleDateFormat("MM-dd", Locale.getDefault())
+            .format(java.util.Date(timestampMillis))
+    }
+}
 private data class MessageSearchResult(
     val messageId: String,
     val content: String,
@@ -423,6 +479,7 @@ private fun XiaXiaoJiApp() {
     }
     var showGroupSettings by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
+    var returnToProfileAfterQr by remember { mutableStateOf(false) }
     var startupUpdate by remember { mutableStateOf<AppRelease?>(null) }
     val signedIn = activeAccount
     if (signedIn != null) {
@@ -683,7 +740,20 @@ private fun XiaXiaoJiApp() {
                     val lastContent = last?.optString("content") ?: "开始聊天吧"
                     val lastType = last?.optString("type", "TEXT") ?: "TEXT"
                     val preview = parseMessageContent(lastContent, lastType).first
-                    add(Conversation(item.getString("id"), title, preview, "云端", title.take(1), unread = item.optInt("unreadCount"), group = item.optBoolean("isGroup"), avatarUrl = avatarUrl))
+                    val timestamp = last?.optString("createdAt")?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: item.optString("updatedAt").takeIf { it.isNotBlank() && it != "null" }
+                    add(
+                        Conversation(
+                            item.getString("id"),
+                            title,
+                            preview,
+                            formatConversationTime(timestamp),
+                            title.take(1),
+                            unread = item.optInt("unreadCount"),
+                            group = item.optBoolean("isGroup"),
+                            avatarUrl = avatarUrl
+                        )
+                    )
                 }
             }
             conversations = refreshed.filterNot { it.id in deletedConversationIds }
@@ -1022,7 +1092,7 @@ private fun XiaXiaoJiApp() {
                 onSend = { text, updated ->
                     messagesByChat = messagesByChat + (activeChat!!.id to updated)
                     conversations = conversations.map {
-                        if (it.id == activeChat!!.id) it.copy(preview = text, time = "刚刚", unread = 0) else it
+                        if (it.id == activeChat!!.id) it.copy(preview = text, time = formatConversationTime(System.currentTimeMillis()), unread = 0) else it
                     }
                 }
             )
@@ -1049,6 +1119,10 @@ private fun XiaXiaoJiApp() {
         detailTitle == "个人资料" -> ProfileEditorScreen(
             session = signedIn,
             onBack = { detailTitle = null },
+            onOpenQrCode = {
+                returnToProfileAfterQr = true
+                detailTitle = "我的二维码"
+            },
             onSaved = { name, bio, avatarUrl ->
                 val updated = signedIn.copy(displayName = name, bio = bio, avatarUrl = avatarUrl)
                 saveCloudSession(prefs, updated)
@@ -1059,7 +1133,13 @@ private fun XiaXiaoJiApp() {
         detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, session = signedIn, onBack = { detailTitle = null })
         detailTitle == "扫一扫" -> QrScanScreen(session = signedIn, onBack = { detailTitle = null })
-        detailTitle == "我的二维码" -> MyQrCodeScreen(session = signedIn, onBack = { detailTitle = null })
+        detailTitle == "我的二维码" -> MyQrCodeScreen(
+            session = signedIn,
+            onBack = {
+                detailTitle = if (returnToProfileAfterQr) "个人资料" else null
+                returnToProfileAfterQr = false
+            }
+        )
         detailTitle != null -> SimpleDetailScreen(
             title = detailTitle!!,
             onBack = { detailTitle = null }
@@ -1097,7 +1177,10 @@ private fun XiaXiaoJiApp() {
                             onNewChat = { selectedTab = MainTab.Contacts },
                             onAddFriend = { selectedTab = MainTab.Contacts; openAddFriendOnContacts = true },
                             onScan = { detailTitle = "扫一扫" },
-                            onMyQrCode = { detailTitle = "我的二维码" },
+                            onMyQrCode = {
+                                returnToProfileAfterQr = false
+                                detailTitle = "我的二维码"
+                            },
                             onOpenProfile = { detailTitle = "个人资料" },
                             presenceStatus = presenceStatus,
                             customPresenceText = customPresenceText,
@@ -1899,6 +1982,30 @@ private fun MessagesScreen(
     }
 }
 
+@Composable
+private fun MutedLockGlyph() {
+    Canvas(Modifier.size(width = 13.dp, height = 15.dp)) {
+        val glyphColor = Color(0xFF77818A)
+        val stroke = 1.35.dp.toPx()
+        drawArc(
+            color = glyphColor,
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(size.width * 0.25f, size.height * 0.03f),
+            size = Size(size.width * 0.5f, size.height * 0.57f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round)
+        )
+        drawRoundRect(
+            color = glyphColor,
+            topLeft = Offset(size.width * 0.12f, size.height * 0.48f),
+            size = Size(size.width * 0.76f, size.height * 0.48f),
+            cornerRadius = CornerRadius(size.width * 0.12f),
+            style = Stroke(width = stroke)
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationRow(
@@ -1970,7 +2077,13 @@ private fun ConversationRow(
             }
             Spacer(Modifier.width(10.dp))
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.Center) {
-                Text(conversation.time, color = Color(0xFF818B95), fontSize = 11.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(conversation.time, color = Color(0xFF818B95), fontSize = 11.sp)
+                    if (isMuted) {
+                        Spacer(Modifier.width(5.dp))
+                        MutedLockGlyph()
+                    }
+                }
                 if (conversation.unread > 0 && !isMuted) {
                     Spacer(Modifier.height(8.dp))
                     Box(
@@ -1986,9 +2099,6 @@ private fun ConversationRow(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                } else if (isMuted) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("静音", color = Color(0xFF727D87), fontSize = 10.sp)
                 }
             }
             Box(Modifier.width(1.dp).height(1.dp)) {
@@ -5935,6 +6045,7 @@ private fun prepareAvatarUpload(context: Context, uri: Uri): PreparedAvatar {
 private fun ProfileEditorScreen(
     session: CloudSession,
     onBack: () -> Unit,
+    onOpenQrCode: () -> Unit,
     onSaved: (String, String, String?) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -5947,10 +6058,11 @@ private fun ProfileEditorScreen(
     var saving by remember { mutableStateOf(false) }
     var uploadingAvatar by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
+    var editDialog by remember { mutableStateOf<String?>(null) }
+    var editValue by remember { mutableStateOf("") }
+
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) {
-            if (!uploadingAvatar && !saving) notice = "已取消选择图片"
-        } else if (!uploadingAvatar && !saving) {
+        if (uri != null && !uploadingAvatar && !saving) {
             scope.launch {
                 uploadingAvatar = true
                 notice = "正在处理头像图片…"
@@ -5982,10 +6094,8 @@ private fun ProfileEditorScreen(
                             connection.disconnect()
                         }
                     }
-                    avatarUrl = API_BASE_URL + "/v1/users/" + session.userId + "/avatar?key=" +
+                    val uploadedAvatar = API_BASE_URL + "/v1/users/" + session.userId + "/avatar?key=" +
                         java.net.URLEncoder.encode(key, "UTF-8")
-                    selectedAvatar = prepared.bitmap
-                    notice = "图片已上传，正在保存头像…"
                     val updatedProfile = cloudRequest(
                         "/v1/me",
                         session.accessToken,
@@ -5993,11 +6103,13 @@ private fun ProfileEditorScreen(
                         JSONObject()
                             .put("displayName", displayName.trim())
                             .put("bio", bio.trim())
-                            .put("avatarUrl", avatarUrl)
+                            .put("avatarUrl", uploadedAvatar)
                     )
                     val savedUser = updatedProfile.optJSONObject("user")
-                    val savedAvatar = savedUser?.optString("avatarUrl")?.takeIf { it.isNotBlank() && it != "null" } ?: avatarUrl
+                    val savedAvatar = savedUser?.optString("avatarUrl")
+                        ?.takeIf { it.isNotBlank() && it != "null" } ?: uploadedAvatar
                     avatarUrl = savedAvatar
+                    selectedAvatar = prepared.bitmap
                     onSaved(displayName.trim(), bio.trim(), savedAvatar)
                     notice = "头像更换成功"
                 } catch (e: Exception) {
@@ -6008,6 +6120,7 @@ private fun ProfileEditorScreen(
             }
         }
     }
+
     LaunchedEffect(session.accessToken) {
         try {
             val data = cloudRequest("/v1/me", session.accessToken).optJSONObject("user")
@@ -6022,110 +6135,189 @@ private fun ProfileEditorScreen(
             loading = false
         }
     }
-    Column(Modifier.fillMaxSize().background(AppBg)) {
-        TopBar("个人资料", "返回", onRight = onBack, showBack = true, onBack = onBack)
-        Column(
-            Modifier.fillMaxWidth().weight(1f).background(White).padding(horizontal = 18.dp, vertical = 16.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(84.dp).clip(CircleShape)
-                        .clickable(enabled = !loading && !uploadingAvatar && !saving) {
-                            notice = "正在打开相册…"
-                            avatarPicker.launch("image/*")
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Avatar(
-                        displayName,
-                        76,
-                        avatarColor(session.userId),
-                        imageUrl = avatarUrl,
-                        accessToken = session.accessToken,
-                        bitmapOverride = selectedAvatar
-                    )
-                }
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(displayName.ifBlank { "夏小集用户" }, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Text("更换头像，让好友更容易认出你", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(enabled = !loading && !uploadingAvatar && !saving, onClick = {
-                            notice = "正在打开相册…"
-                            avatarPicker.launch("image/*")
-                        }) {
-                            Text(if (uploadingAvatar) "上传中…" else "更换头像")
-                        }
-                        if (avatarUrl != null || selectedAvatar != null) {
-                            TextButton(enabled = !uploadingAvatar && !saving, onClick = {
-                                avatarUrl = null
-                                selectedAvatar = null
-                                notice = "已选择移除头像，保存资料后生效"
-                            }) { Text("移除", color = Color(0xFFD17A70)) }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(18.dp))
-            Text("昵称", color = Sub, fontSize = 12.sp)
-            OutlinedTextField(
-                value = displayName,
-                onValueChange = { displayName = it.take(32) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text("输入昵称") },
-                supportingText = { Text("${displayName.length}/32") }
-            )
-            Spacer(Modifier.height(14.dp))
-            Text("个性签名", color = Sub, fontSize = 12.sp)
-            OutlinedTextField(
-                value = bio,
-                onValueChange = { bio = it.take(300) },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 104.dp),
-                maxLines = 5,
-                placeholder = { Text("写一句介绍自己…") },
-                supportingText = { Text("${bio.length}/300") }
-            )
-            Spacer(Modifier.height(14.dp))
-            Text("夏小集号：${session.identifier}", color = Sub, fontSize = 12.sp)
-            Text("头像、昵称和个性签名会同步到云端好友资料。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
-            if (notice.isNotBlank()) {
-                Text(notice, color = if (notice.contains("失败")) Color(0xFFD84A43) else Green, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
-            }
-            Spacer(Modifier.height(14.dp))
-            Button(
-                enabled = !loading && !saving && !uploadingAvatar && displayName.isNotBlank(),
-                onClick = {
-                    saving = true
-                    scope.launch {
-                        try {
-                            cloudRequest(
-                                "/v1/me",
-                                session.accessToken,
-                                "PATCH",
-                                JSONObject()
-                                    .put("displayName", displayName.trim())
-                                    .put("bio", bio.trim())
-                                    .put("avatarUrl", avatarUrl ?: JSONObject.NULL)
-                            )
-                            onSaved(displayName.trim(), bio.trim(), avatarUrl)
-                        } catch (e: Exception) {
-                            notice = e.message ?: "保存失败"
-                        } finally {
-                            saving = false
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(48.dp)
-            ) {
-                Text(if (saving) "保存中…" else "保存个人资料")
-            }
-            Spacer(Modifier.height(8.dp))
-            Text("资料更新后，聊天列表、好友列表和个人空间会使用新资料。", color = Sub, fontSize = 10.sp)
+
+    fun openEditor(field: String, currentValue: String) {
+        editDialog = field
+        editValue = currentValue
+    }
+
+    fun saveEditedField() {
+        val field = editDialog ?: return
+        val value = editValue.trim()
+        if (value.isBlank()) {
+            notice = if (field == "名字") "名字不能为空" else "个性签名不能为空"
+            return
         }
+        val nextName = if (field == "名字") value.take(32) else displayName
+        val nextBio = if (field == "签名") value.take(300) else bio
+        saving = true
+        scope.launch {
+            try {
+                cloudRequest(
+                    "/v1/me",
+                    session.accessToken,
+                    "PATCH",
+                    JSONObject()
+                        .put("displayName", nextName)
+                        .put("bio", nextBio)
+                        .put("avatarUrl", avatarUrl ?: JSONObject.NULL)
+                )
+                displayName = nextName
+                bio = nextBio
+                onSaved(nextName, nextBio, avatarUrl)
+                editDialog = null
+                notice = "资料已保存"
+            } catch (e: Exception) {
+                notice = e.message ?: "保存失败"
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(Color(0xFF101112))) {
+        TopBar("个人资料", showBack = true, onBack = onBack)
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().background(Color(0xFF17191B))) {
+                ProfileInfoRow(
+                    title = "头像",
+                    minHeight = 82.dp,
+                    onClick = {
+                        if (!loading && !uploadingAvatar && !saving) avatarPicker.launch("image/*")
+                    },
+                    trailing = {
+                        Avatar(
+                            displayName,
+                            48,
+                            avatarColor(session.userId),
+                            imageUrl = avatarUrl,
+                            accessToken = session.accessToken,
+                            bitmapOverride = selectedAvatar
+                        )
+                    }
+                )
+                ProfileInfoDivider()
+                ProfileInfoRow(
+                    title = "名字",
+                    value = displayName,
+                    onClick = { openEditor("名字", displayName) }
+                )
+                ProfileInfoDivider()
+                ProfileInfoRow(title = "性别", value = "未设置")
+                ProfileInfoDivider()
+                ProfileInfoRow(title = "地区", value = "未设置")
+                ProfileInfoDivider()
+                ProfileInfoRow(title = "微信号", value = session.identifier)
+                ProfileInfoDivider()
+                ProfileInfoRow(
+                    title = "我的二维码",
+                    onClick = onOpenQrCode,
+                    trailing = { Text("▦", color = Color(0xFF8A8D90), fontSize = 22.sp) }
+                )
+                ProfileInfoDivider()
+                ProfileInfoRow(title = "拍一拍", value = "")
+                ProfileInfoDivider()
+                ProfileInfoRow(
+                    title = "签名",
+                    value = bio.ifBlank { "未填写" },
+                    onClick = { openEditor("签名", bio) }
+                )
+            }
+
+            Spacer(Modifier.height(9.dp))
+            Column(Modifier.fillMaxWidth().background(Color(0xFF17191B))) {
+                ProfileInfoRow(title = "来电铃声", value = "默认铃声")
+            }
+
+            if (notice.isNotBlank()) {
+                Text(
+                    notice,
+                    color = if (notice.contains("失败") || notice.contains("不能为空")) Color(0xFFD86B65) else Green,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+                )
+            }
+            if (uploadingAvatar || saving || loading) {
+                Text(
+                    when {
+                        uploadingAvatar -> "头像上传中…"
+                        saving -> "正在保存…"
+                        else -> "正在加载资料…"
+                    },
+                    color = Sub,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+
+    if (editDialog != null) {
+        AlertDialog(
+            onDismissRequest = { if (!saving) editDialog = null },
+            title = { Text("修改" + editDialog.orEmpty()) },
+            text = {
+                OutlinedTextField(
+                    value = editValue,
+                    onValueChange = { editValue = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = editDialog == "名字",
+                    maxLines = if (editDialog == "名字") 1 else 5,
+                    enabled = !saving,
+                    placeholder = { Text(if (editDialog == "名字") "请输入名字" else "写一句个性签名") }
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = !saving, onClick = { saveEditedField() }) {
+                    Text(if (saving) "保存中…" else "保存")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !saving, onClick = { editDialog = null }) { Text("取消") }
+            }
+        )
     }
 }
 
+@Composable
+private fun ProfileInfoRow(
+    title: String,
+    value: String = "",
+    minHeight: androidx.compose.ui.unit.Dp = 62.dp,
+    onClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    val interaction = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+    Row(
+        Modifier.fillMaxWidth().then(interaction).heightIn(min = minHeight).padding(horizontal = 24.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, color = Color(0xFFE4E5E6), fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.weight(1f))
+        if (trailing != null) {
+            trailing()
+        } else {
+            Text(
+                value,
+                color = Color(0xFF898D91),
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 205.dp)
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text("›", color = Color(0xFF666A6E), fontSize = 22.sp)
+    }
+}
+
+@Composable
+private fun ProfileInfoDivider() {
+    Box(
+        Modifier.fillMaxWidth().padding(start = 24.dp).height(0.6.dp)
+            .background(Color(0xFF252729))
+    )
+}
 
 @Composable
 private fun FavoritesScreen(session: CloudSession, onBack: () -> Unit) {
