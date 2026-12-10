@@ -18,6 +18,11 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.onAwait
+import kotlinx.coroutines.selects.select
 import java.io.IOException
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -74,9 +79,29 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 internal object AppUpdatePolicy {
+    private const val CDN_MANIFEST_URL =
+        "https://cdn.jsdelivr.net/gh/lvbinbin85-spec/-lingchat-android@update-feed/xiaxiaoji-update.json"
+    private const val CDN_MIRROR_MANIFEST_URL =
+        "https://fastly.jsdelivr.net/gh/lvbinbin85-spec/-lingchat-android@update-feed/xiaxiaoji-update.json"
+    private const val GITHUB_RAW_MANIFEST_URL =
+        "https://raw.githubusercontent.com/lvbinbin85-spec/-lingchat-android/feature/one-to-one-only/xiaxiaoji-update.json"
+    private const val GITHUB_RELEASE_MANIFEST_URL =
+        "https://github.com/lvbinbin85-spec/-lingchat-android/releases/latest/download/xiaxiaoji-update.json"
+
     // GitHub's edge/network path can fail HTTP/2 SETTINGS negotiation on some devices.
     // Pin update traffic to HTTP/1.1 so discovery and APK downloads work consistently.
     fun updaterHttpProtocols(): List<Protocol> = listOf(Protocol.HTTP_1_1)
+
+    // Probe independent public routes. A unique query string also avoids stale CDN cache entries.
+    fun manifestSourceUrls(cacheBust: Long): List<String> {
+        val suffix = "?cacheBust=$cacheBust"
+        return listOf(
+            CDN_MANIFEST_URL + suffix,
+            CDN_MIRROR_MANIFEST_URL + suffix,
+            GITHUB_RAW_MANIFEST_URL + suffix,
+            GITHUB_RELEASE_MANIFEST_URL + suffix
+        )
+    }
 
     fun isNewer(installedVersionCode: Long, candidateVersionCode: Long): Boolean =
         candidateVersionCode > installedVersionCode
@@ -133,17 +158,17 @@ internal data class AppRelease(
 internal data class InstalledAppVersion(val versionName: String, val versionCode: Long)
 
 internal object AppUpdateManager {
-    private const val MANIFEST_URL = "https://raw.githubusercontent.com/lvbinbin85-spec/-lingchat-android/feature/one-to-one-only/xiaxiaoji-update.json"
-    private const val LATEST_RELEASE_API_URL = "https://api.github.com/repos/lvbinbin85-spec/-lingchat-android/releases/latest"
     private const val APK_MAX_BYTES = 250L * 1024L * 1024L
     private const val PREFS = "xia_xiao_ji_app_update"
     private val http = OkHttpClient.Builder()
         .protocols(AppUpdatePolicy.updaterHttpProtocols())
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .callTimeout(10, TimeUnit.MINUTES)
+        // The update manifest is under 1 KB; long waits and implicit retries only
+        // leave the UI spinning on networks that cannot reach a particular host.
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(3, TimeUnit.SECONDS)
+        .callTimeout(4, TimeUnit.SECONDS)
         .followRedirects(true)
-        .retryOnConnectionFailure(true)
+        .retryOnConnectionFailure(false)
         .build()
 
     @Suppress("DEPRECATION")
@@ -158,7 +183,7 @@ internal object AppUpdateManager {
         // Update discovery is public and independent of the signed-in app account.
         // Prefer the small raw manifest. If that host is unavailable on a device's
         // network, resolve the same manifest from the latest public release asset.
-        val json = getLatestManifest() ?: return@withContext null
+        val json = getLatestManifest()
         val release = AppRelease(
             packageName = json.getString("packageName"),
             versionName = json.getString("versionName"),
@@ -185,42 +210,42 @@ internal object AppUpdateManager {
         release
     }
 
-    private fun getLatestManifest(): JSONObject? {
-        var lastError: Exception? = null
-        val cacheBust = System.currentTimeMillis()
-
-        try {
-            getJson("$MANIFEST_URL?cacheBust=$cacheBust")?.let { return it }
-            lastError = IllegalStateException("主更新清单暂不可用（HTTP 404）")
-        } catch (error: Exception) {
-            lastError = error
-        }
-
-        try {
-            val releaseInfo = getJson("$LATEST_RELEASE_API_URL?cacheBust=$cacheBust")
-                ?: throw IllegalStateException("没有找到公开正式版")
-            val assets = releaseInfo.optJSONArray("assets")
-                ?: throw IllegalStateException("正式版没有公开安装包清单")
-            var manifestUrl: String? = null
-            for (index in 0 until assets.length()) {
-                val asset = assets.optJSONObject(index) ?: continue
-                if (asset.optString("name") == "xiaxiaoji-update.json") {
-                    manifestUrl = asset.optString("browser_download_url")
-                        .takeIf { it.startsWith("https://") }
-                    break
+    private suspend fun getLatestManifest(): JSONObject = coroutineScope {
+        val sources = AppUpdatePolicy.manifestSourceUrls(System.currentTimeMillis())
+        val pending = sources.map { url ->
+            async(Dispatchers.IO) {
+                try {
+                    Result.success(getJson(url))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
                 }
             }
-            val fallbackUrl = manifestUrl
-                ?: throw IllegalStateException("正式版缺少公开更新清单文件")
-            return getJson("$fallbackUrl?cacheBust=$cacheBust")
-                ?: throw IllegalStateException("正式版更新清单下载失败（HTTP 404）")
-        } catch (error: Exception) {
-            lastError = error
+        }.toMutableList()
+        val failures = mutableListOf<String>()
+
+        // Race the mirrors instead of waiting for a slow/unreachable host before
+        // trying the next one. The first valid public manifest wins.
+        while (pending.isNotEmpty()) {
+            val (completed, result) =
+                select<Pair<Deferred<Result<JSONObject?>>, Result<JSONObject?>>> {
+                    pending.forEach { request ->
+                        request.onAwait { value -> request to value }
+                    }
+                }
+            pending.remove(completed)
+            val manifest = result.getOrNull()
+            if (manifest != null) {
+                pending.forEach { it.cancel() }
+                return@coroutineScope manifest
+            }
+            failures += result.exceptionOrNull()?.message ?: "HTTP 404"
         }
 
         throw IllegalStateException(
-            "无法连接夏小集公开更新源，请检查网络后重试（${lastError?.message ?: "未知错误"}）",
-            lastError
+            "无法连接夏小集公开更新源（已同时检测 ${sources.size} 条线路：${failures.take(4).joinToString("；")}）",
+            null
         )
     }
 

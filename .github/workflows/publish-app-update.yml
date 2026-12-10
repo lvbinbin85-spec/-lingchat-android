@@ -209,20 +209,35 @@ jobs:
             xiaxiaoji-update.json
           fail_on_unmatched_files: true
 
-      - name: Publish manifest to public raw update feed
+      - name: Publish manifest to public raw update feed and CDN branch
         if: steps.signing.outputs.ready == 'true' && steps.firebase.outputs.ready == 'true' && steps.metadata.outputs.should_publish == 'true'
         shell: bash
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Keep the canonical raw feed current on the application branch.
           git add xiaxiaoji-update.json
           if git diff --cached --quiet; then
-            echo "Update manifest is already current."
-            exit 0
+            echo "Canonical update manifest is already current."
+          else
+            git commit -m "chore: publish update manifest for ${{ steps.metadata.outputs.version_name }}"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
-          git commit -m "chore: publish update manifest for ${{ steps.metadata.outputs.version_name }}"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+          # Mirror only the manifest to a stable branch served by jsDelivr.
+          cp xiaxiaoji-update.json "$RUNNER_TEMP/xiaxiaoji-update.json"
+          git fetch origin update-feed
+          git checkout -B update-feed origin/update-feed
+          cp "$RUNNER_TEMP/xiaxiaoji-update.json" xiaxiaoji-update.json
+          git add xiaxiaoji-update.json
+          if git diff --cached --quiet; then
+            echo "CDN update manifest is already current."
+          else
+            git commit -m "chore: sync CDN update feed for ${{ steps.metadata.outputs.version_name }}"
+            git push origin HEAD:update-feed
+          fi
 
       - name: Explain why official publishing was blocked
         if: steps.signing.outputs.ready != 'true' || steps.firebase.outputs.ready != 'true'

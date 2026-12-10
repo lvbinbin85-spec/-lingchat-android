@@ -13,6 +13,17 @@ class AppUpdatePolicyTest {
     }
 
     @Test
+    fun updateManifestUsesIndependentCdnAndGithubRoutes() {
+        val urls = AppUpdatePolicy.manifestSourceUrls(12345L)
+        assertEquals(4, urls.size)
+        assertTrue(urls[0].startsWith("https://cdn.jsdelivr.net/"))
+        assertTrue(urls[1].startsWith("https://fastly.jsdelivr.net/"))
+        assertTrue(urls[2].startsWith("https://raw.githubusercontent.com/"))
+        assertTrue(urls[3].startsWith("https://github.com/"))
+        assertTrue(urls.all { it.endsWith("cacheBust=12345") })
+    }
+
+    @Test
     fun resolveDeclaredTotalUsesManifestSizeWhenLengthHeaderIsMissing() {
         assertEquals(171L, AppUpdatePolicy.resolveDeclaredTotal(0L, -1L, null, 171L))
         assertEquals(171L, AppUpdatePolicy.resolveDeclaredTotal(100L, -1L, null, 171L))
