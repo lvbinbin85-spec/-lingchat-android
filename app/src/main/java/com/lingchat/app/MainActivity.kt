@@ -32,6 +32,9 @@ import okio.Buffer
 import okio.BufferedSink
 import okio.source
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.collect
 import android.content.Context
 import android.graphics.Bitmap
@@ -298,6 +301,23 @@ private data class MessageSearchResult(
 )
 private data class CloudFriend(val id: String, val identifier: String, val displayName: String, val remark: String? = null, val groupName: String = "我的好友", val specialCare: Boolean = false, val blocked: Boolean = false, val avatarUrl: String? = null)
 private data class CloudFriendRequest(val id: String, val sender: CloudFriend)
+
+private data class ContactsSnapshot(
+    val friends: List<CloudFriend>,
+    val requests: List<CloudFriendRequest>
+)
+
+private object ContactsSnapshotCache {
+    private val snapshots = mutableMapOf<String, ContactsSnapshot>()
+
+    @Synchronized
+    fun get(userId: String): ContactsSnapshot? = snapshots[userId]
+
+    @Synchronized
+    fun put(userId: String, friends: List<CloudFriend>, requests: List<CloudFriendRequest>) {
+        snapshots[userId] = ContactsSnapshot(friends.toList(), requests.toList())
+    }
+}
 private data class ActiveCall(
     val callId: String,
     val roomUrl: String = "",
@@ -2358,8 +2378,9 @@ private fun ContactsScreen(
     onOpenDetail: (String) -> Unit
 ) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var friends by remember { mutableStateOf(emptyList<CloudFriend>()) }
-    var requests by remember { mutableStateOf(emptyList<CloudFriendRequest>()) }
+    val cachedContacts = remember(session.userId) { ContactsSnapshotCache.get(session.userId) }
+    var friends by remember(session.userId) { mutableStateOf(cachedContacts?.friends.orEmpty()) }
+    var requests by remember(session.userId) { mutableStateOf(cachedContacts?.requests.orEmpty()) }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf(emptyList<CloudFriend>()) }
     var resultsNextCursor by remember { mutableStateOf<String?>(null) }
@@ -2427,6 +2448,10 @@ private fun ContactsScreen(
                 searching = false
             }
         }
+    }
+
+    LaunchedEffect(session.userId, friends, requests) {
+        ContactsSnapshotCache.put(session.userId, friends, requests)
     }
 
     LaunchedEffect(session.accessToken) {
@@ -6601,6 +6626,7 @@ private fun ProfileEditorScreen(
                         ?.takeIf { it.isNotBlank() && it != "null" } ?: uploadedAvatar
                     avatarUrl = savedAvatar
                     selectedAvatar = prepared.bitmap
+                    AvatarBitmapCache.put(AvatarBitmapCache.key(savedAvatar, session.accessToken), prepared.bitmap)
                     onSaved(displayName.trim(), bio.trim(), savedAvatar)
                     notice = "头像更换成功"
                 } catch (e: Exception) {
@@ -7469,6 +7495,76 @@ private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) 
     }
 }
 
+private object AvatarBitmapCache {
+    private val maxCacheKb = ((Runtime.getRuntime().maxMemory() / 1024L) / 12L)
+        .coerceIn(4L * 1024L, 24L * 1024L)
+        .toInt()
+
+    private val memory = object : android.util.LruCache<String, Bitmap>(maxCacheKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+    private val requestLocks = ConcurrentHashMap<String, Mutex>()
+
+    fun key(imageUrl: String?, accessToken: String?): String? {
+        if (imageUrl.isNullOrBlank()) return null
+        return "$imageUrl|${accessToken?.hashCode() ?: 0}"
+    }
+
+    fun get(key: String?): Bitmap? = key?.let(memory::get)
+
+    fun put(key: String?, bitmap: Bitmap): Bitmap {
+        if (key.isNullOrBlank() || bitmap.isRecycled) return bitmap
+        val maxEdge = 384
+        val largestSide = maxOf(bitmap.width, bitmap.height)
+        val cachedBitmap = if (largestSide > maxEdge) {
+            val scale = maxEdge.toFloat() / largestSide.toFloat()
+            runCatching {
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * scale).toInt().coerceAtLeast(1),
+                    (bitmap.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            }.getOrDefault(bitmap)
+        } else bitmap
+        memory.put(key, cachedBitmap)
+        return cachedBitmap
+    }
+
+    suspend fun load(key: String, imageUrl: String, accessToken: String?): Bitmap? {
+        memory.get(key)?.let { return it }
+        val lock = requestLocks.getOrPut(key) { Mutex() }
+        return try {
+            lock.withLock {
+                memory.get(key)?.let { return@withLock it }
+                val downloaded = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val connection = java.net.URL(imageUrl).openConnection() as java.net.HttpURLConnection
+                        try {
+                            connection.connectTimeout = 7000
+                            connection.readTimeout = 10000
+                            connection.useCaches = true
+                            connection.setRequestProperty("Accept", "image/*")
+                            if (!accessToken.isNullOrBlank()) {
+                                connection.setRequestProperty("Authorization", "Bearer $accessToken")
+                            }
+                            if (connection.responseCode !in 200..299) null
+                            else if (connection.contentLengthLong > 8L * 1024 * 1024) null
+                            else connection.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) }
+                        } finally {
+                            connection.disconnect()
+                        }
+                    }.getOrNull()
+                }
+                downloaded?.let { put(key, it) }
+            }
+        } finally {
+            if (!lock.isLocked) requestLocks.remove(key, lock)
+        }
+    }
+}
+
 @Composable
 private fun Avatar(
     text: String,
@@ -7478,26 +7574,18 @@ private fun Avatar(
     accessToken: String? = null,
     bitmapOverride: Bitmap? = null
 ) {
-    var remoteBitmap by remember(imageUrl, accessToken) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(imageUrl, accessToken) {
-        remoteBitmap = null
-        if (!imageUrl.isNullOrBlank()) {
-            remoteBitmap = withContext(Dispatchers.IO) {
-                runCatching {
-                    val connection = java.net.URL(imageUrl).openConnection() as java.net.HttpURLConnection
-                    try {
-                        connection.connectTimeout = 10000
-                        connection.readTimeout = 15000
-                        connection.setRequestProperty("Accept", "image/*")
-                        if (!accessToken.isNullOrBlank()) connection.setRequestProperty("Authorization", "Bearer $accessToken")
-                        if (connection.responseCode !in 200..299) null
-                        else if (connection.contentLengthLong > 8L * 1024 * 1024) null
-                        else connection.inputStream.use { android.graphics.BitmapFactory.decodeStream(it) }
-                    } finally {
-                        connection.disconnect()
-                    }
-                }.getOrNull()
-            }
+    val cacheKey = remember(imageUrl, accessToken) { AvatarBitmapCache.key(imageUrl, accessToken) }
+    var remoteBitmap by remember(cacheKey) {
+        mutableStateOf(AvatarBitmapCache.get(cacheKey))
+    }
+    LaunchedEffect(cacheKey, imageUrl, accessToken) {
+        val url = imageUrl
+        val key = cacheKey
+        if (url.isNullOrBlank() || key == null) {
+            remoteBitmap = null
+        } else {
+            val cached = AvatarBitmapCache.get(key)
+            remoteBitmap = cached ?: AvatarBitmapCache.load(key, url, accessToken)
         }
     }
     val bitmap = bitmapOverride ?: remoteBitmap
