@@ -3274,12 +3274,15 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
         val restored = decodeAiHistory(historyPrefs.getString(historyKey, null))
         mutableStateOf(restored.ifEmpty { welcomeMessages })
     }
-    LaunchedEffect(messages, draft, historyKey, draftKey) {
+    LaunchedEffect(messages, historyKey) {
         val historySnapshot = withContext(kotlinx.coroutines.Dispatchers.Default) { encodeAiHistory(messages) }
-        delay(250)
         withContext(kotlinx.coroutines.Dispatchers.IO) {
-            historyPrefs.edit().putString(historyKey, historySnapshot).putString(draftKey, draft).apply()
+            historyPrefs.edit().putString(historyKey, historySnapshot).apply()
         }
+    }
+    // Drafts are small; keep their in-memory preference update immediate so fast navigation cannot lose text.
+    SideEffect {
+        historyPrefs.edit().putString(draftKey, draft).apply()
     }
     Column(Modifier.fillMaxSize()) {
         TopBar("AI 助手", "新对话", onRight = {
@@ -3625,11 +3628,9 @@ private fun ChatScreen(
     var draft by remember(conversation.id, session.userId) {
         mutableStateOf(appPrefs.getString(chatDraftKey, "").orEmpty())
     }
-    LaunchedEffect(draft, chatDraftKey) {
-        delay(250)
-        withContext(kotlinx.coroutines.Dispatchers.IO) {
-            appPrefs.edit().putString(chatDraftKey, draft).apply()
-        }
+    // Draft writes are intentionally small and immediate; large history serialization stays off the UI thread.
+    SideEffect {
+        appPrefs.edit().putString(chatDraftKey, draft).apply()
     }
     var showEmojiPanel by remember(conversation.id) { mutableStateOf(false) }
     var showChatSettingsDialog by remember(conversation.id) { mutableStateOf(false) }
