@@ -2,7 +2,6 @@ package com.lingchat.app
 
 import android.content.Context
 import android.content.Intent
-import android.view.SurfaceHolder
 import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.os.Build
@@ -65,10 +64,11 @@ import livekit.org.webrtc.StatsObserver
 import livekit.org.webrtc.StatsReport
 import livekit.org.webrtc.SdpObserver
 import livekit.org.webrtc.SessionDescription
-import livekit.org.webrtc.SurfaceViewRenderer
+import io.livekit.android.renderer.TextureViewRenderer
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.SurfaceTextureHelper
 import livekit.org.webrtc.VideoFrame
+import livekit.org.webrtc.CapturerObserver
 import livekit.org.webrtc.VideoSink
 import livekit.org.webrtc.VideoTrack
 import livekit.org.webrtc.audio.JavaAudioDeviceModule
@@ -134,7 +134,10 @@ internal class P2pCallClient(
     private val localFrameMonitor = object : VideoSink {
         override fun onFrame(frame: VideoFrame) {
             val count = localCameraFrames.incrementAndGet()
-            if (count == 1L) publishState("本机摄像头开始输出视频帧")
+            if (count == 1L) {
+                mainHandler.removeCallbacks(cameraCaptureWatchdog)
+                publishState("本机摄像头已输出第一帧，正在发送视频")
+            }
             if (count == 30L || count == 90L) {
                 val diagnostic = describeVideoFrame(frame)
                 mainHandler.post { if (!closed) onLocalVideoDiagnostic(diagnostic) }
@@ -144,11 +147,16 @@ internal class P2pCallClient(
     private val remoteFrameMonitor = object : VideoSink {
         override fun onFrame(frame: VideoFrame) {
             val count = remoteVideoFrames.incrementAndGet()
-            if (count == 1L) publishState("已收到对方视频帧")
+            if (count == 1L) publishState("已收到对方视频解码帧")
             if (count == 30L || count == 90L) {
                 val diagnostic = describeVideoFrame(frame)
                 mainHandler.post { if (!closed) onRemoteVideoDiagnostic(diagnostic) }
             }
+        }
+    }
+    private val cameraCaptureWatchdog = Runnable {
+        if (!closed && isVideo && localCameraFrames.get() == 0L) {
+            publishState("摄像头权限已通过、采集器已启动，但 8 秒内没有输出视频帧；请检查系统摄像头开关、相机占用和设备相机兼容性")
         }
     }
 
@@ -338,12 +346,35 @@ internal class P2pCallClient(
                     continue
                 }
                 try {
-                    capturer.initialize(helper, appContext, source.capturerObserver)
+                    val upstreamObserver = source.capturerObserver
+                    val captureObserver = object : CapturerObserver {
+                        override fun onCapturerStarted(success: Boolean) {
+                            upstreamObserver.onCapturerStarted(success)
+                            publishState(
+                                if (success) "Android 摄像头采集器已成功启动，正在等待首帧…"
+                                else "Android 摄像头采集器启动失败；请检查系统摄像头权限和相机隐私开关"
+                            )
+                        }
+
+                        override fun onCapturerStopped() {
+                            upstreamObserver.onCapturerStopped()
+                            publishState("Android 摄像头采集器已停止")
+                        }
+
+                        override fun onFrameCaptured(frame: VideoFrame) {
+                            upstreamObserver.onFrameCaptured(frame)
+                        }
+                    }
+                    capturer.initialize(helper, appContext, captureObserver)
                     capturer.startCapture(640, 480, 24)
                     cameraCapturer = capturer
                     textureHelper = helper
                     mainHandler.post { if (!closed) onLocalVideo(track) }
-                    publishState("摄像头已启动，正在采集画面…")
+                    mainHandler.removeCallbacks(cameraCaptureWatchdog)
+                    mainHandler.postDelayed(cameraCaptureWatchdog, 8_000L)
+                    publishState(
+                        "已打开${if (enumerator.isFrontFacing(name)) "前置" else "后置"}摄像头（${name}），等待实际画面帧…"
+                    )
                     return
                 } catch (error: Exception) {
                     lastCameraError = error.message ?: error.javaClass.simpleName
@@ -681,9 +712,9 @@ internal class P2pCallClient(
                                 remoteVideoFrames.get() == 0L ->
                                     "视频诊断：对方视频已解码，但渲染器尚未收到可显示帧"
                                 !remoteRendererDisplayed.get() ->
-                                    "视频诊断：对方视频帧已到达，但远端 SurfaceView 尚未完成首帧绘制"
+                                    "视频诊断：对方视频帧已到达，但远端 TextureView 尚未完成首帧绘制"
                                 !localRendererDisplayed.get() ->
-                                    "视频诊断：对方画面已显示，但本机预览 SurfaceView 尚未完成首帧绘制"
+                                    "视频诊断：对方画面已显示，但本机预览 TextureView 尚未完成首帧绘制"
                                 else ->
                                     "视频诊断：本机和对方画面均已实际刷新到显示表面"
                             }
@@ -738,6 +769,7 @@ internal class P2pCallClient(
         videoStatsMonitoring = false
         mainHandler.removeCallbacks(audioStatsPoll)
         mainHandler.removeCallbacks(videoStatsPoll)
+        mainHandler.removeCallbacks(cameraCaptureWatchdog)
         monitoredRemoteVideo?.removeSink(remoteFrameMonitor)
         monitoredRemoteVideo = null
         localTrack?.removeSink(localFrameMonitor)
@@ -1034,50 +1066,52 @@ private fun WebRtcVideoSurface(
     val latestFirstFrameCallback = rememberUpdatedState(onFirstFrameRendered)
     val latestRendererStateCallback = rememberUpdatedState(onRendererState)
     val latestFrameDisplayedCallback = rememberUpdatedState(onFrameActuallyDisplayed)
-    var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
     val scalingType = if (mirror) RendererCommon.ScalingType.SCALE_ASPECT_FIT
         else RendererCommon.ScalingType.SCALE_ASPECT_FILL
 
     AndroidView(
         factory = { viewContext ->
-            object : SurfaceViewRenderer(viewContext) {
-                override fun surfaceCreated(holder: SurfaceHolder) {
-                    super.surfaceCreated(holder)
+            val surfaceFrameReported = AtomicBoolean(false)
+            object : TextureViewRenderer(viewContext) {
+                override fun onSurfaceTextureAvailable(
+                    surface: SurfaceTexture,
+                    width: Int,
+                    height: Int
+                ) {
+                    super.onSurfaceTextureAvailable(surface, width, height)
                     mainHandler.post {
                         latestRendererStateCallback.value?.invoke(
-                            (if (isLocal) "本机预览" else "对方画面") + " Surface 已创建"
+                            (if (isLocal) "本机预览" else "对方画面") +
+                                " TextureView 表面已就绪 \${width}×\${height}"
                         )
                     }
                 }
 
-                override fun surfaceChanged(
-                    holder: SurfaceHolder,
-                    format: Int,
-                    width: Int,
-                    height: Int
-                ) {
-                    super.surfaceChanged(holder, format, width, height)
-                    mainHandler.post {
-                        latestRendererStateCallback.value?.invoke(
-                            (if (isLocal) "本机预览" else "对方画面") +
-                                " Surface 尺寸 ${width}×${height}"
-                        )
+                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                    super.onSurfaceTextureUpdated(surface)
+                    if (surfaceFrameReported.compareAndSet(false, true)) {
+                        mainHandler.post {
+                            latestRendererStateCallback.value?.invoke(
+                                if (isLocal) "本机预览第一帧已刷新到 TextureView"
+                                else "对方画面第一帧已刷新到 TextureView"
+                            )
+                            latestFrameDisplayedCallback.value?.invoke()
+                        }
                     }
                 }
             }.apply {
-                // The local preview is a picture-in-picture surface. Place it above the
-                // main remote SurfaceView, but keep it below the app window controls.
-                // This must be set before the SurfaceView is attached to the window.
-                if (isLocal) setZOrderMediaOverlay(true)
+                // TextureView participates in the normal Compose/window composition order.
+                // This avoids two independently-z-ordered SurfaceViews covering each other.
+                isOpaque = true
                 init(eglContext, object : RendererCommon.RendererEvents {
                     override fun onFirstFrameRendered() {
                         mainHandler.post {
                             latestRendererStateCallback.value?.invoke(
-                                if (isLocal) "本机预览已完成 Surface 首帧绘制"
-                                else "对方画面已完成 Surface 首帧绘制"
+                                if (isLocal) "本机摄像头首帧已完成 EGL 绘制，等待 TextureView 刷新"
+                                else "对方视频首帧已完成 EGL 绘制，等待 TextureView 刷新"
                             )
                             latestFirstFrameCallback.value?.invoke()
-                            latestFrameDisplayedCallback.value?.invoke()
                         }
                     }
 
@@ -1089,7 +1123,7 @@ private fun WebRtcVideoSurface(
                         mainHandler.post {
                             latestRendererStateCallback.value?.invoke(
                                 (if (isLocal) "本机预览" else "对方画面") +
-                                    "收到 ${videoWidth}×${videoHeight} 帧，正在绘制"
+                                    "已收到 \${videoWidth}×\${videoHeight} 帧，正在渲染"
                             )
                         }
                     }
@@ -1100,6 +1134,7 @@ private fun WebRtcVideoSurface(
             }
         },
         update = { view ->
+            view.isOpaque = true
             view.setMirror(mirror)
             view.setScalingType(scalingType)
         },
@@ -1111,7 +1146,7 @@ private fun WebRtcVideoSurface(
         val currentRenderer = renderer
         if (currentTrack != null && currentRenderer != null) {
             currentTrack.addSink(currentRenderer)
-            latestRendererStateCallback.value?.invoke("渲染器已连接视频轨道")
+            latestRendererStateCallback.value?.invoke("TextureView 渲染器已连接视频轨道")
         }
         onDispose {
             if (currentTrack != null && currentRenderer != null) {
