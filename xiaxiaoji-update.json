@@ -1,12 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.34",
-  "versionCode": 53,
+  "versionName": "0.9.35",
+  "versionCode": 54,
   "apkSizeBytes": 171761829,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T18:52:22Z",
-  "notes": "- 检查更新改为同时探测 jsDelivr 双 CDN、GitHub 原始清单和正式版附件，任一可用线路成功即可返回，不再逐个等待 GitHub 主线路超时。\n- 更新清单请求采用短连接、读取与整体超时，并关闭隐式重试；无法连接时会更快结束检查并显示各线路错误摘要。\n- 正式发布流程将清单同步到独立 update-feed 分支，供 CDN 获取；检查更新继续独立于登录账号。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.34-53/xiaxiaoji-release.apk",
-  "sha256": "2a2e1fb551906f01047d17cec657bfb474bb1d629bc061a3bf65e58cb02e45aa",
+  "releasedAt": "2026-12-10T18:59:47Z",
+  "notes": "- 修复更新检查中首条线路成功后，其他阻塞请求仍可能拖慢页面结束加载的问题；更新源改用可取消的异步 HTTP 请求，优先线路成功后立即取消其他线路连接。\n- 为整次检查增加 6 秒兜底超时；网络不可达时显示明确超时提示，不再无限等待。\n- 保留四条公开更新线路并发探测、登录账号无关的统一版本清单，以及 APK 哈希和发布签名校验。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.35-54/xiaxiaoji-release.apk",
+  "sha256": "791351502baca71b737d0b94198fea7db076d9530691c141a1aa1b6001459312",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
