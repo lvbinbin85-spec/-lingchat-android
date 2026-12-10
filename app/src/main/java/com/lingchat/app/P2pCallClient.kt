@@ -1049,7 +1049,8 @@ private fun WebRtcVideoSurface(
                     super.onSurfaceTextureAvailable(surface, width, height)
                     mainHandler.post {
                         latestRendererStateCallback.value?.invoke(
-                            "显示表面已就绪 ${width}×${height}"
+                            (if (isLocal) "本机预览" else "对方画面") +
+                                "显示表面已就绪 ${width}×${height}"
                         )
                     }
                 }
@@ -1059,7 +1060,8 @@ private fun WebRtcVideoSurface(
                     if (surfaceFrameReported.compareAndSet(false, true)) {
                         mainHandler.post {
                             latestRendererStateCallback.value?.invoke(
-                                "画面已刷新到 TextureView 显示表面"
+                                if (isLocal) "本机预览画面已刷新到 TextureView 显示表面"
+                                else "对方画面已刷新到 TextureView 显示表面"
                             )
                             latestFrameDisplayedCallback.value?.invoke()
                         }
@@ -1104,7 +1106,6 @@ private fun WebRtcVideoSurface(
         val currentTrack = track
         val currentRenderer = renderer
         if (currentTrack != null && currentRenderer != null) {
-            currentTrack.setEnabled(true)
             currentTrack.addSink(currentRenderer)
             latestRendererStateCallback.value?.invoke("渲染器已连接视频轨道")
         }
