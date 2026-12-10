@@ -1,12 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.35",
-  "versionCode": 54,
-  "apkSizeBytes": 171761829,
+  "versionName": "0.9.36",
+  "versionCode": 55,
+  "apkSizeBytes": 171761885,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T18:59:47Z",
-  "notes": "- 修复更新检查中首条线路成功后，其他阻塞请求仍可能拖慢页面结束加载的问题；更新源改用可取消的异步 HTTP 请求，优先线路成功后立即取消其他线路连接。\n- 为整次检查增加 6 秒兜底超时；网络不可达时显示明确超时提示，不再无限等待。\n- 保留四条公开更新线路并发探测、登录账号无关的统一版本清单，以及 APK 哈希和发布签名校验。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.35-54/xiaxiaoji-release.apk",
-  "sha256": "791351502baca71b737d0b94198fea7db076d9530691c141a1aa1b6001459312",
+  "releasedAt": "2026-12-10T19:15:29Z",
+  "notes": "- 修复不同 Android 设备上传图片、视频和头像时可能因对象存储预签名 Content-Type 请求头不一致而返回 HTTP 403 的兼容问题；保留服务器端文件大小约束，上传请求仍会携带真实 MIME 类型。\n- 后台聊天消息同时发送 Android 系统通知载荷和数据载荷；应用在前台仍由消息服务显示通知，退到后台或进程被回收时由系统通知栏负责展示。\n- 应用启动时提前创建聊天、来电和流量预警通知渠道，并修复新消息通知开关读取账号偏好时使用了错误的账号标识键。\n- 系统通知点击后可携带会话编号打开对应聊天；每台设备仍需完成本机推送登记并允许系统通知。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.36-55/xiaxiaoji-release.apk",
+  "sha256": "d87ae1bfeaa5e80b59641d1a548b9c471da5a174caaf1815762a5ead025a7d72",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
