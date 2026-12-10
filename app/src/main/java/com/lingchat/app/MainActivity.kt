@@ -931,6 +931,7 @@ private fun XiaXiaoJiApp() {
         var foreground = appLifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
         val pushPrefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
         var reconnectDelay = 1000L
+        var skipNextSocketOpenRefresh = true
         var reconnectScheduled = false
         var pushRegistrationInFlight = false
         var currentSocket: WebSocket? = null
@@ -996,7 +997,12 @@ private fun XiaXiaoJiApp() {
                     handler.post {
                         if (!disposed && foreground) {
                             realtimeEvents.tryEmit(JSONObject().put("type", "connection.ready").toString())
-                            scope.launch { refreshIncomingCalls() }
+                            val shouldCatchUpConversations = !skipNextSocketOpenRefresh
+                            skipNextSocketOpenRefresh = false
+                            scope.launch {
+                                if (shouldCatchUpConversations) refreshCloudConversations()
+                                refreshIncomingCalls()
+                            }
                         }
                     }
                 }
@@ -1019,6 +1025,7 @@ private fun XiaXiaoJiApp() {
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     foreground = true
+                    skipNextSocketOpenRefresh = true
                     pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, true).apply()
                     registerPushDevice()
                     scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
