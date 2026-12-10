@@ -357,6 +357,24 @@ jobs:
             -H "Authorization: Bearer $FIRST_TOKEN")
           test "$avatar_status" = "503"
           jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/avatar-response.json
+      - name: Smoke test avatar-only update while profile fields are independent
+        run: |
+          set -euo pipefail
+          avatar_url="https://127.0.0.1/v1/users/$FIRST_ID/avatar?key=users/$FIRST_ID/ci-avatar-only.jpg"
+          curl --fail --silent --show-error -X PATCH http://127.0.0.1:8080/v1/me/avatar \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg url "$avatar_url" '{avatarUrl:$url}')" \
+            | jq -e --arg avatar "$avatar_url" '.user.avatarUrl == $avatar'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/me \
+            -H "Authorization: Bearer $FIRST_TOKEN" \
+            | jq -e --arg avatar "$avatar_url" '.user.avatarUrl == $avatar and .user.displayName == "测试用户甲" and .user.bio == ""'
+          other_user_url="https://127.0.0.1/v1/users/$SECOND_ID/avatar?key=users/$SECOND_ID/other-user.jpg"
+          ownership_status=$(curl --silent --show-error -o /tmp/avatar-ownership.json -w "%{http_code}" \
+            -X PATCH http://127.0.0.1:8080/v1/me/avatar \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg url "$other_user_url" '{avatarUrl:$url}')")
+          test "$ownership_status" = "400"
+          jq -e '.error == "AVATAR_OWNERSHIP_REQUIRED"' /tmp/avatar-ownership.json
       - name: Verify service capability flags reflect missing credentials
         run: |
           set -euo pipefail

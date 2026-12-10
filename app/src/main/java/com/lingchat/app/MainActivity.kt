@@ -6812,6 +6812,7 @@ private fun ProfileEditorScreen(
     var gender by remember(session.userId) { mutableStateOf("") }
     var region by remember(session.userId) { mutableStateOf("") }
     var avatarUrl by remember(session.userId) { mutableStateOf(session.avatarUrl) }
+    var avatarChangedLocally by remember(session.userId) { mutableStateOf(false) }
     var selectedAvatar by remember { mutableStateOf<Bitmap?>(null) }
     var loading by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
@@ -6834,17 +6835,19 @@ private fun ProfileEditorScreen(
                     val uploadedAvatar = API_BASE_URL + "/v1/users/" + session.userId + "/avatar?key=" +
                         java.net.URLEncoder.encode(key, "UTF-8")
                     val updatedProfile = cloudRequest(
-                        "/v1/me",
+                        "/v1/me/avatar",
                         session.accessToken,
                         "PATCH",
-                        JSONObject()
-                            .put("displayName", displayName.trim())
-                            .put("bio", bio.trim())
-                            .put("gender", gender)
-                            .put("region", region)
-                            .put("avatarUrl", uploadedAvatar)
+                        JSONObject().put("avatarUrl", uploadedAvatar)
                     )
                     val savedUser = updatedProfile.optJSONObject("user")
+                    avatarChangedLocally = true
+                    savedUser?.let { user ->
+                        displayName = user.optString("displayName", displayName)
+                        bio = user.optString("bio", bio)
+                        gender = user.optString("gender", gender)
+                        region = user.optString("region", region)
+                    }
                     val savedAvatar = savedUser?.optString("avatarUrl")
                         ?.takeIf { it.isNotBlank() && it != "null" } ?: uploadedAvatar
                     avatarUrl = savedAvatar
@@ -6876,7 +6879,9 @@ private fun ProfileEditorScreen(
                 bio = data.optString("bio", session.bio)
                 gender = data.optString("gender")
                 region = data.optString("region")
-                avatarUrl = data.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
+                if (!avatarChangedLocally) {
+                    avatarUrl = data.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
+                }
             }
         } catch (e: Exception) {
             notice = e.message ?: "资料加载失败"
@@ -6940,7 +6945,7 @@ private fun ProfileEditorScreen(
                     title = "头像",
                     minHeight = 82.dp,
                     onClick = {
-                        if (!loading && !uploadingAvatar && !saving) {
+                        if (!uploadingAvatar && !saving) {
                             avatarPicker.launch(
                                 androidx.activity.result.PickVisualMediaRequest(
                                     ActivityResultContracts.PickVisualMedia.ImageOnly

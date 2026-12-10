@@ -2913,6 +2913,43 @@ app.patch("/v1/me", async (request, reply) => {
   return { user };
 });
 
+app.patch("/v1/me/avatar", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = z.object({ avatarUrl: z.string().url().max(2048) }).safeParse(request.body);
+  if (!parsed.success) {
+    return reply.code(400).send({ error: "INVALID_AVATAR_URL", message: "头像地址无效，请重新上传。" });
+  }
+
+  let avatar: URL;
+  try {
+    avatar = new URL(parsed.data.avatarUrl);
+  } catch {
+    return reply.code(400).send({ error: "INVALID_AVATAR_URL" });
+  }
+
+  // Only permit this account's own API avatar endpoint and storage prefix.
+  const expectedPath = `/v1/users/${userId}/avatar`;
+  const key = avatar.searchParams.get("key");
+  if (
+    avatar.protocol !== "https:" ||
+    avatar.hostname !== request.hostname ||
+    avatar.pathname !== expectedPath ||
+    !key ||
+    !key.startsWith(`users/${userId}/`) ||
+    key.includes("..")
+  ) {
+    return reply.code(400).send({ error: "AVATAR_OWNERSHIP_REQUIRED", message: "只能保存当前账号自己上传的头像。" });
+  }
+
+  const user = await prisma.user.update({
+    where: { id: userId },
+    data: { avatarUrl: avatar.toString() },
+    select: { id: true, identifier: true, displayName: true, bio: true, gender: true, region: true, avatarUrl: true, createdAt: true }
+  });
+  return { user };
+});
+
 app.patch("/v1/friends/:friendId/profile", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
