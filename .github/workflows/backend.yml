@@ -312,6 +312,14 @@ jobs:
           jq -e '.error == "DIRECT_MESSAGE_BLOCKED"' /tmp/blocked-message.json
           curl --fail --silent --show-error -X PATCH "http://127.0.0.1:8080/v1/friends/$SECOND_ID/profile" \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"blocked":false}' > /dev/null
+      - name: Smoke test profile gender and region persistence
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error -X PATCH http://127.0.0.1:8080/v1/me \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d '{"gender":"女","region":"新加坡 中央区"}' | jq -e '.user.gender == "女" and .user.region == "新加坡 中央区"'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/me \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.user.gender == "女" and .user.region == "新加坡 中央区"'
       - name: Smoke test profile avatar metadata and protected avatar route
         run: |
           set -euo pipefail

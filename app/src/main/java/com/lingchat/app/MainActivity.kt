@@ -274,6 +274,19 @@ private fun formatConversationTime(timestampMillis: Long): String {
             .format(java.util.Date(timestampMillis))
     }
 }
+private fun isTransientPushTransportError(detail: String?): Boolean {
+    val message = detail?.lowercase(Locale.ROOT).orEmpty()
+    return listOf(
+        "timeout",
+        "timed out",
+        "failed to connect",
+        "connection reset",
+        "connection refused",
+        "unable to resolve host",
+        "network is unreachable"
+    ).any(message::contains)
+}
+
 private data class MessageSearchResult(
     val messageId: String,
     val content: String,
@@ -888,7 +901,7 @@ private fun XiaXiaoJiApp() {
                             val message = "后台来电提醒登记失败：${detail ?: "请检查 Firebase 配置"}"
                             prefs.edit().putString(PushNotifications.registrationStatusKey(signedIn.userId), message).apply()
                             syncMessage = message
-                            callNotice = message
+                            if (!isTransientPushTransportError(detail)) callNotice = message
                         }
                         !notificationsAllowed -> {
                             val message = "设备已登记，但系统通知权限未开启，请允许夏小集发送通知"
@@ -6052,6 +6065,8 @@ private fun ProfileEditorScreen(
     val context = LocalContext.current
     var displayName by remember(session.userId) { mutableStateOf(session.displayName) }
     var bio by remember(session.userId) { mutableStateOf(session.bio) }
+    var gender by remember(session.userId) { mutableStateOf("") }
+    var region by remember(session.userId) { mutableStateOf("") }
     var avatarUrl by remember(session.userId) { mutableStateOf(session.avatarUrl) }
     var selectedAvatar by remember { mutableStateOf<Bitmap?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -6103,6 +6118,8 @@ private fun ProfileEditorScreen(
                         JSONObject()
                             .put("displayName", displayName.trim())
                             .put("bio", bio.trim())
+                            .put("gender", gender)
+                            .put("region", region)
                             .put("avatarUrl", uploadedAvatar)
                     )
                     val savedUser = updatedProfile.optJSONObject("user")
@@ -6127,6 +6144,8 @@ private fun ProfileEditorScreen(
             if (data != null) {
                 displayName = data.optString("displayName", session.displayName)
                 bio = data.optString("bio", session.bio)
+                gender = data.optString("gender")
+                region = data.optString("region")
                 avatarUrl = data.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
             }
         } catch (e: Exception) {
@@ -6144,12 +6163,16 @@ private fun ProfileEditorScreen(
     fun saveEditedField() {
         val field = editDialog ?: return
         val value = editValue.trim()
-        if (value.isBlank()) {
+        if (value.isBlank() && field !in setOf("地区", "性别")) {
             notice = if (field == "名字") "名字不能为空" else "个性签名不能为空"
             return
         }
         val nextName = if (field == "名字") value.take(32) else displayName
         val nextBio = if (field == "签名") value.take(300) else bio
+        val nextGender = if (field == "性别") {
+            if (value == "未设置") "" else value
+        } else gender
+        val nextRegion = if (field == "地区") value.take(80) else region
         saving = true
         scope.launch {
             try {
@@ -6160,13 +6183,17 @@ private fun ProfileEditorScreen(
                     JSONObject()
                         .put("displayName", nextName)
                         .put("bio", nextBio)
+                        .put("gender", nextGender)
+                        .put("region", nextRegion)
                         .put("avatarUrl", avatarUrl ?: JSONObject.NULL)
                 )
                 displayName = nextName
                 bio = nextBio
+                gender = nextGender
+                region = nextRegion
                 onSaved(nextName, nextBio, avatarUrl)
                 editDialog = null
-                notice = "资料已保存"
+                notice = "${field}已保存"
             } catch (e: Exception) {
                 notice = e.message ?: "保存失败"
             } finally {
@@ -6203,11 +6230,19 @@ private fun ProfileEditorScreen(
                     onClick = { openEditor("名字", displayName) }
                 )
                 ProfileInfoDivider()
-                ProfileInfoRow(title = "性别", value = "未设置")
+                ProfileInfoRow(
+                    title = "性别",
+                    value = gender.ifBlank { "未设置" },
+                    onClick = { openEditor("性别", gender.ifBlank { "未设置" }) }
+                )
                 ProfileInfoDivider()
-                ProfileInfoRow(title = "地区", value = "未设置")
+                ProfileInfoRow(
+                    title = "地区",
+                    value = region.ifBlank { "未设置" },
+                    onClick = { openEditor("地区", region) }
+                )
                 ProfileInfoDivider()
-                ProfileInfoRow(title = "微信号", value = session.identifier)
+                ProfileInfoRow(title = "夏小集号", value = session.identifier)
                 ProfileInfoDivider()
                 ProfileInfoRow(
                     title = "我的二维码",
@@ -6257,15 +6292,51 @@ private fun ProfileEditorScreen(
             onDismissRequest = { if (!saving) editDialog = null },
             title = { Text("修改" + editDialog.orEmpty()) },
             text = {
-                OutlinedTextField(
-                    value = editValue,
-                    onValueChange = { editValue = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = editDialog == "名字",
-                    maxLines = if (editDialog == "名字") 1 else 5,
-                    enabled = !saving,
-                    placeholder = { Text(if (editDialog == "名字") "请输入名字" else "写一句个性签名") }
-                )
+                if (editDialog == "性别") {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        listOf("男", "女", "其他", "未设置").forEach { option ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable(enabled = !saving) { editValue = option }
+                                    .padding(vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = editValue == option,
+                                    onClick = { editValue = option },
+                                    enabled = !saving
+                                )
+                                Text(option, color = Ink, fontSize = 14.sp)
+                            }
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = editValue,
+                        onValueChange = {
+                            editValue = it.take(
+                                when (editDialog) {
+                                    "名字" -> 32
+                                    "地区" -> 80
+                                    else -> 300
+                                }
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = editDialog != "签名",
+                        maxLines = if (editDialog == "签名") 5 else 1,
+                        enabled = !saving,
+                        placeholder = {
+                            Text(
+                                when (editDialog) {
+                                    "名字" -> "请输入名字"
+                                    "地区" -> "例如：新加坡 中央区"
+                                    else -> "写一句个性签名"
+                                }
+                            )
+                        }
+                    )
+                }
             },
             confirmButton = {
                 TextButton(enabled = !saving, onClick = { saveEditedField() }) {

@@ -1087,12 +1087,14 @@ const wsMessageSchema = z.object({
   content: z.string().trim().min(1).max(10000)
 });
 
-function publicUser(user: { id: string; identifier: string; displayName: string; bio: string; avatarUrl: string | null; createdAt: Date }) {
+function publicUser(user: { id: string; identifier: string; displayName: string; bio: string; gender: string; region: string; avatarUrl: string | null; createdAt: Date }) {
   return {
     id: user.id,
     identifier: user.identifier,
     displayName: user.displayName,
     bio: user.bio,
+    gender: user.gender,
+    region: user.region,
     avatarUrl: user.avatarUrl,
     createdAt: user.createdAt
   };
@@ -2751,6 +2753,8 @@ app.get("/v1/realtime", { websocket: true }, (socket, request) => {
 const profileUpdateSchema = z.object({
   displayName: z.string().trim().min(1).max(32).optional(),
   bio: z.string().trim().max(300).optional(),
+  gender: z.enum(["", "男", "女", "其他"]).optional(),
+  region: z.string().trim().max(80).optional(),
   avatarUrl: z.string().url().max(2048).nullable().optional()
 }).refine((value) => Object.keys(value).length > 0);
 const friendProfileSchema = z.object({
@@ -2780,7 +2784,7 @@ app.patch("/v1/me", async (request, reply) => {
   const user = await prisma.user.update({
     where: { id: userId },
     data: parsed.data,
-    select: { id: true, identifier: true, displayName: true, bio: true, avatarUrl: true, createdAt: true }
+    select: { id: true, identifier: true, displayName: true, bio: true, gender: true, region: true, avatarUrl: true, createdAt: true }
   });
   return { user };
 });

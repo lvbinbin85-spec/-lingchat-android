@@ -30,6 +30,20 @@ private const val PUSH_PREFS = "xia_xiao_ji_local"
 private const val PUSH_TOKEN_KEY = "fcm_device_token"
 private const val CALL_CHANNEL_ID = "incoming_calls"
 private const val MESSAGE_CHANNEL_ID = "chat_messages"
+private const val DEVICE_CONNECT_TIMEOUT_MS = 30000
+private const val DEVICE_READ_TIMEOUT_MS = 60000
+
+private fun deviceRetryDelayMs(
+    connection: HttpURLConnection?,
+    attempt: Int,
+    responseBody: String? = null
+): Long {
+    val retryAfterHeader = connection?.getHeaderField("Retry-After")?.toLongOrNull()
+    val retryAfterBody = Regex("retry in\\s+(\\d+)\\s+seconds", RegexOption.IGNORE_CASE)
+        .find(responseBody.orEmpty())?.groupValues?.getOrNull(1)?.toLongOrNull()
+    return ((retryAfterHeader ?: retryAfterBody)?.times(1000L) ?: (1000L shl attempt))
+        .coerceIn(1000L, 30000L)
+}
 
 private val deviceRegistrationExecutor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "xiaxiaoji-device-registration").apply { isDaemon = true }
@@ -43,7 +57,7 @@ object PushNotifications {
     fun registrationStatusKey(userId: String): String = "${PREF_DEVICE_REGISTRATION_STATUS}_$userId"
 
     private const val TOKEN_MAX_ATTEMPTS = 4
-    private const val REQUEST_MAX_ATTEMPTS = 3
+    private const val REQUEST_MAX_ATTEMPTS = 4
 
     fun registerCurrentToken(
         context: Context,
@@ -153,12 +167,13 @@ object PushNotifications {
             var detail: String? = "服务器暂时无法核验本机登记状态"
             for (attempt in 0 until REQUEST_MAX_ATTEMPTS) {
                 var retryable = false
+                var retryDelayMs = 1000L shl attempt
                 var connection: HttpURLConnection? = null
                 try {
                     connection = URL("$PUSH_API_BASE/v1/push/devices/verify").openConnection() as HttpURLConnection
                     connection.requestMethod = "POST"
-                    connection.connectTimeout = 10000
-                    connection.readTimeout = 10000
+                    connection.connectTimeout = DEVICE_CONNECT_TIMEOUT_MS
+                    connection.readTimeout = DEVICE_READ_TIMEOUT_MS
                     connection.setRequestProperty("Authorization", "Bearer $accessToken")
                     connection.setRequestProperty("Content-Type", "application/json")
                     connection.doOutput = true
@@ -179,6 +194,7 @@ object PushNotifications {
                         (connection.errorStream ?: connection.inputStream).bufferedReader(Charsets.UTF_8).use { it.readText() }
                     }.getOrNull()?.take(240)
                     retryable = code == 408 || code == 429 || code in 500..599
+                    retryDelayMs = deviceRetryDelayMs(connection, attempt, responseBody)
                     detail = "服务器核验失败（HTTP $code）" + if (responseBody.isNullOrBlank()) "" else "：$responseBody"
                 } catch (error: Exception) {
                     retryable = true
@@ -188,7 +204,7 @@ object PushNotifications {
                 }
                 if (!retryable || attempt + 1 >= REQUEST_MAX_ATTEMPTS) break
                 try {
-                    Thread.sleep(500L shl attempt)
+                    Thread.sleep(retryDelayMs)
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     break
@@ -221,12 +237,13 @@ object PushNotifications {
             var result: Pair<Boolean, String?> = false to "设备登记请求未完成"
             for (attempt in 0 until REQUEST_MAX_ATTEMPTS) {
                 var retryable = false
+                var retryDelayMs = 1000L shl attempt
                 var connection: HttpURLConnection? = null
                 try {
                     connection = URL("$PUSH_API_BASE/v1/push/devices").openConnection() as HttpURLConnection
                     connection.requestMethod = method
-                    connection.connectTimeout = 10000
-                    connection.readTimeout = 10000
+                    connection.connectTimeout = DEVICE_CONNECT_TIMEOUT_MS
+                    connection.readTimeout = DEVICE_READ_TIMEOUT_MS
                     connection.setRequestProperty("Authorization", "Bearer $accessToken")
                     connection.setRequestProperty("Content-Type", "application/json")
                     connection.doOutput = true
@@ -243,6 +260,7 @@ object PushNotifications {
                             .bufferedReader(Charsets.UTF_8).use { it.readText() }
                     }.getOrNull()?.take(240)
                     retryable = code == 408 || code == 429 || code in 500..599
+                    retryDelayMs = deviceRetryDelayMs(connection, attempt, detail)
                     result = false to (
                         "服务器拒绝设备登记（HTTP $code）" +
                             if (detail.isNullOrBlank()) "" else "：$detail"
@@ -256,7 +274,7 @@ object PushNotifications {
 
                 if (!retryable || attempt + 1 >= REQUEST_MAX_ATTEMPTS) break
                 try {
-                    Thread.sleep(500L shl attempt)
+                    Thread.sleep(retryDelayMs)
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     break

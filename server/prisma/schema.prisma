@@ -28,6 +28,8 @@ model User {
   displayName            String
   passwordHash           String
   bio                    String          @default("")
+  gender                 String          @default("")
+  region                 String          @default("")
   avatarUrl              String?
   createdAt              DateTime        @default(now())
   updatedAt              DateTime        @updatedAt
