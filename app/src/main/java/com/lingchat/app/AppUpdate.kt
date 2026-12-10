@@ -18,10 +18,8 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -86,6 +84,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal object AppUpdatePolicy {
+    private const val FIRST_PARTY_MANIFEST_URL =
+        "https://xiaxiaoji-api-difc.onrender.com/v1/app/update-manifest"
     private const val CDN_MANIFEST_URL =
         "https://cdn.jsdelivr.net/gh/lvbinbin85-spec/-lingchat-android@update-feed/xiaxiaoji-update.json"
     private const val CDN_MIRROR_MANIFEST_URL =
@@ -103,6 +103,7 @@ internal object AppUpdatePolicy {
     fun manifestSourceUrls(cacheBust: Long): List<String> {
         val suffix = "?cacheBust=$cacheBust"
         return listOf(
+            FIRST_PARTY_MANIFEST_URL + suffix,
             CDN_MANIFEST_URL + suffix,
             CDN_MIRROR_MANIFEST_URL + suffix,
             GITHUB_RAW_MANIFEST_URL + suffix,
@@ -219,7 +220,10 @@ internal object AppUpdateManager {
 
     private suspend fun getLatestManifest(): JSONObject = coroutineScope {
         val sources = AppUpdatePolicy.manifestSourceUrls(System.currentTimeMillis())
-        val pending = sources.map { url ->
+        // Check every reachable mirror in parallel. Different CDN edges can briefly
+        // serve different cached manifests, so the first response is not necessarily
+        // the newest release. All devices select the highest valid versionCode.
+        val outcomes = sources.map { url ->
             async(Dispatchers.IO) {
                 try {
                     Result.success(getJson(url))
@@ -229,31 +233,24 @@ internal object AppUpdateManager {
                     Result.failure(error)
                 }
             }
-        }.toMutableList()
-        val failures = mutableListOf<String>()
+        }.map { it.await() }
 
-        // Race the mirrors instead of waiting for a slow/unreachable host before
-        // trying the next one. The first valid public manifest wins.
-        while (pending.isNotEmpty()) {
-            val (completed, result) =
-                select<Pair<Deferred<Result<JSONObject?>>, Result<JSONObject?>>> {
-                    pending.forEach { request ->
-                        request.onAwait { value -> request to value }
-                    }
-                }
-            pending.remove(completed)
-            val manifest = result.getOrNull()
-            if (manifest != null) {
-                pending.forEach { it.cancel() }
-                return@coroutineScope manifest
-            }
-            failures += result.exceptionOrNull()?.message ?: "HTTP 404"
+        val candidates = outcomes.mapNotNull { it.getOrNull() }.filter { manifest ->
+            val code = manifest.optLong("versionCode", -1L)
+            val minimum = manifest.optLong("minSupportedVersionCode", -1L)
+            manifest.optString("packageName") == "com.lingchat.app" &&
+                code > 0L && minimum in 1L..code &&
+                manifest.optString("apkUrl").startsWith("https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/") &&
+                AppUpdatePolicy.isValidSha256(manifest.optString("sha256")) &&
+                AppUpdatePolicy.isValidSha256(manifest.optString("signerSha256"))
         }
-
-        throw IllegalStateException(
-            "无法连接夏小集公开更新源（已同时检测 ${sources.size} 条线路：${failures.take(4).joinToString("；")}）",
-            null
-        )
+        candidates.maxByOrNull { it.optLong("versionCode") } ?: run {
+            val failures = outcomes.mapNotNull { it.exceptionOrNull()?.message }.take(4)
+            throw IllegalStateException(
+                "无法连接夏小集公开更新源（已同时检测 ${sources.size} 条线路：${failures.joinToString("；").ifBlank { "没有取得有效更新清单" }}）",
+                null
+            )
+        }
     }
 
     private suspend fun getJson(url: String): JSONObject? = suspendCancellableCoroutine { continuation ->

@@ -1219,6 +1219,77 @@ app.get("/healthz", async (_request, reply) => {
   }
 });
 
+const publicUpdateManifestSchema = z.object({
+  packageName: z.literal("com.lingchat.app"),
+  versionName: z.string().trim().min(1).max(32),
+  versionCode: z.number().int().positive(),
+  minSupportedVersionCode: z.number().int().positive(),
+  releasedAt: z.string().min(1).max(64),
+  notes: z.string().max(8000),
+  apkUrl: z.string().url().refine((value) =>
+    value.startsWith("https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/")
+  ),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/i),
+  signerSha256: z.string().regex(/^[a-f0-9]{64}$/i),
+  apkSizeBytes: z.number().int().positive().max(250 * 1024 * 1024)
+}).refine((manifest) => manifest.minSupportedVersionCode <= manifest.versionCode);
+
+const publicUpdateManifestSources = [
+  "https://raw.githubusercontent.com/lvbinbin85-spec/-lingchat-android/feature/one-to-one-only/xiaxiaoji-update.json",
+  "https://cdn.jsdelivr.net/gh/lvbinbin85-spec/-lingchat-android@update-feed/xiaxiaoji-update.json",
+  "https://fastly.jsdelivr.net/gh/lvbinbin85-spec/-lingchat-android@update-feed/xiaxiaoji-update.json",
+  "https://github.com/lvbinbin85-spec/-lingchat-android/releases/latest/download/xiaxiaoji-update.json"
+] as const;
+
+let publicUpdateManifestCache: {
+  manifest: z.infer<typeof publicUpdateManifestSchema>;
+  expiresAt: number;
+} | null = null;
+
+// A single first-party endpoint gives every app installation the same update
+// discovery origin. Mirrored upstreams are checked together and the highest
+// valid version wins, so a stale CDN edge cannot hide a newer published APK.
+app.get("/v1/app/update-manifest", {
+  config: { rateLimit: { max: 60, timeWindow: "1 minute" } }
+}, async (request, reply) => {
+  reply.header("Cache-Control", "public, max-age=60, stale-if-error=300");
+  if (publicUpdateManifestCache && publicUpdateManifestCache.expiresAt > Date.now()) {
+    return publicUpdateManifestCache.manifest;
+  }
+
+  const attempts = await Promise.allSettled(publicUpdateManifestSources.map(async (source) => {
+    const response = await fetch(source, {
+      headers: { accept: "application/json", "cache-control": "no-cache" },
+      signal: AbortSignal.timeout(4500)
+    });
+    if (!response.ok) throw new Error("UPSTREAM_HTTP_" + response.status);
+    const body = await response.text();
+    if (body.length === 0 || body.length > 32 * 1024) throw new Error("UPSTREAM_BODY_SIZE_INVALID");
+    const parsed = publicUpdateManifestSchema.safeParse(JSON.parse(body));
+    if (!parsed.success) throw new Error("UPSTREAM_MANIFEST_INVALID");
+    return parsed.data;
+  }));
+
+  const candidates = attempts.flatMap((attempt) =>
+    attempt.status === "fulfilled" ? [attempt.value] : []
+  );
+  const latest = candidates.sort((left, right) => right.versionCode - left.versionCode)[0];
+  if (latest) {
+    publicUpdateManifestCache = { manifest: latest, expiresAt: Date.now() + 60_000 };
+    return latest;
+  }
+
+  request.log.warn({
+    upstreamCount: publicUpdateManifestSources.length,
+    failedCount: attempts.length
+  }, "Public update manifest unavailable from all mirrors");
+  publicUpdateManifestCache = null;
+  return reply.code(503).header("Cache-Control", "no-store").send({
+    error: "UPDATE_MANIFEST_UNAVAILABLE",
+    message: "官方更新清单暂时无法获取，请稍后重试。"
+  });
+});
+
 app.post("/v1/auth/register", {
   config: { rateLimit: { max: 5, timeWindow: "1 minute" } }
 }, async (request, reply) => {

@@ -15,11 +15,12 @@ class AppUpdatePolicyTest {
     @Test
     fun updateManifestUsesIndependentCdnAndGithubRoutes() {
         val urls = AppUpdatePolicy.manifestSourceUrls(12345L)
-        assertEquals(4, urls.size)
-        assertTrue(urls[0].startsWith("https://cdn.jsdelivr.net/"))
-        assertTrue(urls[1].startsWith("https://fastly.jsdelivr.net/"))
-        assertTrue(urls[2].startsWith("https://raw.githubusercontent.com/"))
-        assertTrue(urls[3].startsWith("https://github.com/"))
+        assertEquals(5, urls.size)
+        assertTrue(urls[0].startsWith("https://xiaxiaoji-api-difc.onrender.com/v1/app/update-manifest"))
+        assertTrue(urls[1].startsWith("https://cdn.jsdelivr.net/"))
+        assertTrue(urls[2].startsWith("https://fastly.jsdelivr.net/"))
+        assertTrue(urls[3].startsWith("https://raw.githubusercontent.com/"))
+        assertTrue(urls[4].startsWith("https://github.com/"))
         assertTrue(urls.all { it.endsWith("cacheBust=12345") })
     }
 

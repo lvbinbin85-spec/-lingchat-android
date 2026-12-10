@@ -74,6 +74,18 @@ jobs:
           JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
           PORT: "8080"
           HOST: 0.0.0.0
+      - name: Smoke test public app update manifest
+        run: |
+          set -euo pipefail
+          manifest=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/app/update-manifest)
+          printf '%s' "$manifest" | jq -e '
+            .packageName == "com.lingchat.app" and
+            (.versionCode | type == "number" and . > 0) and
+            (.minSupportedVersionCode <= .versionCode) and
+            (.apkUrl | startswith("https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/")) and
+            (.sha256 | test("^[a-fA-F0-9]{64}$")) and
+            (.signerSha256 | test("^[a-fA-F0-9]{64}$"))
+          ' >/dev/null
       - name: Smoke test registration, login, friendship and messaging
         run: |
           set -euo pipefail
