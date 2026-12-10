@@ -60,6 +60,16 @@ class AppUpdatePolicyTest {
     }
 
     @Test
+    fun nextReleaseIsComparedAgainstTheNewlyInstalledVersion() {
+        val previousInstall = InstalledAppVersion("0.9.42", 61L)
+        val refreshedInstall = InstalledAppVersion("0.9.43", 62L)
+
+        assertTrue(AppUpdatePolicy.isNewer(previousInstall.versionCode, 62L))
+        assertFalse(AppUpdatePolicy.isNewer(refreshedInstall.versionCode, 62L))
+        assertTrue(AppUpdatePolicy.isNewer(refreshedInstall.versionCode, 63L))
+    }
+
+    @Test
     fun minimumSupportedVersionControlsMandatoryUpdate() {
         assertTrue(AppUpdatePolicy.requiresMandatoryUpdate(20L, 21L))
         assertFalse(AppUpdatePolicy.requiresMandatoryUpdate(21L, 21L))
