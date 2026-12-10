@@ -1,11 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.20",
-  "versionCode": 39,
+  "versionName": "0.9.21",
+  "versionCode": 40,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T13:33:42Z",
-  "notes": "- 恢复好友页原有的“特别关心”“我的好友”等分组及可展开/收起箭头。\n- 移除好友页右侧重复的“好友”切换项与好友人数，只保留一个“好友”栏标题。\n- 保留聊天页放大镜进入独立搜索页面的交互。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.20-39/xiaxiaoji-release.apk",
-  "sha256": "ff8bb60faa60611c5521ede536045b6a538469c09c2e62497a259f6b196a0558",
+  "releasedAt": "2026-12-10T14:20:10Z",
+  "notes": "- 聊天列表长按菜单改为微信式四项：标为未读、置顶/取消置顶、不显示该聊天、删除该聊天。\n- 标为未读保存到当前账号的云端会话成员状态，进入聊天后自动清除，不回退其他成员的已读回执。\n- 不显示该聊天只隐藏当前账号的会话列表，不退出群聊、不删除好友或消息；收到新消息或重新打开会话后恢复显示。\n- 删除该聊天继续使用已有服务器成员移除接口，与隐藏会话分开处理。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.21-40/xiaxiaoji-release.apk",
+  "sha256": "3b2148299ba4cce8a18044a7e39071fa3bb1856dbbe4f5aec73e43fd7b67999c",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
+
