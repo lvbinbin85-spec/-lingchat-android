@@ -1,12 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.45",
-  "versionCode": 64,
+  "versionName": "0.9.46",
+  "versionCode": 65,
   "apkSizeBytes": 171778325,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T21:40:00Z",
-  "notes": "- 修复视频通话主画面与本机预览小窗同时黑屏的问题：点对点与 Cloudflare 备用通道统一改用 TextureViewRenderer，避免两个 SurfaceView 在 Compose 窗口中发生独立层级遮挡。\n- 修复视频渲染器重绑轨道时的释放顺序；先移除视频 sink，再释放渲染器，避免旧视频轨道继续向已释放的渲染器发送帧。\n- 增强摄像头采集可靠性：点对点与 Cloudflare 备用通道均按 Camera2、Camera1 顺序回退；视频轨道在启动采集前先创建并启用。\n- 增加摄像头启动回调与 8 秒无首帧诊断，并显示服务端实际下发的 ICE/TURN 配置类型；视频诊断进一步区分摄像头采集、视频收发、解码和 TextureView 显示表面。\n- Cloudflare 备用通道增加远端视频轨道到达确认，避免媒体网络已接通但没有拿到好友视频轨道时误报连接完成。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.45-64/xiaxiaoji-release.apk",
-  "sha256": "67f235194ceddd3ad287603a3a96efbe034d47f047982db92f64bc3d96a89659",
+  "releasedAt": "2026-12-10T22:11:34Z",
+  "notes": "- 调整点对点视频通话的 TextureViewRenderer 承载结构：改为由独立 FrameLayout 容器测量并居中承载渲染视图，减少 Compose AndroidView 与本机预览小窗之间的视图测量/显示表面兼容问题。\n- 视频诊断不再把“收到分辨率帧”误写成“正在渲染”；增加 TextureView 表面尺寸与渲染视图尺寸信息，分别核对 EGL 首帧绘制和纹理表面刷新结果。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.46-65/xiaxiaoji-release.apk",
+  "sha256": "9bc496c4e1cef2952712353944a2b6e84c0cd34d4bd3924be8f61c31fe478ab9",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
