@@ -84,10 +84,11 @@ internal data class AppRelease(
 
 internal data class InstalledAppVersion(val versionName: String, val versionCode: Long)
 
+private const val PUBLIC_RELEASE_PAGE_URL = "https://github.com/lvbinbin85-spec/-lingchat-android/releases/latest"
+
 internal object AppUpdateManager {
     private const val MANIFEST_URL = "https://raw.githubusercontent.com/lvbinbin85-spec/-lingchat-android/feature/one-to-one-only/xiaxiaoji-update.json"
     private const val LATEST_RELEASE_API_URL = "https://api.github.com/repos/lvbinbin85-spec/-lingchat-android/releases/latest"
-    private const val PUBLIC_RELEASE_PAGE_URL = "https://github.com/lvbinbin85-spec/-lingchat-android/releases/latest"
     private const val APK_MAX_BYTES = 250L * 1024L * 1024L
     private const val PREFS = "xia_xiao_ji_app_update"
     private val http = OkHttpClient.Builder()
