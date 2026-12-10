@@ -1057,7 +1057,7 @@ await app.register(cors, {
 function rateLimitIdentity(request: FastifyRequest): string {
   const authorization = request.headers.authorization;
   const match = typeof authorization === "string"
-    ? /^Bearer\\s+(.+)$/i.exec(authorization.trim())
+    ? /^Bearer\s+(.+)$/i.exec(authorization.trim())
     : null;
   const token = match?.[1]?.trim();
   if (token) {
@@ -1222,9 +1222,9 @@ app.post("/v1/auth/register", {
       data: { identifier, displayName: parsed.data.displayName, passwordHash }
     });
     const accessToken = app.jwt.sign(
-    { sub: user.id, jti: crypto.randomUUID() },
-    { expiresIn: "7d" }
-  );
+      { sub: user.id, jti: crypto.randomUUID() },
+      { expiresIn: "7d" }
+    );
     return reply.code(201).send({ accessToken, tokenType: "Bearer", user: publicUser(user) });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
