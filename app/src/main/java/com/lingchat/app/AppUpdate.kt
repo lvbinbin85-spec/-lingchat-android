@@ -426,6 +426,7 @@ internal object AppUpdateManager {
         }
     }
 
+    @android.annotation.SuppressLint("NewApi")
     fun install(context: Context, apk: File) {
         val packageInstaller = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
