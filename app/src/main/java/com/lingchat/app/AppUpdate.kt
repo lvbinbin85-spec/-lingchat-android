@@ -84,8 +84,11 @@ internal data class AppRelease(
 
 internal data class InstalledAppVersion(val versionName: String, val versionCode: Long)
 
+private const val PUBLIC_RELEASE_PAGE_URL = "https://github.com/lvbinbin85-spec/-lingchat-android/releases/latest"
+
 internal object AppUpdateManager {
     private const val MANIFEST_URL = "https://raw.githubusercontent.com/lvbinbin85-spec/-lingchat-android/feature/one-to-one-only/xiaxiaoji-update.json"
+    private const val LATEST_RELEASE_API_URL = "https://api.github.com/repos/lvbinbin85-spec/-lingchat-android/releases/latest"
     private const val APK_MAX_BYTES = 250L * 1024L * 1024L
     private const val PREFS = "xia_xiao_ji_app_update"
     private val http = OkHttpClient.Builder()
@@ -105,10 +108,10 @@ internal object AppUpdateManager {
     }
 
     suspend fun checkLatest(context: Context): AppRelease? = withContext(Dispatchers.IO) {
-        // Read the small public manifest directly instead of calling GitHub's
-        // unauthenticated REST API, which can return HTTP 403 when rate-limited.
-        val manifestUrl = "$MANIFEST_URL?cacheBust=${System.currentTimeMillis()}"
-        val json = getJson(manifestUrl) ?: return@withContext null
+        // Update discovery is public and independent of the signed-in app account.
+        // Prefer the small raw manifest. If that host is unavailable on a device's
+        // network, resolve the same manifest from the latest public release asset.
+        val json = getLatestManifest() ?: return@withContext null
         val release = AppRelease(
             packageName = json.getString("packageName"),
             versionName = json.getString("versionName"),
@@ -129,6 +132,45 @@ internal object AppUpdateManager {
         require(AppUpdatePolicy.isValidSha256(release.sha256)) { "更新清单缺少有效的 SHA-256" }
         require(AppUpdatePolicy.isValidSha256(release.signerSha256)) { "更新清单缺少有效的签名指纹" }
         release
+    }
+
+    private fun getLatestManifest(): JSONObject? {
+        var lastError: Exception? = null
+        val cacheBust = System.currentTimeMillis()
+
+        try {
+            getJson("$MANIFEST_URL?cacheBust=$cacheBust")?.let { return it }
+            lastError = IllegalStateException("主更新清单暂不可用（HTTP 404）")
+        } catch (error: Exception) {
+            lastError = error
+        }
+
+        try {
+            val releaseInfo = getJson("$LATEST_RELEASE_API_URL?cacheBust=$cacheBust")
+                ?: throw IllegalStateException("没有找到公开正式版")
+            val assets = releaseInfo.optJSONArray("assets")
+                ?: throw IllegalStateException("正式版没有公开安装包清单")
+            var manifestUrl: String? = null
+            for (index in 0 until assets.length()) {
+                val asset = assets.optJSONObject(index) ?: continue
+                if (asset.optString("name") == "xiaxiaoji-update.json") {
+                    manifestUrl = asset.optString("browser_download_url")
+                        .takeIf { it.startsWith("https://") }
+                    break
+                }
+            }
+            val fallbackUrl = manifestUrl
+                ?: throw IllegalStateException("正式版缺少公开更新清单文件")
+            return getJson("$fallbackUrl?cacheBust=$cacheBust")
+                ?: throw IllegalStateException("正式版更新清单下载失败（HTTP 404）")
+        } catch (error: Exception) {
+            lastError = error
+        }
+
+        throw IllegalStateException(
+            "无法连接夏小集公开更新源，请检查网络后重试（${lastError?.message ?: "未知错误"}）",
+            lastError
+        )
     }
 
     private fun getJson(url: String): JSONObject? {
@@ -420,66 +462,88 @@ internal fun AppUpdateSettingsSection() {
         Text("关于夏小集", color = Color(0xFFE9EEF0), fontSize = 15.sp)
         Text("当前版本  ${installed.versionName}（${installed.versionCode}）", color = Color(0xFF9AA6AD), fontSize = 12.sp)
         Text(notice, color = Color(0xFF9DE7C5), fontSize = 12.sp)
+        Text("更新检查按本机安装版本号统一判断，不按登录账号区分。", color = Color(0xFF9AA6AD), fontSize = 11.sp)
         if (checking) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.height(18.dp))
                 Text("正在连接版本服务器", color = Color(0xFF9AA6AD), fontSize = 11.sp)
             }
         }
-        if (currentRelease != null && currentRelease.versionCode > installed.versionCode) {
-            Text("最新版本  ${currentRelease.versionName}（${currentRelease.versionCode}）", color = Color(0xFFE9EEF0), fontSize = 13.sp)
+        if (currentRelease != null) {
+            Text("官方最新版本  ${currentRelease.versionName}（${currentRelease.versionCode}）", color = Color(0xFFE9EEF0), fontSize = 13.sp)
             if (currentRelease.releasedAt.isNotBlank()) {
                 Text("发布时间：${currentRelease.releasedAt}", color = Color(0xFF9AA6AD), fontSize = 11.sp)
             }
-            Text("更新内容", color = Color(0xFF39C982), fontSize = 12.sp)
-            Text(currentRelease.notes.ifBlank { "本次更新暂无说明" }, color = Color(0xFFE0E6E9), fontSize = 12.sp)
-            if (downloading) {
-                LinearProgressIndicator(progress = progress, modifier = Modifier.fillMaxWidth())
-                Text(if (progress > 0f) "下载进度：${(progress * 100).toInt()}%" else "正在连接下载服务器…", color = Color(0xFF9AA6AD), fontSize = 11.sp)
-                Button(onClick = { downloadJob?.cancel() }) { Text("取消下载") }
-            } else if (downloadedFile == null) {
-                Button(
-                    onClick = {
-                        downloadJob = scope.launch {
-                            downloading = true
-                            progress = 0f
-                            try {
-                                downloadedFile = AppUpdateManager.download(context, currentRelease) { done, total ->
-                                    progress = if (total > 0L) done.toFloat() / total.toFloat() else 0f
-                                }
-                                notice = "下载完成，完整性、版本和签名校验通过"
-                                lastInstallResult = null
-                            } catch (error: CancellationException) {
-                                notice = "下载已取消，可以重新下载"
-                            } catch (error: Exception) {
-                                notice = error.message ?: "下载失败，请重试"
-                            } finally {
-                                downloading = false
+            if (currentRelease.versionCode > installed.versionCode) {
+                Text("更新内容", color = Color(0xFF39C982), fontSize = 12.sp)
+                Text(currentRelease.notes.ifBlank { "本次更新暂无说明" }, color = Color(0xFFE0E6E9), fontSize = 12.sp)
+                if (downloading) {
+                    LinearProgressIndicator(progress = progress, modifier = Modifier.fillMaxWidth())
+                    Text(if (progress > 0f) "下载进度：${(progress * 100).toInt()}%" else "正在连接下载服务器…", color = Color(0xFF9AA6AD), fontSize = 11.sp)
+                    Button(onClick = { downloadJob?.cancel() }) { Text("取消下载") }
+                } else if (downloadedFile == null) {
+                    Button(
+                        onClick = {
+                            downloadJob = scope.launch {
+                                downloading = true
                                 progress = 0f
+                                try {
+                                    downloadedFile = AppUpdateManager.download(context, currentRelease) { done, total ->
+                                        progress = if (total > 0L) done.toFloat() / total.toFloat() else 0f
+                                    }
+                                    notice = "下载完成，完整性、版本和签名校验通过"
+                                    lastInstallResult = null
+                                } catch (error: CancellationException) {
+                                    notice = "下载已取消，可以重新下载"
+                                } catch (error: Exception) {
+                                    notice = error.message ?: "下载失败，请重试"
+                                } finally {
+                                    downloading = false
+                                    progress = 0f
+                                }
                             }
                         }
-                    }
-                ) { Text("下载新版 APK") }
+                    ) { Text("下载新版 APK") }
+                } else {
+                    Text("安装包已下载并通过安全校验", color = Color(0xFF9DE7C5), fontSize = 12.sp)
+                    Button(
+                        onClick = {
+                            try {
+                                if (!AppUpdateManager.hasInstallPermission(context)) {
+                                    AppUpdateManager.requestInstallPermission(context)
+                                    notice = "请在系统页面允许夏小集安装应用，返回后再次点击安装"
+                                } else {
+                                    AppUpdateManager.verify(context, downloadedFile!!, currentRelease)
+                                    AppUpdateManager.install(context, downloadedFile!!)
+                                    notice = "已交给 Android 系统安装器，请按系统提示确认"
+                                }
+                            } catch (error: Exception) {
+                                notice = error.message ?: "启动安装失败，原有版本未更改"
+                            }
+                        }
+                    ) { Text(if (installAllowed) "安装更新" else "授权并安装") }
+                }
             } else {
-                Text("安装包已下载并通过安全校验", color = Color(0xFF9DE7C5), fontSize = 12.sp)
-                Button(
-                    onClick = {
-                        try {
-                            if (!AppUpdateManager.hasInstallPermission(context)) {
-                                AppUpdateManager.requestInstallPermission(context)
-                                notice = "请在系统页面允许夏小集安装应用，返回后再次点击安装"
-                            } else {
-                                AppUpdateManager.verify(context, downloadedFile!!, currentRelease)
-                                AppUpdateManager.install(context, downloadedFile!!)
-                                notice = "已交给 Android 系统安装器，请按系统提示确认"
-                            }
-                        } catch (error: Exception) {
-                            notice = error.message ?: "启动安装失败，原有版本未更改"
-                        }
-                    }
-                ) { Text(if (installAllowed) "安装更新" else "授权并安装") }
+                Text(
+                    if (currentRelease.versionCode == installed.versionCode)
+                        "当前设备已是官方最新版，无需重复更新。此检查不区分登录账号。"
+                    else
+                        "当前设备版本高于公开更新清单，请联系官方核对安装来源。",
+                    color = Color(0xFF9DE7C5),
+                    fontSize = 12.sp
+                )
             }
         }
+        Button(
+            onClick = {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PUBLIC_RELEASE_PAGE_URL)))
+                }.onFailure {
+                    notice = "无法打开官方下载页：${it.message ?: "请稍后重试"}"
+                }
+            },
+            enabled = !downloading
+        ) { Text("前往所有设备通用的官方安装包下载页") }
         if (!lastInstallResult.isNullOrBlank()) {
             Text(lastInstallResult.orEmpty(), color = if (lastInstallResult == "安装成功") Color(0xFF9DE7C5) else Color(0xFFFFC27A), fontSize = 11.sp)
         }
