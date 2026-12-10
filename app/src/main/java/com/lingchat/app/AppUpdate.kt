@@ -84,6 +84,12 @@ internal object AppUpdatePolicy {
 
     fun isValidSha256(value: String): Boolean =
         normalizeSha256(value).matches(Regex("[a-f0-9]{64}"))
+
+    fun shouldAppendPartial(existingBytes: Long, responseCode: Int): Boolean =
+        existingBytes > 0L && responseCode == 206
+
+    fun isValidRangeStart(responseCode: Int, expectedOffset: Long, actualStart: Long?): Boolean =
+        responseCode != 206 || actualStart == expectedOffset
 }
 
 internal data class AppRelease(
@@ -446,7 +452,7 @@ internal class AppUpdateDownloadWorker(
                 }
             }
 
-            val append = existingBytes > 0L && response.code == 206
+            val append = AppUpdatePolicy.shouldAppendPartial(existingBytes, response.code)
             if (existingBytes > 0L && response.code == 200) partial.delete()
             val offset = if (append) existingBytes else 0L
             val contentRange = response.header("Content-Range")
