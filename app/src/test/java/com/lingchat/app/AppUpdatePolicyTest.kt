@@ -8,6 +8,14 @@ import okhttp3.Protocol
 
 class AppUpdatePolicyTest {
     @Test
+    fun installConfirmationDelegatesBackgroundLaunchPermissionOnAndroid15AndNewer() {
+        assertFalse(AppUpdatePolicy.shouldDelegateInstallConfirmationBackgroundStart(34))
+        assertTrue(AppUpdatePolicy.shouldDelegateInstallConfirmationBackgroundStart(35))
+        assertTrue(AppUpdatePolicy.shouldDelegateInstallConfirmationBackgroundStart(36))
+        assertTrue(AppUpdatePolicy.shouldDelegateInstallConfirmationBackgroundStart(37))
+    }
+
+    @Test
     fun updaterPinsHttp1ForCrossNetworkCompatibility() {
         assertEquals(listOf(Protocol.HTTP_1_1), AppUpdatePolicy.updaterHttpProtocols())
     }

@@ -1,5 +1,6 @@
 package com.lingchat.app
 
+import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -98,6 +99,12 @@ internal object AppUpdatePolicy {
     // GitHub's edge/network path can fail HTTP/2 SETTINGS negotiation on some devices.
     // Pin update traffic to HTTP/1.1 so discovery and APK downloads work consistently.
     fun updaterHttpProtocols(): List<Protocol> = listOf(Protocol.HTTP_1_1)
+
+    // Android 15 (API 35) stopped implicitly delegating the creator's
+    // background-activity-launch privilege with PendingIntents. The install
+    // callback is created only after the user presses Install, so explicitly
+    // delegate that privilege to PackageInstaller for its confirmation flow.
+    fun shouldDelegateInstallConfirmationBackgroundStart(sdkInt: Int): Boolean = sdkInt >= 35
 
     // Probe independent public routes. A unique query string also avoids stale CDN cache entries.
     fun manifestSourceUrls(cacheBust: Long): List<String> {
@@ -436,7 +443,19 @@ internal object AppUpdateManager {
                     .setAction(AppUpdateInstallStatusReceiver.ACTION_INSTALL_STATUS)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-                val callback = PendingIntent.getBroadcast(context, sessionId, statusIntent, flags)
+                val callbackOptions = if (
+                    AppUpdatePolicy.shouldDelegateInstallConfirmationBackgroundStart(Build.VERSION.SDK_INT)
+                ) {
+                    ActivityOptions.makeBasic().apply {
+                        pendingIntentCreatorBackgroundActivityStartMode =
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    }.toBundle()
+                } else null
+                val callback = if (callbackOptions != null) {
+                    PendingIntent.getBroadcast(context, sessionId, statusIntent, flags, callbackOptions)
+                } else {
+                    PendingIntent.getBroadcast(context, sessionId, statusIntent, flags)
+                }
                 session.commit(callback.intentSender)
             }
         } catch (error: Exception) {
@@ -720,7 +739,17 @@ internal class AppUpdateInstallStatusReceiver : BroadcastReceiver() {
             }
             if (confirmation != null) {
                 confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(confirmation)
+                try {
+                    context.startActivity(confirmation)
+                } catch (error: Exception) {
+                    val reason = error.message?.take(120).orEmpty()
+                    prefs.edit().putString(
+                        KEY_LAST_INSTALL_RESULT,
+                        "系统要求确认安装，但确认页面没有打开。" +
+                            "请回到夏小集再次点击安装更新。" +
+                            (if (reason.isBlank()) "" else "（" + reason + "）")
+                    ).apply()
+                }
             } else {
                 prefs.edit().putString(KEY_LAST_INSTALL_RESULT, "安装器要求确认，但没有返回确认界面").apply()
             }
