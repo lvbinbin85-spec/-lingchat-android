@@ -95,6 +95,26 @@ internal object AppUpdatePolicy {
 
     fun isValidRangeStart(responseCode: Int, expectedOffset: Long, actualStart: Long?): Boolean =
         responseCode != 206 || actualStart == expectedOffset
+
+    fun resolveDeclaredTotal(
+        offset: Long,
+        segmentLength: Long,
+        contentRangeTotal: Long?,
+        manifestSize: Long
+    ): Long = contentRangeTotal?.takeIf { it > 0L }
+        ?: if (segmentLength >= 0L) offset + segmentLength
+        else manifestSize.coerceAtLeast(0L)
+
+    fun downloadProgressLabel(doneBytes: Long, totalBytes: Long): String {
+        val doneMb = String.format(java.util.Locale.US, "%.1f", doneBytes.coerceAtLeast(0L) / 1048576.0)
+        if (totalBytes <= 0L) {
+            return if (doneBytes > 0L) "已接收 $doneMb MB（文件总大小未知）"
+            else "正在连接下载服务器，等待接收数据"
+        }
+        val percent = ((doneBytes.coerceAtLeast(0L) * 100L) / totalBytes).coerceIn(0L, 100L)
+        val totalMb = String.format(java.util.Locale.US, "%.1f", totalBytes / 1048576.0)
+        return "下载中：$percent%（$doneMb / $totalMb MB）"
+    }
 }
 
 internal data class AppRelease(
@@ -106,7 +126,8 @@ internal data class AppRelease(
     val notes: String,
     val apkUrl: String,
     val sha256: String,
-    val signerSha256: String
+    val signerSha256: String,
+    val apkSizeBytes: Long = 0L
 )
 
 internal data class InstalledAppVersion(val versionName: String, val versionCode: Long)
@@ -147,7 +168,8 @@ internal object AppUpdateManager {
             notes = json.optString("notes"),
             apkUrl = json.getString("apkUrl"),
             sha256 = normalizeFingerprint(json.getString("sha256")),
-            signerSha256 = normalizeFingerprint(json.getString("signerSha256"))
+            signerSha256 = normalizeFingerprint(json.getString("signerSha256")),
+            apkSizeBytes = json.optLong("apkSizeBytes", 0L)
         )
         require(release.packageName == context.packageName) { "更新包不属于夏小集，已拒绝更新" }
         require(release.versionCode > 0L && release.minSupportedVersionCode >= 1L &&
@@ -157,6 +179,9 @@ internal object AppUpdateManager {
         require(release.apkUrl.startsWith("https://")) { "更新下载地址不安全" }
         require(AppUpdatePolicy.isValidSha256(release.sha256)) { "更新清单缺少有效的 SHA-256" }
         require(AppUpdatePolicy.isValidSha256(release.signerSha256)) { "更新清单缺少有效的签名指纹" }
+        require(release.apkSizeBytes == 0L || release.apkSizeBytes in 1L..APK_MAX_BYTES) {
+            "更新清单中的安装包大小无效"
+        }
         release
     }
 
@@ -242,7 +267,8 @@ internal object AppUpdateManager {
                     AppUpdateDownloadWorker.KEY_NOTES to release.notes.take(2000),
                     AppUpdateDownloadWorker.KEY_APK_URL to release.apkUrl,
                     AppUpdateDownloadWorker.KEY_SHA256 to release.sha256,
-                    AppUpdateDownloadWorker.KEY_SIGNER_SHA256 to release.signerSha256
+                    AppUpdateDownloadWorker.KEY_SIGNER_SHA256 to release.signerSha256,
+                    AppUpdateDownloadWorker.KEY_APK_SIZE_BYTES to release.apkSizeBytes
                 )
             )
             .setConstraints(
@@ -382,7 +408,8 @@ internal class AppUpdateDownloadWorker(
                 notes = inputData.getString(KEY_NOTES).orEmpty(),
                 apkUrl = inputData.getString(KEY_APK_URL) ?: error("更新下载地址缺失"),
                 sha256 = inputData.getString(KEY_SHA256) ?: error("更新校验信息缺失"),
-                signerSha256 = inputData.getString(KEY_SIGNER_SHA256) ?: error("更新签名信息缺失")
+                signerSha256 = inputData.getString(KEY_SIGNER_SHA256) ?: error("更新签名信息缺失"),
+                apkSizeBytes = inputData.getLong(KEY_APK_SIZE_BYTES, 0L)
             )
         } catch (error: Exception) {
             return Result.failure(workDataOf(KEY_ERROR to (error.message ?: "更新任务参数无效")))
@@ -398,6 +425,16 @@ internal class AppUpdateDownloadWorker(
             // Preserve the .part file. WorkManager can restart the worker and resume.
             throw error
         } catch (error: IOException) {
+            val receivedBytes = runCatching {
+                AppUpdateManager.partialFile(applicationContext, release).length()
+            }.getOrDefault(0L)
+            setProgress(
+                workDataOf(
+                    KEY_PROGRESS_DONE to receivedBytes,
+                    KEY_PROGRESS_TOTAL to release.apkSizeBytes,
+                    KEY_RETRY_REASON to (error.message ?: "网络读取中断")
+                )
+            )
             Result.retry()
         } catch (error: Exception) {
             Result.failure(workDataOf(KEY_ERROR to (error.message ?: "更新下载失败")))
@@ -449,6 +486,13 @@ internal class AppUpdateDownloadWorker(
             if (response.code != 200 && response.code != 206) {
                 val message = "下载服务器返回 HTTP ${response.code}"
                 return@withContext if (response.code == 408 || response.code == 429 || response.code >= 500) {
+                    setProgress(
+                        workDataOf(
+                            KEY_PROGRESS_DONE to existingBytes,
+                            KEY_PROGRESS_TOTAL to release.apkSizeBytes,
+                            KEY_RETRY_REASON to message
+                        )
+                    )
                     Result.retry()
                 } else {
                     Result.failure(workDataOf(KEY_ERROR to message))
@@ -470,10 +514,12 @@ internal class AppUpdateDownloadWorker(
 
             val body = response.body ?: throw IOException("下载服务器没有返回文件")
             val segmentLength = body.contentLength()
-            val declaredTotal = contentRange
-                ?.substringAfterLast('/')
-                ?.toLongOrNull()
-                ?: if (segmentLength >= 0L) offset + segmentLength else -1L
+            val declaredTotal = AppUpdatePolicy.resolveDeclaredTotal(
+                offset = offset,
+                segmentLength = segmentLength,
+                contentRangeTotal = contentRange?.substringAfterLast('/')?.toLongOrNull(),
+                manifestSize = release.apkSizeBytes
+            )
             if (declaredTotal > APK_MAX_BYTES || segmentLength > APK_MAX_BYTES) {
                 partial.delete()
                 return@withContext Result.failure(workDataOf(KEY_ERROR to "更新包超过 250MB 安全上限"))
@@ -554,7 +600,12 @@ internal class AppUpdateDownloadWorker(
             )
         }
         val percent = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else 0
-        val content = if (total > 0L) "已下载 $percent%，切换应用后仍会继续" else "正在连接更新服务器，切换应用后仍会继续"
+        val downloadedMb = String.format(java.util.Locale.US, "%.1f", done.coerceAtLeast(0L) / 1048576.0)
+        val content = when {
+            total > 0L -> "已下载 $percent%（$downloadedMb MB），切换应用后仍会继续"
+            done > 0L -> "已接收 $downloadedMb MB，切换应用后仍会继续"
+            else -> "正在连接更新服务器，等待接收数据"
+        }
         val notification = NotificationCompat.Builder(applicationContext, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("夏小集正在下载更新")
@@ -581,6 +632,8 @@ internal class AppUpdateDownloadWorker(
         const val KEY_APK_URL = "apk_url"
         const val KEY_SHA256 = "sha256"
         const val KEY_SIGNER_SHA256 = "signer_sha256"
+        const val KEY_APK_SIZE_BYTES = "apk_size_bytes"
+        const val KEY_RETRY_REASON = "retry_reason"
         const val KEY_PROGRESS_DONE = "progress_done"
         const val KEY_PROGRESS_TOTAL = "progress_total"
         const val KEY_APK_PATH = "apk_path"
@@ -776,6 +829,10 @@ internal fun AppUpdateSettingsSection() {
     val doneBytes = workInfo?.progress?.getLong(AppUpdateDownloadWorker.KEY_PROGRESS_DONE, 0L) ?: 0L
     val totalBytes = workInfo?.progress?.getLong(AppUpdateDownloadWorker.KEY_PROGRESS_TOTAL, 0L) ?: 0L
     val progress = if (totalBytes > 0L) (doneBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+    val retryCount = workInfo?.runAttemptCount ?: 0
+    val retryReason = workInfo?.progress?.getString(AppUpdateDownloadWorker.KEY_RETRY_REASON)
+    val progressLabel = AppUpdatePolicy.downloadProgressLabel(doneBytes, totalBytes)
+    val retrying = workInfo?.state == WorkInfo.State.ENQUEUED && retryCount > 0
 
     Column(
         Modifier.fillMaxWidth()
@@ -807,9 +864,11 @@ internal fun AppUpdateSettingsSection() {
                     activeDownload -> {
                         LinearProgressIndicator(progress = progress, modifier = Modifier.fillMaxWidth())
                         Text(
-                            if (totalBytes > 0L) "后台下载中：${(progress * 100).toInt()}%（切换应用不会中断）"
-                            else "正在连接下载服务器（切换应用不会中断）",
-                            color = Color(0xFF9AA6AD),
+                            when {
+                                retrying -> "下载连接异常，系统正在重试第 ${retryCount} 次：${retryReason.orEmpty().take(100)}"
+                                else -> "$progressLabel；切换应用不会中断"
+                            },
+                            color = if (retrying) Color(0xFFFFC27A) else Color(0xFF9AA6AD),
                             fontSize = 11.sp
                         )
                         Button(

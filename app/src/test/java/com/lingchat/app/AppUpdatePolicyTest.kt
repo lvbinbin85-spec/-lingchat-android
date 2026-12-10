@@ -13,6 +13,26 @@ class AppUpdatePolicyTest {
     }
 
     @Test
+    fun resolveDeclaredTotalUsesManifestSizeWhenLengthHeaderIsMissing() {
+        assertEquals(171L, AppUpdatePolicy.resolveDeclaredTotal(0L, -1L, null, 171L))
+        assertEquals(171L, AppUpdatePolicy.resolveDeclaredTotal(100L, -1L, null, 171L))
+        assertEquals(171L, AppUpdatePolicy.resolveDeclaredTotal(100L, 71L, null, 999L))
+        assertEquals(171L, AppUpdatePolicy.resolveDeclaredTotal(100L, -1L, 171L, 999L))
+    }
+
+    @Test
+    fun progressLabelShowsReceivedBytesEvenWhenTotalIsUnknown() {
+        assertEquals(
+            "已接收 1.0 MB（文件总大小未知）",
+            AppUpdatePolicy.downloadProgressLabel(1048576L, 0L)
+        )
+        assertEquals(
+            "下载中：50%（1.0 / 2.0 MB）",
+            AppUpdatePolicy.downloadProgressLabel(1048576L, 2097152L)
+        )
+    }
+
+    @Test
     fun onlyHigherVersionCodesAreUpdates() {
         assertTrue(AppUpdatePolicy.isNewer(21L, 22L))
         assertFalse(AppUpdatePolicy.isNewer(22L, 22L))

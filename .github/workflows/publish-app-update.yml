@@ -131,6 +131,7 @@ jobs:
           signer_sha256=$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest/ { print tolower($2); exit }')
           test "${#signer_sha256}" -eq 64
           apk_sha256=$(sha256sum "$APK" | awk '{print $1}')
+          apk_size_bytes=$(stat -c%s "$APK")
           version_name=$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)
           version_code=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)
           test -n "$version_name"
@@ -172,13 +173,14 @@ jobs:
             --arg packageName "com.lingchat.app" \
             --arg versionName "$version_name" \
             --argjson versionCode "$version_code" \
+            --argjson apkSizeBytes "$apk_size_bytes" \
             --argjson minSupportedVersionCode 21 \
             --arg releasedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg notes "$notes" \
             --arg apkUrl "$apk_url" \
             --arg sha256 "$apk_sha256" \
             --arg signerSha256 "$signer_sha256" \
-            '{packageName:$packageName,versionName:$versionName,versionCode:$versionCode,minSupportedVersionCode:$minSupportedVersionCode,releasedAt:$releasedAt,notes:$notes,apkUrl:$apkUrl,sha256:$sha256,signerSha256:$signerSha256}' > xiaxiaoji-update.json
+            '{packageName:$packageName,versionName:$versionName,versionCode:$versionCode,apkSizeBytes:$apkSizeBytes,minSupportedVersionCode:$minSupportedVersionCode,releasedAt:$releasedAt,notes:$notes,apkUrl:$apkUrl,sha256:$sha256,signerSha256:$signerSha256}' > xiaxiaoji-update.json
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version_name=$version_name" >> "$GITHUB_OUTPUT"
           cp "$APK" xiaxiaoji-release.apk
