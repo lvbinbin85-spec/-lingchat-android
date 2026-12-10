@@ -1,11 +1,11 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.19",
-  "versionCode": 38,
+  "versionName": "0.9.20",
+  "versionCode": 39,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T13:27:25Z",
-  "notes": "- 好友页移除特别关心、分组切换和折叠箭头，只保留统一好友列表；保留新的朋友、二维码、扫一扫和好友原有操作。\n- 好友资料编辑移除分组与特别关心选项，保存备注和屏蔽设置时不覆盖原有分组字段。\n- 聊天首页点击搜索图标进入独立搜索页面，支持搜索会话名称与最近一条消息；首页不再展开搜索输入框。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.19-38/xiaxiaoji-release.apk",
-  "sha256": "d008f0cbc66ff4ccb434fccbef497b41a7d60a768d9e93efa5ae895175921f16",
+  "releasedAt": "2026-12-10T13:33:42Z",
+  "notes": "- 恢复好友页原有的“特别关心”“我的好友”等分组及可展开/收起箭头。\n- 移除好友页右侧重复的“好友”切换项与好友人数，只保留一个“好友”栏标题。\n- 保留聊天页放大镜进入独立搜索页面的交互。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.20-39/xiaxiaoji-release.apk",
+  "sha256": "ff8bb60faa60611c5521ede536045b6a538469c09c2e62497a259f6b196a0558",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
