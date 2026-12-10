@@ -4252,7 +4252,7 @@ private fun ChatScreen(
                     contentType = "audio/mp4",
                     bytes = bytes,
                     label = "语音",
-                    onStatus = { status -> syncMessage = status }
+                    onStatus = { status -> chatError = status }
                 )
                 val stored = "[[media:$key|$fileName]]"
                 val label = "语音消息 · ${duration}″"
