@@ -615,6 +615,47 @@ private fun XiaXiaoJiApp() {
 
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val storagePrefix = remember(signedIn.userId) { accountStoragePrefix(signedIn.userId) }
+    // Warm the contacts snapshot immediately after login/app launch. The Contacts tab can
+    // render the last known friends and avatars without waiting for its first network round-trip.
+    val contactsSnapshotKey = remember(signedIn.userId) { storagePrefix + "_contacts_snapshot" }
+    LaunchedEffect(signedIn.userId, signedIn.accessToken, contactsSnapshotKey) {
+        supervisorScope {
+            val friendsTask = async {
+                runCatching { cloudRequest("/v1/friends", signedIn.accessToken) }
+            }
+            val requestsTask = async {
+                runCatching { cloudRequest("/v1/friends/requests", signedIn.accessToken) }
+            }
+            val friendsResult = friendsTask.await()
+            val requestsResult = requestsTask.await()
+            if (friendsResult.isSuccess || requestsResult.isSuccess) {
+                val cached = decodeContactsSnapshot(prefs.getString(contactsSnapshotKey, null))
+                val friends = friendsResult.getOrNull()?.let { data ->
+                    val array = data.optJSONArray("friends") ?: JSONArray()
+                    buildList {
+                        for (index in 0 until array.length()) {
+                            array.optJSONObject(index)?.let { add(parseCloudFriend(it)) }
+                        }
+                    }
+                } ?: cached?.friends.orEmpty()
+                val requests = requestsResult.getOrNull()?.let { data ->
+                    val array = data.optJSONArray("requests") ?: JSONArray()
+                    buildList {
+                        for (index in 0 until array.length()) {
+                            val item = array.optJSONObject(index) ?: continue
+                            val sender = item.optJSONObject("sender") ?: continue
+                            add(CloudFriendRequest(item.optString("id"), parseCloudFriend(sender)))
+                        }
+                    }
+                } ?: cached?.requests.orEmpty()
+                ContactsSnapshotCache.put(signedIn.userId, friends, requests)
+                val snapshot = withContext(Dispatchers.Default) { encodeContactsSnapshot(friends, requests) }
+                withContext(Dispatchers.IO) {
+                    prefs.edit().putString(contactsSnapshotKey, snapshot).apply()
+                }
+            }
+        }
+    }
     val cloudConversationsKey = storagePrefix + "_cloud_conversations"
     val deletedConversationKey = storagePrefix + "_deleted_conversations"
     var deletedConversationIds by remember(storagePrefix) {
