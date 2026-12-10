@@ -85,6 +85,23 @@ jobs:
           JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
           PORT: "8080"
           HOST: 0.0.0.0
+      - name: Start isolated upload-proxy API with mock storage
+        run: |
+          npm start > /tmp/xiaxiaoji-upload-api.log 2>&1 &
+          echo $! > /tmp/xiaxiaoji-upload-api.pid
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8081/healthz; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/xiaxiaoji-upload-api.log
+          exit 1
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+          JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
+          PORT: "8081"
+          HOST: 0.0.0.0
           AWS_ENDPOINT_URL_S3: http://127.0.0.1:8090
           AWS_ACCESS_KEY_ID: ci-test-access-key
           AWS_SECRET_ACCESS_KEY: ci-test-secret-key
@@ -121,13 +138,13 @@ jobs:
           upload_payload="xiaxiaoji upload proxy smoke test"
           upload_size=$(printf '%s' "$upload_payload" | wc -c | tr -d ' ')
           upload_sha256=$(printf '%s' "$upload_payload" | sha256sum | awk '{print $1}')
-          upload_metadata=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/media/upload-url -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "$(jq -nc --arg name "ci-proxy-smoke.txt" --argjson size "$upload_size" '{fileName:$name,contentType:"text/plain",size:$size}')")
+          upload_metadata=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/media/upload-url -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "$(jq -nc --arg name "ci-proxy-smoke.txt" --argjson size "$upload_size" '{fileName:$name,contentType:"text/plain",size:$size}')")
           upload_key=$(printf '%s' "$upload_metadata" | jq -r '.key')
           upload_ticket=$(printf '%s' "$upload_metadata" | jq -r '.uploadTicket')
           test -n "$upload_key" -a -n "$upload_ticket" -a "$upload_ticket" != "null"
-          wrong_account_status=$(curl --silent --show-error -o /tmp/xiaxiaoji-wrong-upload.json -w "%{http_code}" -X PUT http://127.0.0.1:8080/v1/media/upload -H "Authorization: Bearer $second_token" -H "X-Upload-Ticket: $upload_ticket" -H "X-Upload-Content-Type: text/plain" -H "Content-Type: application/octet-stream" --data-binary "$upload_payload")
+          wrong_account_status=$(curl --silent --show-error -o /tmp/xiaxiaoji-wrong-upload.json -w "%{http_code}" -X PUT http://127.0.0.1:8081/v1/media/upload -H "Authorization: Bearer $second_token" -H "X-Upload-Ticket: $upload_ticket" -H "X-Upload-Content-Type: text/plain" -H "Content-Type: application/octet-stream" --data-binary "$upload_payload")
           test "$wrong_account_status" = "403"
-          uploaded=$(curl --fail --silent --show-error -X PUT http://127.0.0.1:8080/v1/media/upload -H "Authorization: Bearer $first_token" -H "X-Upload-Ticket: $upload_ticket" -H "X-Upload-Content-Type: text/plain" -H "Content-Type: application/octet-stream" --data-binary "$upload_payload")
+          uploaded=$(curl --fail --silent --show-error -X PUT http://127.0.0.1:8081/v1/media/upload -H "Authorization: Bearer $first_token" -H "X-Upload-Ticket: $upload_ticket" -H "X-Upload-Content-Type: text/plain" -H "Content-Type: application/octet-stream" --data-binary "$upload_payload")
           printf '%s' "$uploaded" | jq -e --arg key "$upload_key" --argjson size "$upload_size" '.success == true and .key == $key and .size == $size'
           mock_upload=$(curl --fail --silent --show-error http://127.0.0.1:8090/__last-upload)
           echo "Upload smoke expected key: $upload_key; expected size: $upload_size"
@@ -446,7 +463,7 @@ jobs:
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"prompt":"一只坐在窗边的猫"}')
           test "$image_status" = "503"
           jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/image-response.json
-          media_status=$(curl --silent --output /tmp/media-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/media/upload-url \
+          media_status=$(curl --silent --output /tmp/media-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8081/v1/media/upload-url \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"fileName":"test.png","contentType":"image/png","size":100}')
           test "$media_status" = "503"
           jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/media-response.json
@@ -454,17 +471,17 @@ jobs:
           # New media policy accepts common video MIME types up to exactly 100 MiB.
           # With storage intentionally unconfigured in CI, a valid request reaches
           # the expected fail-closed 503 rather than being rejected by validation.
-          video_media_status=$(curl --silent --output /tmp/video-media-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/media/upload-url \
+          video_media_status=$(curl --silent --output /tmp/video-media-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8081/v1/media/upload-url \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
             -d '{"fileName":"test.mp4","contentType":"video/mp4","size":20971519}')
           test "$video_media_status" = "503"
           jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/video-media-response.json
-          max_video_status=$(curl --silent --output /tmp/max-video-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/media/upload-url \
+          max_video_status=$(curl --silent --output /tmp/max-video-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8081/v1/media/upload-url \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
             -d '{"fileName":"test.mp4","contentType":"video/mp4","size":104857600}')
           test "$max_video_status" = "503"
           jq -e '.error == "STORAGE_NOT_CONFIGURED"' /tmp/max-video-response.json
-          oversized_video_status=$(curl --silent --output /tmp/oversized-video-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/media/upload-url \
+          oversized_video_status=$(curl --silent --output /tmp/oversized-video-response.json --write-out "%{http_code}" -X POST http://127.0.0.1:8081/v1/media/upload-url \
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
             -d '{"fileName":"too-large.mp4","contentType":"video/mp4","size":104857601}')
           test "$oversized_video_status" = "400"
