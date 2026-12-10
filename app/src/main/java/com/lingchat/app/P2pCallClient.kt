@@ -2,6 +2,7 @@ package com.lingchat.app
 
 import android.content.Context
 import android.content.Intent
+import android.view.SurfaceHolder
 import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.os.Build
@@ -64,7 +65,7 @@ import livekit.org.webrtc.StatsObserver
 import livekit.org.webrtc.StatsReport
 import livekit.org.webrtc.SdpObserver
 import livekit.org.webrtc.SessionDescription
-import io.livekit.android.renderer.TextureViewRenderer
+import livekit.org.webrtc.SurfaceViewRenderer
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.SurfaceTextureHelper
 import livekit.org.webrtc.VideoFrame
@@ -680,9 +681,9 @@ internal class P2pCallClient(
                                 remoteVideoFrames.get() == 0L ->
                                     "视频诊断：对方视频已解码，但渲染器尚未收到可显示帧"
                                 !remoteRendererDisplayed.get() ->
-                                    "视频诊断：对方媒体帧已到达，但远端 TextureView 显示表面尚未刷新"
+                                    "视频诊断：对方视频帧已到达，但远端 SurfaceView 尚未完成首帧绘制"
                                 !localRendererDisplayed.get() ->
-                                    "视频诊断：对方画面已显示，但本机预览显示表面尚未刷新"
+                                    "视频诊断：对方画面已显示，但本机预览 SurfaceView 尚未完成首帧绘制"
                                 else ->
                                     "视频诊断：本机和对方画面均已实际刷新到显示表面"
                             }
@@ -705,8 +706,8 @@ internal class P2pCallClient(
     }
 
     /**
-     * Called only after TextureView reports that its SurfaceTexture has been updated.
-     * This is a stronger display confirmation than merely receiving a decoded VideoFrame.
+     * Called from RendererEvents.onFirstFrameRendered after WebRTC's EGL renderer
+     * has drawn a frame into the corresponding SurfaceView's native surface.
      */
     fun markRendererDisplayed(isLocal: Boolean) {
         if (closed) return
@@ -1033,58 +1034,62 @@ private fun WebRtcVideoSurface(
     val latestFirstFrameCallback = rememberUpdatedState(onFirstFrameRendered)
     val latestRendererStateCallback = rememberUpdatedState(onRendererState)
     val latestFrameDisplayedCallback = rememberUpdatedState(onFrameActuallyDisplayed)
-    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
     val scalingType = if (mirror) RendererCommon.ScalingType.SCALE_ASPECT_FIT
         else RendererCommon.ScalingType.SCALE_ASPECT_FILL
 
     AndroidView(
         factory = { viewContext ->
-            val surfaceFrameReported = AtomicBoolean(false)
-            object : TextureViewRenderer(viewContext) {
-                override fun onSurfaceTextureAvailable(
-                    surface: SurfaceTexture,
-                    width: Int,
-                    height: Int
-                ) {
-                    super.onSurfaceTextureAvailable(surface, width, height)
+            object : SurfaceViewRenderer(viewContext) {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    super.surfaceCreated(holder)
                     mainHandler.post {
                         latestRendererStateCallback.value?.invoke(
-                            (if (isLocal) "本机预览" else "对方画面") +
-                                "显示表面已就绪 ${width}×${height}"
+                            (if (isLocal) "本机预览" else "对方画面") + " Surface 已创建"
                         )
                     }
                 }
 
-                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                    super.onSurfaceTextureUpdated(surface)
-                    if (surfaceFrameReported.compareAndSet(false, true)) {
-                        mainHandler.post {
-                            latestRendererStateCallback.value?.invoke(
-                                if (isLocal) "本机预览画面已刷新到 TextureView 显示表面"
-                                else "对方画面已刷新到 TextureView 显示表面"
-                            )
-                            latestFrameDisplayedCallback.value?.invoke()
-                        }
+                override fun surfaceChanged(
+                    holder: SurfaceHolder,
+                    format: Int,
+                    width: Int,
+                    height: Int
+                ) {
+                    super.surfaceChanged(holder, format, width, height)
+                    mainHandler.post {
+                        latestRendererStateCallback.value?.invoke(
+                            (if (isLocal) "本机预览" else "对方画面") +
+                                " Surface 尺寸 ${width}×${height}"
+                        )
                     }
                 }
             }.apply {
-                // Video frames are fully opaque. Keep the TextureView opaque so Android
-                // does not alpha-compose the camera frame as a translucent overlay.
-                isOpaque = true
+                // The local preview is a picture-in-picture surface. Place it above the
+                // main remote SurfaceView, but keep it below the app window controls.
+                // This must be set before the SurfaceView is attached to the window.
+                if (isLocal) setZOrderMediaOverlay(true)
                 init(eglContext, object : RendererCommon.RendererEvents {
                     override fun onFirstFrameRendered() {
                         mainHandler.post {
                             latestRendererStateCallback.value?.invoke(
-                                "EGL 已绘制首帧，等待显示表面刷新"
+                                if (isLocal) "本机预览已完成 Surface 首帧绘制"
+                                else "对方画面已完成 Surface 首帧绘制"
                             )
                             latestFirstFrameCallback.value?.invoke()
+                            latestFrameDisplayedCallback.value?.invoke()
                         }
                     }
 
-                    override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
+                    override fun onFrameResolutionChanged(
+                        videoWidth: Int,
+                        videoHeight: Int,
+                        rotation: Int
+                    ) {
                         mainHandler.post {
                             latestRendererStateCallback.value?.invoke(
-                                "收到 ${videoWidth}×${videoHeight} 帧，正在渲染"
+                                (if (isLocal) "本机预览" else "对方画面") +
+                                    "收到 ${videoWidth}×${videoHeight} 帧，正在绘制"
                             )
                         }
                     }
@@ -1095,7 +1100,6 @@ private fun WebRtcVideoSurface(
             }
         },
         update = { view ->
-            view.isOpaque = true
             view.setMirror(mirror)
             view.setScalingType(scalingType)
         },
