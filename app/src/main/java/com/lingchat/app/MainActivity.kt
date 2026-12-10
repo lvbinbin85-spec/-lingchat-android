@@ -621,10 +621,22 @@ private fun XiaXiaoJiApp() {
     LaunchedEffect(signedIn.userId, signedIn.accessToken, contactsSnapshotKey) {
         supervisorScope {
             val friendsTask = async {
-                runCatching { cloudRequest("/v1/friends", signedIn.accessToken) }
+                try {
+                    Result.success(cloudRequest("/v1/friends", signedIn.accessToken))
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
             }
             val requestsTask = async {
-                runCatching { cloudRequest("/v1/friends/requests", signedIn.accessToken) }
+                try {
+                    Result.success(cloudRequest("/v1/friends/requests", signedIn.accessToken))
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
             }
             val friendsResult = friendsTask.await()
             val requestsResult = requestsTask.await()
