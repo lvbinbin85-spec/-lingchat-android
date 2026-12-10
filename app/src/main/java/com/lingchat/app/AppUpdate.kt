@@ -21,7 +21,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.selects.onAwait
 import kotlinx.coroutines.selects.select
 import java.io.IOException
 import android.content.BroadcastReceiver
