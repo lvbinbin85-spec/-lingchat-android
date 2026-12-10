@@ -571,7 +571,7 @@ private fun XiaXiaoJiApp() {
                 }
             }
         }.getOrDefault(emptyList())
-        mutableStateOf(cached)
+        mutableStateOf(cached.filterNot { it.id in deletedConversationIds })
     }
     SideEffect {
         prefs.edit().putString(cloudConversationsKey, encodeConversations(conversations)).apply()
@@ -655,6 +655,19 @@ private fun XiaXiaoJiApp() {
         realtimeEvents.collect { raw ->
             val event = runCatching { JSONObject(raw) }.getOrNull() ?: return@collect
             when (event.optString("type")) {
+                "conversation.deleted" -> {
+                    val conversationId = event.optString("conversationId")
+                    if (conversationId.isNotBlank() && event.optString("userId") == signedIn.userId) {
+                        deletedConversationIds = deletedConversationIds + conversationId
+                        conversations = conversations.filterNot { it.id == conversationId }
+                        messagesByChat = messagesByChat - conversationId
+                        pinnedConversationIds = pinnedConversationIds - conversationId
+                        mutedConversationIds = mutedConversationIds - conversationId
+                        if (activeChat?.id == conversationId) activeChat = null
+                        prefs.edit().putString(chatCacheKey, encodeChatCache(messagesByChat)).apply()
+                        syncMessage = "聊天已在其他设备删除"
+                    }
+                }
                 "call.invite" -> {
                     val callId = event.optString("callId")
                     val conversationId = event.optString("conversationId")
@@ -771,7 +784,13 @@ private fun XiaXiaoJiApp() {
                     )
                 }
             }
-            conversations = refreshed.filterNot { it.id in deletedConversationIds }
+            val serverConversationIds = refreshed.mapTo(mutableSetOf()) { it.id }
+            val rejoinedConversationIds = deletedConversationIds.intersect(serverConversationIds)
+            if (rejoinedConversationIds.isNotEmpty()) {
+                deletedConversationIds = deletedConversationIds - rejoinedConversationIds
+            }
+            // The authenticated server membership list is authoritative.
+            conversations = refreshed
             syncMessage = if (conversations.isEmpty()) "云端已连接 · 暂无会话，请到通讯录添加朋友" else "实时消息已连接"
         } catch (e: Exception) {
             syncMessage = e.message ?: "云端同步暂不可用"
@@ -1213,20 +1232,38 @@ private fun XiaXiaoJiApp() {
                                     }
                                 }
                             },
-                            onDeleteConversation = { conversation ->
+                            onDeleteConversation = { conversation, onComplete ->
                                 scope.launch {
+                                    var succeeded = false
                                     try {
-                                        cloudRequest("/v1/conversations/${conversation.id}", signedIn.accessToken, "DELETE")
+                                        val result = cloudRequest(
+                                            "/v1/conversations/${conversation.id}",
+                                            signedIn.accessToken,
+                                            "DELETE"
+                                        )
+                                        if (!result.optBoolean("success") || !result.optBoolean("deletedForMe")) {
+                                            throw IllegalStateException("服务器未确认删除成功，请重试")
+                                        }
+
                                         deletedConversationIds = deletedConversationIds + conversation.id
                                         conversations = conversations.filterNot { it.id == conversation.id }
-                                        messagesByChat = messagesByChat - conversation.id
+                                        val updatedMessages = messagesByChat - conversation.id
+                                        messagesByChat = updatedMessages
                                         if (activeChat?.id == conversation.id) activeChat = null
                                         pinnedConversationIds = pinnedConversationIds - conversation.id
                                         mutedConversationIds = mutedConversationIds - conversation.id
-                                        prefs.edit().remove(chatCacheKey).apply()
-                                        syncMessage = if (conversation.group) "已退出群聊" else "会话已从你的账号删除"
+                                        prefs.edit().putString(chatCacheKey, encodeChatCache(updatedMessages)).apply()
+
+                                        syncMessage = if (conversation.group) {
+                                            "已退出群聊，其他成员的聊天记录不受影响"
+                                        } else {
+                                            "聊天已从你的账号删除，对方记录和好友关系未受影响"
+                                        }
+                                        succeeded = true
                                     } catch (e: Exception) {
                                         syncMessage = e.message ?: "删除会话失败，请重试"
+                                    } finally {
+                                        onComplete(succeeded)
                                     }
                                 }
                             },
@@ -1905,7 +1942,7 @@ private fun MessagesScreen(
     onTogglePin: (String) -> Unit,
     onMarkUnread: (String) -> Unit,
     onHideConversation: (Conversation) -> Unit,
-    onDeleteConversation: (Conversation) -> Unit,
+    onDeleteConversation: (Conversation, (Boolean) -> Unit) -> Unit,
     onOpenChat: (Conversation) -> Unit,
     onSearchResult: (Conversation) -> Unit,
     onOpenSearch: () -> Unit,
@@ -1951,7 +1988,7 @@ private fun MessagesScreen(
                     onTogglePin = { onTogglePin(conversation.id) },
                     onMarkUnread = { onMarkUnread(conversation.id) },
                     onHideConversation = { onHideConversation(conversation) },
-                    onDeleteConversation = { onDeleteConversation(conversation) },
+                    onDeleteConversation = { onComplete -> onDeleteConversation(conversation, onComplete) },
                     onClick = { onSearchResult(conversation) }
                 )
             }
@@ -2134,11 +2171,12 @@ private fun ConversationRow(
     onTogglePin: () -> Unit,
     onMarkUnread: () -> Unit,
     onHideConversation: () -> Unit,
-    onDeleteConversation: () -> Unit,
+    onDeleteConversation: ((Boolean) -> Unit) -> Unit,
     onClick: () -> Unit
 ) {
     var menuExpanded by remember(conversation.id) { mutableStateOf(false) }
     var confirmDelete by remember(conversation.id) { mutableStateOf(false) }
+    var deleteSubmitting by remember(conversation.id) { mutableStateOf(false) }
     val displayPreview = remember(conversation.preview) {
         if (conversation.preview.startsWith("[[media:")) "媒体消息" else conversation.preview
     }
@@ -2253,7 +2291,7 @@ private fun ConversationRow(
 
     if (confirmDelete) {
         AlertDialog(
-            onDismissRequest = { confirmDelete = false },
+            onDismissRequest = { if (!deleteSubmitting) confirmDelete = false },
             title = { Text(if (conversation.group) "退出群聊？" else "删除该聊天？") },
             text = {
                 Text(
@@ -2262,12 +2300,24 @@ private fun ConversationRow(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    onDeleteConversation()
-                }) { Text(if (conversation.group) "确认退出" else "确认删除", color = Color(0xFFD66B63)) }
+                TextButton(
+                    enabled = !deleteSubmitting,
+                    onClick = {
+                        if (!deleteSubmitting) {
+                            deleteSubmitting = true
+                            onDeleteConversation { succeeded ->
+                                deleteSubmitting = false
+                                if (succeeded) confirmDelete = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (deleteSubmitting) "删除中…" else if (conversation.group) "确认退出" else "确认删除", color = Color(0xFFD66B63))
+                }
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } }
+            dismissButton = {
+                TextButton(enabled = !deleteSubmitting, onClick = { confirmDelete = false }) { Text("取消") }
+            }
         )
     }
 }

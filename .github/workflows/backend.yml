@@ -202,6 +202,7 @@ jobs:
             -H "Content-Type: application/json" -d '{"identifier":"third@example.test","displayName":"测试用户丙","password":"test-password-789"}')
           third_token=$(printf '%s' "$third" | jq -r '.accessToken')
           third_id=$(printf '%s' "$third" | jq -r '.user.id')
+          echo "THIRD_ID=$third_id" >> "$GITHUB_ENV"
           curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/friends/requests \
             -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"receiverId\":\"$third_id\"}" > /dev/null
           third_request_id=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/friends/requests -H "Authorization: Bearer $third_token" | jq -r '.requests[0].id')
@@ -647,6 +648,12 @@ jobs:
           curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
             -H "Authorization: Bearer $SECOND_TOKEN" | jq -e '.messages | length > 0'
 
+          # A second device can repeat the delete without a 404 or stale row.
+          curl --fail --silent --show-error -X DELETE "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID" \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.success == true and .deletedForMe == true and .alreadyDeleted == true'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq --arg id "$CONVERSATION_ID" -e 'all(.conversations[]; .id != $id)'
+
           # Recreating a direct chat after deleting it for one account must
           # reuse the friend's remaining conversation, not create a duplicate.
           reopened=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/conversations \
@@ -673,6 +680,23 @@ jobs:
             -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.messages | length == 1 and .[0].content == "重新联系后的新消息"'
           curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID/messages" \
             -H "Authorization: Bearer $SECOND_TOKEN" | jq -e 'any(.messages[]; .content == "重新联系后的新消息")'
+          # Leaving a group removes only this account and preserves other members' messages.
+          delete_group=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/conversations \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg a "$SECOND_ID" --arg b "$THIRD_ID" '{participantIds:[$a,$b],title:"删除群聊验证"}')")
+          delete_group_id=$(printf '%s' "$delete_group" | jq -r '.conversation.id')
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$delete_group_id/messages" \
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+            -d '{"content":"群聊删除保留其他成员记录"}' | jq -e '.message.content == "群聊删除保留其他成员记录"'
+          curl --fail --silent --show-error -X DELETE "http://127.0.0.1:8080/v1/conversations/$delete_group_id" \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.success == true and .deletedForMe == true and .conversationDeleted == false and .remainingMemberCount == 2'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq --arg id "$delete_group_id" -e 'all(.conversations[]; .id != $id)'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
+            -H "Authorization: Bearer $SECOND_TOKEN" | jq --arg id "$delete_group_id" -e 'any(.conversations[]; .id == $id)'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations/$delete_group_id/messages" \
+            -H "Authorization: Bearer $SECOND_TOKEN" | jq -e 'any(.messages[]; .content == "群聊删除保留其他成员记录")'
+
       - name: Verify proxy-aware rate limiting and HTTP 429 responses
         working-directory: server
         env:

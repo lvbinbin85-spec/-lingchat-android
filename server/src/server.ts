@@ -1756,11 +1756,27 @@ app.delete("/v1/conversations/:conversationId", async (request, reply) => {
   const conversationId = (request.params as { conversationId: string }).conversationId;
 
   const result = await prisma.$transaction(async (tx) => {
+    // Serialize removals for one chat so multiple devices cannot race member
+    // promotion and last-member cleanup.
+    await tx.$queryRawUnsafe<{ id: string }[]>(
+      'SELECT "id" FROM "Conversation" WHERE "id" = $1 FOR UPDATE',
+      conversationId
+    );
+
     const currentMember = await tx.conversationMember.findUnique({
       where: { conversationId_userId: { conversationId, userId } },
       include: { conversation: true }
     });
-    if (!currentMember) return { error: "CONVERSATION_NOT_FOUND" as const };
+    if (!currentMember) {
+      const remainingMemberCount = await tx.conversationMember.count({ where: { conversationId } });
+      return {
+        success: true as const,
+        deletedForMe: true as const,
+        alreadyDeleted: true as const,
+        conversationDeleted: remainingMemberCount === 0,
+        remainingMemberCount
+      };
+    }
 
     const remainingMembers = await tx.conversationMember.findMany({
       where: { conversationId, userId: { not: userId } },
@@ -1781,18 +1797,36 @@ app.delete("/v1/conversations/:conversationId", async (request, reply) => {
       }
     }
 
-    await tx.conversationMember.delete({ where: { id: currentMember.id } });
-    if (remainingMembers.length === 0) {
+    // deleteMany makes a repeated or concurrent request safe.
+    const removed = await tx.conversationMember.deleteMany({
+      where: { id: currentMember.id, conversationId, userId }
+    });
+    if (removed.count === 0) {
+      const remainingMemberCount = await tx.conversationMember.count({ where: { conversationId } });
+      return {
+        success: true as const,
+        deletedForMe: true as const,
+        alreadyDeleted: true as const,
+        conversationDeleted: remainingMemberCount === 0,
+        remainingMemberCount
+      };
+    }
+
+    const remainingMemberCount = await tx.conversationMember.count({ where: { conversationId } });
+    const conversationDeleted = remainingMemberCount === 0;
+    if (conversationDeleted) {
       await tx.conversation.delete({ where: { id: conversationId } });
     }
     return {
       success: true as const,
       deletedForMe: true as const,
-      conversationDeleted: remainingMembers.length === 0
+      alreadyDeleted: false as const,
+      conversationDeleted,
+      remainingMemberCount
     };
   });
 
-  if ("error" in result) return reply.code(404).send({ error: result.error });
+  sendRealtimeEvent(userId, { type: "conversation.deleted", conversationId, userId });
   return result;
 });
 
