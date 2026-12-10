@@ -5844,7 +5844,7 @@ private fun CloudflareVideoSurface(
                 ) {
                     super.onSurfaceTextureAvailable(surface, width, height)
                     mainHandler.post {
-                        latestRendererState.value.invoke("显示表面就绪 \${width}×\${height}")
+                        latestRendererState.value.invoke("显示表面就绪 ${width}×${height}")
                     }
                 }
 
@@ -5871,7 +5871,7 @@ private fun CloudflareVideoSurface(
                         rotation: Int
                     ) {
                         mainHandler.post {
-                            latestRendererState.value.invoke("收到 \${videoWidth}×\${videoHeight} 视频帧")
+                            latestRendererState.value.invoke("收到 ${videoWidth}×${videoHeight} 视频帧")
                         }
                     }
                 })
