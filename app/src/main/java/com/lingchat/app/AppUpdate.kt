@@ -85,7 +85,11 @@ internal data class AppRelease(
 internal data class InstalledAppVersion(val versionName: String, val versionCode: Long)
 
 internal object AppUpdateManager {
-    private const val MANIFEST_URL = "https://raw.githubusercontent.com/lvbinbin85-spec/-lingchat-android/feature/one-to-one-only/xiaxiaoji-update.json"
+    private val MANIFEST_URLS = listOf(
+        "https://github.com/lvbinbin85-spec/-lingchat-android/releases/latest/download/xiaxiaoji-update.json",
+        "https://cdn.jsdelivr.net/gh/lvbinbin85-spec/-lingchat-android@feature/one-to-one-only/xiaxiaoji-update.json",
+        "https://raw.githubusercontent.com/lvbinbin85-spec/-lingchat-android/feature/one-to-one-only/xiaxiaoji-update.json"
+    )
     private const val APK_MAX_BYTES = 250L * 1024L * 1024L
     private const val PREFS = "xia_xiao_ji_app_update"
     private val http = OkHttpClient.Builder()
@@ -105,10 +109,10 @@ internal object AppUpdateManager {
     }
 
     suspend fun checkLatest(context: Context): AppRelease? = withContext(Dispatchers.IO) {
-        // Read the small public manifest directly instead of calling GitHub's
-        // unauthenticated REST API, which can return HTTP 403 when rate-limited.
-        val manifestUrl = "$MANIFEST_URL?cacheBust=${System.currentTimeMillis()}"
-        val json = getJson(manifestUrl) ?: return@withContext null
+        // Public update metadata must be identical for every login account.
+        // Try independent public hosts so a single CDN/GitHub edge failure does not
+        // make this device appear to have no update.
+        val json = fetchLatestManifest()
         val release = AppRelease(
             packageName = json.getString("packageName"),
             versionName = json.getString("versionName"),
@@ -131,7 +135,23 @@ internal object AppUpdateManager {
         release
     }
 
-    private fun getJson(url: String): JSONObject? {
+    private fun fetchLatestManifest(): JSONObject {
+        var lastError: Exception? = null
+        for (baseUrl in MANIFEST_URLS) {
+            val url = "$baseUrl?cacheBust=${System.currentTimeMillis()}"
+            try {
+                return getJson(url)
+            } catch (error: Exception) {
+                lastError = error
+            }
+        }
+        throw IllegalStateException(
+            "无法连接公开更新服务器，请检查网络后重试。最后错误：${lastError?.message ?: "未知错误"}",
+            lastError
+        )
+    }
+
+    private fun getJson(url: String): JSONObject {
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
@@ -140,8 +160,9 @@ internal object AppUpdateManager {
             .header("User-Agent", "XiaXiaoJi-Android-Updater")
             .build()
         http.newCall(request).execute().use { response ->
-            if (response.code == 404) return null
-            if (!response.isSuccessful) throw IllegalStateException("检查更新失败（HTTP ${response.code}）")
+            if (!response.isSuccessful) {
+                throw IllegalStateException("更新源返回 HTTP ${response.code}")
+            }
             val text = response.body?.string().orEmpty()
             if (text.isBlank()) throw IllegalStateException("更新服务器返回了空内容")
             return JSONObject(text)
