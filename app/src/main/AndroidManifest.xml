@@ -30,9 +30,12 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
-        <receiver
-            android:name=".AppUpdateInstallStatusReceiver"
-            android:exported="false" />
+        <activity
+            android:name=".AppUpdateInstallStatusActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service
             android:name=".CallForegroundService"
             android:exported="false"
