@@ -593,92 +593,90 @@ internal class AppUpdateDownloadWorker(
 }
 
 internal class AppUpdateInstallStatusReceiver : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-            val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
-            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                val confirmation = if (Build.VERSION.SDK_INT >= 33) {
-                    intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(Intent.EXTRA_INTENT)
-                }
-                if (confirmation != null) {
-                    confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(confirmation)
-                } else {
-                    prefs.edit().putString(KEY_LAST_INSTALL_RESULT, "安装器要求确认，但没有返回确认界面").apply()
-                }
-                return
-            }
-            val result = if (status == PackageInstaller.STATUS_SUCCESS) {
-                "安装成功"
+    override fun onReceive(context: Context, intent: Intent) {
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            val confirmation = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
             } else {
-                when (status) {
-                    PackageInstaller.STATUS_FAILURE_ABORTED -> "你取消了安装，可以重新尝试"
-                    PackageInstaller.STATUS_FAILURE_BLOCKED -> "系统阻止了安装，请检查设备安装策略"
-                    PackageInstaller.STATUS_FAILURE_CONFLICT -> "安装冲突，请确认应用未被其他安装任务占用"
-                    PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "当前设备不兼容此安装包"
-                    PackageInstaller.STATUS_FAILURE_INVALID -> "安装包无效或签名校验失败"
-                    PackageInstaller.STATUS_FAILURE_STORAGE -> "设备存储空间不足，请清理空间后重试"
-                    else -> "安装失败：${message.ifBlank { "系统未提供原因" }}"
-                }
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_INTENT)
             }
-            prefs.edit().putString(KEY_LAST_INSTALL_RESULT, result).apply()
-            if (status == PackageInstaller.STATUS_SUCCESS) {
-                File(context.filesDir, "app-updates").listFiles()
-                    ?.filter { it.name.startsWith("xiaxiaoji-") && (it.name.endsWith(".apk") || it.name.endsWith(".apk.part")) }
-                    ?.forEach { it.delete() }
-                File(context.filesDir, "app-updates/xiaxiaoji-update.apk").delete()
-                File(context.filesDir, "app-updates/xiaxiaoji-update.apk.part").delete()
+            if (confirmation != null) {
+                confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(confirmation)
+            } else {
+                prefs.edit().putString(KEY_LAST_INSTALL_RESULT, "安装器要求确认，但没有返回确认界面").apply()
+            }
+            return
+        }
+
+        val result = if (status == PackageInstaller.STATUS_SUCCESS) {
+            "安装成功"
+        } else {
+            when (status) {
+                PackageInstaller.STATUS_FAILURE_ABORTED -> "你取消了安装，可以重新尝试"
+                PackageInstaller.STATUS_FAILURE_BLOCKED -> "系统阻止了安装，请检查设备安装策略"
+                PackageInstaller.STATUS_FAILURE_CONFLICT -> "安装冲突，请确认应用未被其他安装任务占用"
+                PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "当前设备不兼容此安装包"
+                PackageInstaller.STATUS_FAILURE_INVALID -> "安装包无效或签名校验失败"
+                PackageInstaller.STATUS_FAILURE_STORAGE -> "设备存储空间不足，请清理空间后重试"
+                else -> "安装失败：${message.ifBlank { "系统未提供原因" }}"
             }
         }
-    
-        companion object {
-            const val ACTION_INSTALL_STATUS = "com.lingchat.app.APP_UPDATE_INSTALL_STATUS"
-            const val PREFS = "xia_xiao_ji_app_update"
-            const val KEY_LAST_INSTALL_RESULT = "last_install_result"
+        prefs.edit().putString(KEY_LAST_INSTALL_RESULT, result).apply()
+        if (status == PackageInstaller.STATUS_SUCCESS) {
+            File(context.filesDir, "app-updates").listFiles()
+                ?.filter { it.name.startsWith("xiaxiaoji-") && (it.name.endsWith(".apk") || it.name.endsWith(".apk.part")) }
+                ?.forEach { it.delete() }
+            File(context.filesDir, "app-updates/xiaxiaoji-update.apk").delete()
+            File(context.filesDir, "app-updates/xiaxiaoji-update.apk.part").delete()
         }
     }
-    
-    @Composable
-    internal fun AppUpdateSettingsSection() {
-        val context = LocalContext.current
-        val lifecycleOwner = LocalLifecycleOwner.current
-        val scope = rememberCoroutineScope()
-        val workManager = remember { WorkManager.getInstance(context) }
-        val installed = remember { AppUpdateManager.installedVersion(context) }
-        var release by remember { mutableStateOf<AppRelease?>(null) }
-        var checking by remember { mutableStateOf(false) }
-        var workInfo by remember { mutableStateOf<WorkInfo?>(null) }
-        var downloadedFile by remember { mutableStateOf<File?>(null) }
-        var notice by remember { mutableStateOf("正在检查公开版本…") }
-        var installAllowed by remember { mutableStateOf(AppUpdateManager.hasInstallPermission(context)) }
-        var lastInstallResult by remember {
-            mutableStateOf(
-                context.getSharedPreferences(AppUpdateInstallStatusReceiver.PREFS, Context.MODE_PRIVATE)
-                    .getString(AppUpdateInstallStatusReceiver.KEY_LAST_INSTALL_RESULT, null)
-            )
-        }
-    
-        fun check() {
-            scope.launch {
-                checking = true
-                notice = "正在检查夏小集公开版本…"
-                try {
-                    val latest = AppUpdateManager.checkLatest(context)
-                    release = latest
-                    workInfo = null
-                    downloadedFile = latest?.let { candidate ->
-                        withContext(Dispatchers.IO) {
-                            AppUpdateManager.completedFile(context, candidate).takeIf { file ->
-                                file.isFile && runCatching {
-                                    AppUpdateManager.verify(context, file, candidate)
-                                }.isSuccess
-                            }
-                        } finally {
-                            output.fd.sync()
+
+    companion object {
+        const val ACTION_INSTALL_STATUS = "com.lingchat.app.APP_UPDATE_INSTALL_STATUS"
+        const val PREFS = "xia_xiao_ji_app_update"
+        const val KEY_LAST_INSTALL_RESULT = "last_install_result"
+    }
+}
+
+@Composable
+internal fun AppUpdateSettingsSection() {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val workManager = remember { WorkManager.getInstance(context) }
+    val installed = remember { AppUpdateManager.installedVersion(context) }
+    var release by remember { mutableStateOf<AppRelease?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    var workInfo by remember { mutableStateOf<WorkInfo?>(null) }
+    var downloadedFile by remember { mutableStateOf<File?>(null) }
+    var notice by remember { mutableStateOf("正在检查公开版本…") }
+    var installAllowed by remember { mutableStateOf(AppUpdateManager.hasInstallPermission(context)) }
+    var lastInstallResult by remember {
+        mutableStateOf(
+            context.getSharedPreferences(AppUpdateInstallStatusReceiver.PREFS, Context.MODE_PRIVATE)
+                .getString(AppUpdateInstallStatusReceiver.KEY_LAST_INSTALL_RESULT, null)
+        )
+    }
+
+    fun check() {
+        scope.launch {
+            checking = true
+            notice = "正在检查夏小集公开版本…"
+            try {
+                val latest = AppUpdateManager.checkLatest(context)
+                release = latest
+                downloadedFile = latest?.let { candidate ->
+                    withContext(Dispatchers.IO) {
+                        val file = AppUpdateManager.completedFile(context, candidate)
+                        file.takeIf {
+                            it.isFile && runCatching {
+                                AppUpdateManager.verify(context, it, candidate)
+                            }.isSuccess
                         }
                     }
                 }
@@ -714,6 +712,7 @@ internal class AppUpdateInstallStatusReceiver : BroadcastReceiver() {
                 downloadedFile = null
             }
         }
+
         val workName = AppUpdateManager.uniqueWorkName(candidate)
         while (isActive) {
             val latestWork = withContext(Dispatchers.IO) {
