@@ -7,6 +7,8 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -1088,71 +1090,87 @@ private fun WebRtcVideoSurface(
 
     AndroidView(
         factory = { viewContext ->
-            val surfaceFrameReported = AtomicBoolean(false)
-            object : TextureViewRenderer(viewContext) {
-                override fun onSurfaceTextureAvailable(
-                    surface: SurfaceTexture,
-                    width: Int,
-                    height: Int
-                ) {
-                    super.onSurfaceTextureAvailable(surface, width, height)
-                    mainHandler.post {
-                        latestRendererStateCallback.value?.invoke(
-                            (if (isLocal) "本机预览" else "对方画面") +
-                                " TextureView 表面已就绪 ${width}×${height}"
-                        )
-                    }
-                }
+            // Host TextureViewRenderer in a real Android container, matching LiveKit's
+            // Compose component. This gives the renderer its own measured child bounds
+            // instead of making TextureViewRenderer itself the Compose AndroidView root.
+            FrameLayout(viewContext).apply {
+                clipChildren = true
+                clipToPadding = true
+                val videoRenderer = object : TextureViewRenderer(viewContext) {
+                    private val surfaceFrameReported = AtomicBoolean(false)
 
-                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                    super.onSurfaceTextureUpdated(surface)
-                    if (surfaceFrameReported.compareAndSet(false, true)) {
-                        mainHandler.post {
-                            latestRendererStateCallback.value?.invoke(
-                                if (isLocal) "本机预览第一帧已刷新到 TextureView"
-                                else "对方画面第一帧已刷新到 TextureView"
-                            )
-                            latestFrameDisplayedCallback.value?.invoke()
-                        }
-                    }
-                }
-            }.apply {
-                // TextureView participates in the normal Compose/window composition order.
-                // This avoids two independently-z-ordered SurfaceViews covering each other.
-                isOpaque = true
-                init(eglContext, object : RendererCommon.RendererEvents {
-                    override fun onFirstFrameRendered() {
-                        mainHandler.post {
-                            latestRendererStateCallback.value?.invoke(
-                                if (isLocal) "本机摄像头首帧已完成 EGL 绘制，等待 TextureView 刷新"
-                                else "对方视频首帧已完成 EGL 绘制，等待 TextureView 刷新"
-                            )
-                            latestFirstFrameCallback.value?.invoke()
-                        }
-                    }
-
-                    override fun onFrameResolutionChanged(
-                        videoWidth: Int,
-                        videoHeight: Int,
-                        rotation: Int
+                    override fun onSurfaceTextureAvailable(
+                        surface: SurfaceTexture,
+                        width: Int,
+                        height: Int
                     ) {
+                        super.onSurfaceTextureAvailable(surface, width, height)
                         mainHandler.post {
                             latestRendererStateCallback.value?.invoke(
                                 (if (isLocal) "本机预览" else "对方画面") +
-                                    "已收到 ${videoWidth}×${videoHeight} 帧，正在渲染"
+                                    " TextureView 表面已就绪 ${width}×${height}，视图 ${this.width}×${this.height}"
                             )
                         }
                     }
-                })
-                setMirror(mirror)
-                setScalingType(scalingType)
-                renderer = this
+
+                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                        super.onSurfaceTextureUpdated(surface)
+                        if (surfaceFrameReported.compareAndSet(false, true)) {
+                            mainHandler.post {
+                                latestRendererStateCallback.value?.invoke(
+                                    if (isLocal) "本机预览第一帧已刷新到 TextureView"
+                                    else "对方画面第一帧已刷新到 TextureView"
+                                )
+                                latestFrameDisplayedCallback.value?.invoke()
+                            }
+                        }
+                    }
+                }.apply {
+                    isOpaque = true
+                    init(eglContext, object : RendererCommon.RendererEvents {
+                        override fun onFirstFrameRendered() {
+                            mainHandler.post {
+                                latestRendererStateCallback.value?.invoke(
+                                    if (isLocal) "本机摄像头首帧已完成 EGL 绘制，等待 TextureView 刷新"
+                                    else "对方视频首帧已完成 EGL 绘制，等待 TextureView 刷新"
+                                )
+                                latestFirstFrameCallback.value?.invoke()
+                            }
+                        }
+
+                        override fun onFrameResolutionChanged(
+                            videoWidth: Int,
+                            videoHeight: Int,
+                            rotation: Int
+                        ) {
+                            mainHandler.post {
+                                latestRendererStateCallback.value?.invoke(
+                                    (if (isLocal) "本机预览" else "对方画面") +
+                                        "已收到 ${videoWidth}×${videoHeight} 帧，等待 EGL 首帧绘制"
+                                )
+                            }
+                        }
+                    })
+                    setMirror(mirror)
+                    setScalingType(scalingType)
+                }
+                addView(
+                    videoRenderer,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.CENTER
+                    )
+                )
+                renderer = videoRenderer
             }
         },
-        update = { view ->
-            view.isOpaque = true
-            view.setMirror(mirror)
-            view.setScalingType(scalingType)
+        update = { container ->
+            (container.getChildAt(0) as? TextureViewRenderer)?.apply {
+                isOpaque = true
+                setMirror(mirror)
+                setScalingType(scalingType)
+            }
         },
         modifier = modifier
     )
