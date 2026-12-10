@@ -149,8 +149,12 @@ jobs:
             latest_code=${latest_code:-0}
             if [ "$version_code" -gt "$latest_code" ]; then
               should_publish=true
+            elif git diff --quiet HEAD^ HEAD -- app/; then
+              # Workflow/docs-only pushes should still validate without attempting
+              # to republish the already-current APK.
+              echo "::notice::本次提交没有修改 app/，仅执行验证，不重复发布当前版本。"
             else
-              echo "::error::拒绝静默跳过正式发布：当前 versionCode=$version_code，最新正式版 versionCode=$latest_code。请先递增 app/build.gradle.kts 中的 versionCode。"
+              echo "::error::拒绝静默跳过正式发布：本次修改了 app/，但当前 versionCode=$version_code 未高于最新正式版 versionCode=$latest_code。请先递增 app/build.gradle.kts 中的 versionCode。"
               exit 1
             fi
           elif [ "${{ inputs.publish_release }}" = "true" ]; then
