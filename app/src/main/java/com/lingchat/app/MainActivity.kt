@@ -30,6 +30,8 @@ import okhttp3.WebSocketListener
 import okhttp3.MediaType
 import okhttp3.RequestBody
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Protocol
 import okio.Buffer
 import okio.BufferedSink
 import okio.source
@@ -135,9 +137,11 @@ private val PanelRaised = Color(0xFF232A30)
 
 private val mediaUploadHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        // Use the same broadly compatible transport on every Android device.
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(90, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .callTimeout(180, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
@@ -6613,9 +6617,8 @@ private fun ProfileRow(title: String, subtitle: String, symbol: String, onClick:
 private data class PreparedAvatar(val bitmap: Bitmap, val jpegBytes: ByteArray)
 
 private fun decodeAvatarBitmap(context: Context, uri: Uri): Bitmap {
-    // Do not pass a gallery/provider URI directly to ImageDecoder. Cloud photo
-    // providers and some OEM gallery apps expose transient/content-only URIs.
-    // Copy the granted stream into our cache first, then decode the local file.
+    // Some OEM photo providers return temporary content:// URIs. Copy the
+    // granted stream into app cache so no transient URI permission is needed.
     val temp = java.io.File.createTempFile("xiaxiaoji-avatar-", ".img", context.cacheDir)
     try {
         var copiedBytes = 0L
@@ -6627,8 +6630,8 @@ private fun decodeAvatarBitmap(context: Context, uri: Uri): Bitmap {
                     val count = input.read(buffer)
                     if (count < 0) break
                     copiedBytes += count
-                    if (copiedBytes > 20L * 1024 * 1024) {
-                        throw IllegalStateException("所选图片超过 20MB，请选择较小的图片")
+                    if (copiedBytes > 40L * 1024 * 1024) {
+                        throw IllegalStateException("所选图片超过 40MB，请选择较小的图片")
                     }
                     output.write(buffer, 0, count)
                 }
@@ -6639,7 +6642,7 @@ private fun decodeAvatarBitmap(context: Context, uri: Uri): Bitmap {
         var streamError: Exception? = null
         try {
             context.contentResolver.openInputStream(uri)?.use { copyStream(it) }
-                ?: throw IllegalStateException("系统相册没有提供图片读取流")
+                ?: throw IllegalStateException("系统照片选择器没有提供图片读取流")
         } catch (error: Exception) {
             streamError = error
             temp.delete()
@@ -6652,22 +6655,38 @@ private fun decodeAvatarBitmap(context: Context, uri: Uri): Bitmap {
             try {
                 context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
                     java.io.FileInputStream(descriptor.fileDescriptor).use { copyStream(it) }
-                } ?: throw IllegalStateException("系统相册无法打开所选图片")
+                } ?: throw IllegalStateException("系统无法打开所选照片")
             } catch (fallbackError: Exception) {
-                throw IllegalStateException(
-                    "读取相册图片失败，请重新选择 JPG 或 PNG 图片（${fallbackError.message ?: streamError?.message ?: "文件不可访问"}）",
-                    fallbackError
-                )
+                val reason = fallbackError.message ?: streamError?.message ?: "文件不可访问"
+                throw IllegalStateException("读取所选照片失败，请重新选择图片：$reason", fallbackError)
             }
         }
 
         if (!copied || temp.length() <= 0L) {
             throw IllegalStateException("所选文件为空或不是有效图片，请重新选择")
         }
+
+        // Use the platform decoder on Android 9+ for supported HEIF/HEIC,
+        // AVIF, WebP variants and EXIF orientation; keep the bitmap in software.
+        if (Build.VERSION.SDK_INT >= 28) {
+            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(temp)) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val largestSide = maxOf(info.size.width, info.size.height)
+                if (largestSide > 1280) {
+                    val scale = 1280f / largestSide.toFloat()
+                    decoder.setTargetSize(
+                        (info.size.width * scale).toInt().coerceAtLeast(1),
+                        (info.size.height * scale).toInt().coerceAtLeast(1)
+                    )
+                }
+            }
+        }
+
+        // Android 7-8 fallback: downsample before allocating the bitmap.
         val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         android.graphics.BitmapFactory.decodeFile(temp.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            throw IllegalStateException("图片格式无法识别，请选择 JPG、PNG 或 WebP 图片")
+            throw IllegalStateException("当前系统无法解码此图片格式，请另选 JPG、PNG 或 WebP 图片")
         }
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1280) sample *= 2
@@ -6690,14 +6709,93 @@ private fun prepareAvatarUpload(context: Context, uri: Uri): PreparedAvatar {
     }
     val output = java.io.ByteArrayOutputStream()
     var quality = 88
-    bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) {
+        throw IllegalStateException("头像图片转换失败，请重新选择照片")
+    }
     while (output.size() > 4 * 1024 * 1024 && quality > 58) {
         output.reset()
         quality -= 8
-        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) {
+            throw IllegalStateException("头像图片压缩失败，请重新选择照片")
+        }
     }
     if (output.size() > 4 * 1024 * 1024) throw IllegalStateException("头像图片过大，请选择较小的图片")
+    if (output.size() <= 0) throw IllegalStateException("头像图片转换结果为空，请重试")
     return PreparedAvatar(bitmap, output.toByteArray())
+}
+
+private data class AvatarObjectUploadResult(val statusCode: Int, val responseBody: String)
+
+private fun isRetryableAvatarUploadError(error: Throwable): Boolean {
+    if (error is java.io.IOException || error is java.net.SocketTimeoutException) return true
+    val message = error.message.orEmpty().lowercase(Locale.ROOT)
+    return listOf(
+        "408", "425", "429", "500", "502", "503", "504",
+        "timeout", "timed out", "connection reset", "failed to connect",
+        "rate limit", "retry in", "网络中断", "连接失败"
+    ).any(message::contains)
+}
+
+private suspend fun uploadAvatarToStorage(
+    session: CloudSession,
+    prepared: PreparedAvatar,
+    onStatus: (String) -> Unit
+): String {
+    var lastFailure: Throwable? = null
+    for (attempt in 0 until 3) {
+        try {
+            onStatus(if (attempt == 0) "正在申请头像上传通道…" else "正在重新连接头像存储（第 ${attempt + 1} 次）…")
+            // Request a fresh short-lived signed URL on every retry.
+            val signed = cloudRequest(
+                "/v1/media/upload-url",
+                session.accessToken,
+                "POST",
+                JSONObject()
+                    .put("fileName", "profile-avatar.jpg")
+                    .put("contentType", "image/jpeg")
+                    .put("size", prepared.jpegBytes.size),
+                readTimeoutMs = 30000
+            )
+            val uploadUrl = signed.getString("uploadUrl")
+            val key = signed.getString("key")
+            onStatus("正在上传头像照片…")
+            val result = withContext(Dispatchers.IO) {
+                val request = Request.Builder()
+                    .url(uploadUrl)
+                    .header("Accept", "application/json")
+                    .put(prepared.jpegBytes.toRequestBody("image/jpeg".toMediaTypeOrNull()))
+                    .build()
+                mediaUploadHttpClient.newCall(request).execute().use { response ->
+                    AvatarObjectUploadResult(
+                        statusCode = response.code,
+                        responseBody = response.body?.string().orEmpty()
+                    )
+                }
+            }
+            if (result.statusCode in 200..299) return key
+
+            val storageCode = Regex("<Code>([^<]+)</Code>")
+                .find(result.responseBody)?.groupValues?.getOrNull(1)
+            val storageMessage = Regex("<Message>([^<]+)</Message>")
+                .find(result.responseBody)?.groupValues?.getOrNull(1)
+            val detail = listOfNotNull(storageCode, storageMessage).joinToString("：")
+            val failure = IllegalStateException(
+                "头像存储上传失败（HTTP ${result.statusCode}${if (detail.isBlank()) "" else "，$detail"}）"
+            )
+            if (result.statusCode !in setOf(403, 408, 425, 429, 500, 502, 503, 504) || attempt == 2) {
+                throw failure
+            }
+            lastFailure = failure
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (!isRetryableAvatarUploadError(error) || attempt == 2) throw error
+            lastFailure = error
+        }
+        onStatus("网络暂时不稳定，头像文件已保留，正在自动重试…")
+        delay(700L * (attempt + 1))
+    }
+    throw IllegalStateException(lastFailure?.message ?: "头像上传失败，请检查网络后重试", lastFailure)
 }
 
 @Composable
@@ -6722,39 +6820,17 @@ private fun ProfileEditorScreen(
     var editDialog by remember { mutableStateOf<String?>(null) }
     var editValue by remember { mutableStateOf("") }
 
-    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null && !uploadingAvatar && !saving) {
             scope.launch {
                 uploadingAvatar = true
                 notice = "正在处理头像图片…"
                 try {
                     val prepared = withContext(Dispatchers.IO) { prepareAvatarUpload(context, uri) }
-                    val signed = cloudRequest(
-                        "/v1/media/upload-url",
-                        session.accessToken,
-                        "POST",
-                        JSONObject()
-                            .put("fileName", "profile-avatar.jpg")
-                            .put("contentType", "image/jpeg")
-                            .put("size", prepared.jpegBytes.size)
-                    )
-                    val uploadUrl = signed.getString("uploadUrl")
-                    val key = signed.getString("key")
-                    withContext(Dispatchers.IO) {
-                        val connection = java.net.URL(uploadUrl).openConnection() as java.net.HttpURLConnection
-                        try {
-                            connection.requestMethod = "PUT"
-                            connection.connectTimeout = 20000
-                            connection.readTimeout = 60000
-                            connection.doOutput = true
-                            connection.setRequestProperty("Content-Type", "image/jpeg")
-                            connection.setFixedLengthStreamingMode(prepared.jpegBytes.size)
-                            connection.outputStream.use { it.write(prepared.jpegBytes) }
-                            if (connection.responseCode !in 200..299) throw IllegalStateException("头像上传失败")
-                        } finally {
-                            connection.disconnect()
-                        }
+                    val key = uploadAvatarToStorage(session, prepared) { status ->
+                        notice = status
                     }
+                    notice = "照片已上传，正在同步账号资料…"
                     val uploadedAvatar = API_BASE_URL + "/v1/users/" + session.userId + "/avatar?key=" +
                         java.net.URLEncoder.encode(key, "UTF-8")
                     val updatedProfile = cloudRequest(
@@ -6864,7 +6940,13 @@ private fun ProfileEditorScreen(
                     title = "头像",
                     minHeight = 82.dp,
                     onClick = {
-                        if (!loading && !uploadingAvatar && !saving) avatarPicker.launch("image/*")
+                        if (!loading && !uploadingAvatar && !saving) {
+                            avatarPicker.launch(
+                                androidx.activity.result.PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                )
+                            )
+                        }
                     },
                     trailing = {
                         Avatar(

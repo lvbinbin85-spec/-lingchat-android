@@ -1054,7 +1054,24 @@ await app.register(cors, {
   origin: (process.env.CORS_ORIGIN ?? "").split(",").filter(Boolean),
   credentials: true
 });
-await app.register(rateLimit, { max: globalRateLimitMax, timeWindow: "1 minute" });
+function rateLimitIdentity(request: FastifyRequest): string {
+  const authorization = request.headers.authorization;
+  const match = typeof authorization === "string"
+    ? /^Bearer\\s+(.+)$/i.exec(authorization.trim())
+    : null;
+  const token = match?.[1]?.trim();
+  if (token) {
+    // Never store the bearer token itself as a limiter key.
+    return "session:" + createHash("sha256").update(token).digest("hex");
+  }
+  return "ip:" + request.ip;
+}
+
+await app.register(rateLimit, {
+  max: globalRateLimitMax,
+  timeWindow: "1 minute",
+  keyGenerator: rateLimitIdentity
+});
 await app.register(jwt, { secret: jwtSecret });
 await app.register(websocket, { options: { maxPayload: 64 * 1024 } });
 
@@ -1204,7 +1221,10 @@ app.post("/v1/auth/register", {
     const user = await prisma.user.create({
       data: { identifier, displayName: parsed.data.displayName, passwordHash }
     });
-    const accessToken = app.jwt.sign({ sub: user.id }, { expiresIn: "7d" });
+    const accessToken = app.jwt.sign(
+    { sub: user.id, jti: crypto.randomUUID() },
+    { expiresIn: "7d" }
+  );
     return reply.code(201).send({ accessToken, tokenType: "Bearer", user: publicUser(user) });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
@@ -1227,7 +1247,10 @@ app.post("/v1/auth/login", {
   if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
     return reply.code(401).send({ error: "INVALID_CREDENTIALS", message: "账号或密码不正确。" });
   }
-  const accessToken = app.jwt.sign({ sub: user.id }, { expiresIn: "7d" });
+  const accessToken = app.jwt.sign(
+    { sub: user.id, jti: crypto.randomUUID() },
+    { expiresIn: "7d" }
+  );
   return { accessToken, tokenType: "Bearer", user: publicUser(user) };
 });
 
