@@ -149,6 +149,9 @@ jobs:
             latest_code=${latest_code:-0}
             if [ "$version_code" -gt "$latest_code" ]; then
               should_publish=true
+            else
+              echo "::error::拒绝静默跳过正式发布：当前 versionCode=$version_code，最新正式版 versionCode=$latest_code。请先递增 app/build.gradle.kts 中的 versionCode。"
+              exit 1
             fi
           elif [ "${{ inputs.publish_release }}" = "true" ]; then
             should_publish=true
