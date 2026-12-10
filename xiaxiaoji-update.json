@@ -1,12 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.37",
-  "versionCode": 56,
+  "versionName": "0.9.39",
+  "versionCode": 58,
   "apkSizeBytes": 171761885,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T19:30:09Z",
-  "notes": "- 增加夏小集官方 API 域名的第一方更新清单入口；GitHub 与双 CDN 继续作为备用来源，降低不同网络环境下更新检测失败的概率。\n- 更新检测并发核验全部可用来源，统一选择最高有效 versionCode，避免某个 CDN 边缘节点返回旧缓存时让设备漏掉新版本。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.37-56/xiaxiaoji-release.apk",
-  "sha256": "1f7c5db70601bfb54764d82b8764340bec26ec137a1573be773e05193d7e7c22",
+  "releasedAt": "2026-12-10T19:43:31Z",
+  "notes": "- 头像、聊天拍摄照片、相册图片、视频、普通文件和语音统一使用同一套 Android HTTP/1.1 对象存储上传链路，减少不同上传入口与设备网络栈之间的差异。\n- 上传遭遇对象存储 HTTP 403/408/425/429/5xx 或网络中断时，自动重新申请新的签名上传地址，最多重试三次；仍失败时展示对象存储返回的具体错误码和原因。\n- 视频和大文件继续使用应用缓存文件流式上传并显示进度，不重复读取系统文件选择器 URI；服务端 100MB 大小限制保持不变。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.39-58/xiaxiaoji-release.apk",
+  "sha256": "df55e74f0bb1fda228d3e3901658a16b97c69b2fa9d61e4cb1e42c45ede829dd",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
