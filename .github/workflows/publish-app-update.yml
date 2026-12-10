@@ -25,7 +25,8 @@ permissions:
 # Prevent overlapping releases from racing while updating the public manifests.
 concurrency:
   group: xiaxiaoji-app-update-publish
-  cancel-in-progress: false
+  # A newer app build supersedes an older queued/in-progress publisher.
+  cancel-in-progress: true
 
 jobs:
   publish:
