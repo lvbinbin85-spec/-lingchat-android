@@ -1,11 +1,11 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.22",
-  "versionCode": 41,
+  "versionName": "0.9.23",
+  "versionCode": 42,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T14:50:37Z",
-  "notes": "- 删除聊天改为服务器成员关系的幂等删除；另一台设备已删除或重复请求时，本机也能完成清理。\n- 删除前锁定会话并安全移除当前账号成员；群聊退出保留其他成员及历史消息，最后一名成员离开才清理群会话。\n- 删除成功后实时通知同账号的其他设备，并清除对应聊天列表、本机消息缓存和置顶/免打扰状态。\n- 云端会话列表成为最终依据；会话被重新邀请或重新创建时，自动解除旧的本机删除标记。\n- 删除确认增加处理中状态；服务器失败时保留确认窗口，允许重试。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.22-41/xiaxiaoji-release.apk",
-  "sha256": "cd7e005cf4fa2960e59ab3061c14209f83b77dc479c1fab870d4dff73f9c0f3e",
+  "releasedAt": "2026-12-10T15:03:17Z",
+  "notes": "- 修复 Android 删除聊天时未附带 JSON 请求体，导致生产服务器返回 HTTP 415、删除无法执行的问题。\n- cloudRequest 对 DELETE 请求自动发送 application/json 的空对象，覆盖聊天删除、退出群聊及其他删除接口。\n- 后端回归测试改为使用与 Android 相同的 JSON 请求头和请求体，避免遗漏客户端请求格式问题。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.23-42/xiaxiaoji-release.apk",
+  "sha256": "6d4f58cf7312b2dd5dc01a6fc8b3e9df3414c504c567dbbe6d5e7cf530290ada",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
