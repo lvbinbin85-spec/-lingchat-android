@@ -149,7 +149,7 @@ jobs:
             latest_code=${latest_code:-0}
             if [ "$version_code" -gt "$latest_code" ]; then
               should_publish=true
-            elif git diff --quiet HEAD^ HEAD -- app/; then
+            elif git diff --quiet "${{ github.event.before }}" "$GITHUB_SHA" -- app/; then
               # Workflow/docs-only pushes should still validate without attempting
               # to republish the already-current APK.
               echo "::notice::本次提交没有修改 app/，仅执行验证，不重复发布当前版本。"
