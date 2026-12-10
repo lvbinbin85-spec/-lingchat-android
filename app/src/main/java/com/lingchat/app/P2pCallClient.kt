@@ -292,6 +292,8 @@ internal class P2pCallClient(
         if (isVideo) createCameraTrack()
 
         val parsedIceServers = runCatching { JSONArray(iceServersJson) }.getOrElse { JSONArray() }
+        var turnUrlCount = 0
+        var authenticatedTurnUrlCount = 0
         val configuredIceServers = buildList {
             for (index in 0 until parsedIceServers.length()) {
                 val item = parsedIceServers.optJSONObject(index) ?: continue
@@ -304,6 +306,12 @@ internal class P2pCallClient(
                 val username = item.optString("username").takeIf { it.isNotBlank() && it != "null" }
                 val credential = item.optString("credential").takeIf { it.isNotBlank() && it != "null" }
                 urls.forEach { url ->
+                    val isTurn = url.startsWith("turn:", ignoreCase = true) ||
+                        url.startsWith("turns:", ignoreCase = true)
+                    if (isTurn) {
+                        turnUrlCount++
+                        if (username != null && credential != null) authenticatedTurnUrlCount++
+                    }
                     val builder = PeerConnection.IceServer.builder(url)
                     if (username != null) builder.setUsername(username)
                     if (credential != null) builder.setPassword(credential)
@@ -311,6 +319,14 @@ internal class P2pCallClient(
                 }
             }
         }
+        publishState(
+            when {
+                authenticatedTurnUrlCount > 0 -> "已收到 $authenticatedTurnUrlCount 个带临时凭证的 TURN 地址，正在建立跨网络媒体连接…"
+                turnUrlCount > 0 -> "检测到 TURN 地址但没有完整临时凭证，跨网络穿透可能失败…"
+                configuredIceServers.isEmpty() -> "服务端没有下发 ICE 地址，正在使用 STUN 直连兜底…"
+                else -> "当前仅收到 STUN 直连地址；不同网络之间可能需要 TURN 中继…"
+            }
+        )
         val iceServers = configuredIceServers.ifEmpty { listOf(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()) }
         val configuration = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -398,7 +414,7 @@ internal class P2pCallClient(
                     iceRestartCount = 0
                     restartScheduled = false
                     restartRequested = false
-                    publishState("通话已接通")
+                    publishState("WebRTC ICE 媒体网络已连接，正在确认视频发送、接收和显示…")
                     startAudioStatsMonitoring()
                     if (isVideo) startVideoStatsMonitoring()
                 }
