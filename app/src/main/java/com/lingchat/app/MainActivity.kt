@@ -4246,22 +4246,14 @@ private fun ChatScreen(
             try {
                 val bytes = withContext(Dispatchers.IO) { file.readBytes() }
                 val fileName = "voice_${duration}s.m4a"
-                val signed = cloudRequest("/v1/media/upload-url", session.accessToken, "POST", JSONObject().put("fileName", fileName).put("contentType", "audio/mp4").put("size", bytes.size))
-                val uploadUrl = signed.getString("uploadUrl")
-                val key = signed.getString("key")
-                withContext(Dispatchers.IO) {
-                    val connection = java.net.URL(uploadUrl).openConnection() as java.net.HttpURLConnection
-                    try {
-                        connection.requestMethod = "PUT"
-                        connection.connectTimeout = 20000
-                        connection.readTimeout = 30000
-                        connection.doOutput = true
-                        connection.setRequestProperty("Content-Type", "audio/mp4")
-                        connection.setFixedLengthStreamingMode(bytes.size)
-                        connection.outputStream.use { it.write(bytes) }
-                        if (connection.responseCode !in 200..299) throw IllegalStateException("语音上传失败")
-                    } finally { connection.disconnect() }
-                }
+                val key = uploadBytesToStorage(
+                    session = session,
+                    fileName = fileName,
+                    contentType = "audio/mp4",
+                    bytes = bytes,
+                    label = "语音",
+                    onStatus = { status -> syncMessage = status }
+                )
                 val stored = "[[media:$key|$fileName]]"
                 val label = "语音消息 · ${duration}″"
                 pendingLabel = label
