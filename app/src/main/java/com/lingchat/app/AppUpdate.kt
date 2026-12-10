@@ -65,6 +65,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
@@ -73,6 +74,10 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 internal object AppUpdatePolicy {
+    // GitHub's edge/network path can fail HTTP/2 SETTINGS negotiation on some devices.
+    // Pin update traffic to HTTP/1.1 so discovery and APK downloads work consistently.
+    fun updaterHttpProtocols(): List<Protocol> = listOf(Protocol.HTTP_1_1)
+
     fun isNewer(installedVersionCode: Long, candidateVersionCode: Long): Boolean =
         candidateVersionCode > installedVersionCode
 
@@ -112,6 +117,7 @@ internal object AppUpdateManager {
     private const val APK_MAX_BYTES = 250L * 1024L * 1024L
     private const val PREFS = "xia_xiao_ji_app_update"
     private val http = OkHttpClient.Builder()
+        .protocols(AppUpdatePolicy.updaterHttpProtocols())
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .callTimeout(10, TimeUnit.MINUTES)
@@ -583,6 +589,7 @@ internal class AppUpdateDownloadWorker(
         private const val NOTIFICATION_CHANNEL_ID = "xiaxiaoji_app_update"
         private const val NOTIFICATION_ID = 7326
         private val downloadHttp = OkHttpClient.Builder()
+            .protocols(AppUpdatePolicy.updaterHttpProtocols())
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.MILLISECONDS)

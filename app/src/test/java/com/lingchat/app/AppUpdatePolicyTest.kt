@@ -4,8 +4,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import okhttp3.Protocol
 
 class AppUpdatePolicyTest {
+    @Test
+    fun updaterPinsHttp1ForCrossNetworkCompatibility() {
+        assertEquals(listOf(Protocol.HTTP_1_1), AppUpdatePolicy.updaterHttpProtocols())
+    }
+
     @Test
     fun onlyHigherVersionCodesAreUpdates() {
         assertTrue(AppUpdatePolicy.isNewer(21L, 22L))
