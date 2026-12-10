@@ -787,12 +787,12 @@ jobs:
           # Both phones share one public IP, but logins for the same account
           # create separate bearer sessions and must receive independent limits.
           shared_ip="192.0.2.55"
-          first_login=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8087/v1/auth/register \\
-            -H "X-Forwarded-For: $shared_ip" -H "Content-Type: application/json" \\
+          first_login=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8087/v1/auth/register \
+            -H "X-Forwarded-For: $shared_ip" -H "Content-Type: application/json" \
             -d '{"identifier":"device-session@example.test","displayName":"同账号设备测试","password":"device-test-password-123"}')
           first_device_token=$(printf '%s' "$first_login" | jq -r '.accessToken')
-          second_login=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8087/v1/auth/login \\
-            -H "X-Forwarded-For: $shared_ip" -H "Content-Type: application/json" \\
+          second_login=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8087/v1/auth/login \
+            -H "X-Forwarded-For: $shared_ip" -H "Content-Type: application/json" \
             -d '{"identifier":"device-session@example.test","password":"device-test-password-123"}')
           second_device_token=$(printf '%s' "$second_login" | jq -r '.accessToken')
           test -n "$first_device_token" -a -n "$second_device_token"
@@ -800,13 +800,13 @@ jobs:
 
           for device_token in "$first_device_token" "$second_device_token"; do
             for attempt in 1 2; do
-              status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \\
-                -H "X-Forwarded-For: $shared_ip" -H "Authorization: Bearer $device_token" \\
+              status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \
+                -H "X-Forwarded-For: $shared_ip" -H "Authorization: Bearer $device_token" \
                 http://127.0.0.1:8087/healthz)
               test "$status" = "200"
             done
-            limited_status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \\
-              -H "X-Forwarded-For: $shared_ip" -H "Authorization: Bearer $device_token" \\
+            limited_status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \
+              -H "X-Forwarded-For: $shared_ip" -H "Authorization: Bearer $device_token" \
               http://127.0.0.1:8087/healthz)
             test "$limited_status" = "429"
           done
