@@ -1683,19 +1683,34 @@ app.get("/v1/conversations", async (request, reply) => {
     // Do not silently hide conversations after the first 100.
     orderBy: [{ updatedAt: "desc" }, { id: "desc" }]
   });
-  const withUnreadCounts = await Promise.all(conversations.map(async (conversation) => {
+  // Calculate unread boundaries per conversation, then group the counts in
+  // one database request instead of issuing one COUNT query per conversation.
+  const unreadFilters = conversations.flatMap((conversation) => {
     const currentMember = conversation.members.find((member) => member.userId === userId);
-    const readBoundary = currentMember
-      ? new Date(Math.max(currentMember.joinedAt.getTime(), currentMember.lastReadAt?.getTime() ?? 0))
-      : null;
-    const unreadCount = await prisma.message.count({
-      where: {
-        conversationId: conversation.id,
-        senderId: { not: userId },
-        deletions: { none: { userId } },
-        ...(readBoundary ? { createdAt: { gte: readBoundary } } : {})
-      }
-    });
+    if (!currentMember) return [];
+    const readBoundary = new Date(
+      Math.max(currentMember.joinedAt.getTime(), currentMember.lastReadAt?.getTime() ?? 0)
+    );
+    return [{ conversationId: conversation.id, createdAt: { gte: readBoundary } }];
+  });
+  const unreadGroups = unreadFilters.length > 0
+    ? await prisma.message.groupBy({
+        by: ["conversationId"],
+        where: {
+          senderId: { not: userId },
+          deletions: { none: { userId } },
+          OR: unreadFilters
+        },
+        _count: { _all: true }
+      })
+    : [];
+  const unreadCountByConversation = new Map(
+    unreadGroups.map((item) => [item.conversationId, item._count._all])
+  );
+
+  const withUnreadCounts = conversations.map((conversation) => {
+    const currentMember = conversation.members.find((member) => member.userId === userId);
+    const unreadCount = unreadCountByConversation.get(conversation.id) ?? 0;
     // The latest message may predate a user's re-entry. Do not leak its
     // preview back into a chat they deliberately deleted for themselves.
     const visibleMessages = currentMember
@@ -1706,7 +1721,7 @@ app.get("/v1/conversations", async (request, reply) => {
       messages: visibleMessages,
       unreadCount: currentMember?.isMarkedUnread ? Math.max(unreadCount, 1) : unreadCount
     };
-  }));
+  });
   return { conversations: withUnreadCounts };
 });
 

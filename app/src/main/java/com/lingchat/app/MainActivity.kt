@@ -549,7 +549,11 @@ private fun XiaXiaoJiApp() {
     var deletedConversationIds by remember(storagePrefix) {
         mutableStateOf(prefs.getStringSet(deletedConversationKey, emptySet())?.toSet() ?: emptySet())
     }
-    SideEffect { prefs.edit().putStringSet(deletedConversationKey, deletedConversationIds).apply() }
+    LaunchedEffect(deletedConversationKey, deletedConversationIds) {
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            prefs.edit().putStringSet(deletedConversationKey, deletedConversationIds).apply()
+        }
+    }
     var conversations by remember(storagePrefix) {
         val cached = runCatching {
             val array = JSONArray(prefs.getString(cloudConversationsKey, "[]"))
@@ -573,11 +577,14 @@ private fun XiaXiaoJiApp() {
         }.getOrDefault(emptyList())
         mutableStateOf(cached.filterNot { it.id in deletedConversationIds })
     }
-    SideEffect {
-        prefs.edit().putString(cloudConversationsKey, encodeConversations(conversations)).apply()
+    LaunchedEffect(conversations, cloudConversationsKey) {
+        val snapshot = withContext(kotlinx.coroutines.Dispatchers.Default) { encodeConversations(conversations) }
+        withContext(kotlinx.coroutines.Dispatchers.IO) { prefs.edit().putString(cloudConversationsKey, snapshot).apply() }
     }
-    SideEffect {
-        prefs.edit().putString(PushNotifications.PREF_ACTIVE_CONVERSATION, activeChat?.id.orEmpty()).apply()
+    LaunchedEffect(activeChat?.id) {
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            prefs.edit().putString(PushNotifications.PREF_ACTIVE_CONVERSATION, activeChat?.id.orEmpty()).apply()
+        }
     }
     LaunchedEffect(conversations) {
         val requestedConversationId = prefs.getString(PushNotifications.PREF_OPEN_CONVERSATION, null)
@@ -595,13 +602,18 @@ private fun XiaXiaoJiApp() {
     var messagesByChat by remember(storagePrefix) {
         mutableStateOf(decodeChatCache(prefs.getString(chatCacheKey, null)))
     }
-    SideEffect {
-        prefs.edit().putString(chatCacheKey, encodeChatCache(messagesByChat)).apply()
+    LaunchedEffect(messagesByChat, chatCacheKey) {
+        val snapshot = withContext(kotlinx.coroutines.Dispatchers.Default) { encodeChatCache(messagesByChat) }
+        withContext(kotlinx.coroutines.Dispatchers.IO) { prefs.edit().putString(chatCacheKey, snapshot).apply() }
     }
     var loggedCallIds by remember(storagePrefix) {
         mutableStateOf(prefs.getStringSet(storagePrefix + "_logged_call_ids", emptySet())?.toSet() ?: emptySet())
     }
-    SideEffect { prefs.edit().putStringSet(storagePrefix + "_logged_call_ids", loggedCallIds.toSet()).apply() }
+    LaunchedEffect(loggedCallIds, storagePrefix) {
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            prefs.edit().putStringSet(storagePrefix + "_logged_call_ids", loggedCallIds.toSet()).apply()
+        }
+    }
     fun appendCallRecord(callId: String, conversationId: String, mediaType: String, fromMe: Boolean, startedAt: Long, callStatus: String, reason: String?) {
         if (callId.isBlank() || conversationId.isBlank() || callId in loggedCallIds) return
         loggedCallIds = loggedCallIds + callId
@@ -635,14 +647,17 @@ private fun XiaXiaoJiApp() {
     var presenceStatus by remember(storagePrefix) { mutableStateOf(prefs.getString(storagePrefix + "_presence_status", "在线") ?: "在线") }
     var customPresenceText by remember(storagePrefix) { mutableStateOf(prefs.getString(storagePrefix + "_presence_custom", "").orEmpty()) }
     var presenceSymbol by remember(storagePrefix) { mutableStateOf(prefs.getString(storagePrefix + "_presence_symbol", "●") ?: "●") }
-    SideEffect {
-        prefs.edit()
-            .putString(storagePrefix + "_presence_status", presenceStatus)
-            .putString(storagePrefix + "_presence_custom", customPresenceText)
-            .putString(storagePrefix + "_presence_symbol", presenceSymbol)
-            .apply()
+    LaunchedEffect(presenceStatus, customPresenceText, presenceSymbol, storagePrefix) {
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            prefs.edit()
+                .putString(storagePrefix + "_presence_status", presenceStatus)
+                .putString(storagePrefix + "_presence_custom", customPresenceText)
+                .putString(storagePrefix + "_presence_symbol", presenceSymbol)
+                .apply()
+        }
     }
     var syncMessage by remember { mutableStateOf("正在连接实时消息…") }
+    var conversationRefreshSignal by remember { mutableIntStateOf(0) }
     val realtimeEvents = remember { kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 128) }
     val latestActiveCall by rememberUpdatedState(activeCall)
     val latestIncomingCall by rememberUpdatedState(incomingCall)
@@ -664,8 +679,20 @@ private fun XiaXiaoJiApp() {
                         pinnedConversationIds = pinnedConversationIds - conversationId
                         mutedConversationIds = mutedConversationIds - conversationId
                         if (activeChat?.id == conversationId) activeChat = null
-                        prefs.edit().putString(chatCacheKey, encodeChatCache(messagesByChat)).apply()
                         syncMessage = "聊天已在其他设备删除"
+                    }
+                }
+                "message.created", "message.hidden", "message.recalled" -> {
+                    conversationRefreshSignal += 1
+                }
+                "conversation.read" -> {
+                    if (event.optString("userId") == signedIn.userId) {
+                        val conversationId = event.optString("conversationId")
+                        if (conversationId.isNotBlank()) {
+                            conversations = conversations.map { item ->
+                                if (item.id == conversationId) item.copy(unread = 0) else item
+                            }
+                        }
                     }
                 }
                 "call.invite" -> {
@@ -797,20 +824,16 @@ private fun XiaXiaoJiApp() {
         }
     }
 
-    // A new incoming message makes a previously hidden conversation visible again.
-    LaunchedEffect(realtimeEvents, signedIn.accessToken) {
-        realtimeEvents.collect { raw ->
-            val event = runCatching { JSONObject(raw) }.getOrNull() ?: return@collect
-            if (event.optString("type") != "message.created") return@collect
-            val message = event.optJSONObject("message") ?: return@collect
-            if (message.optString("senderId") == signedIn.userId) return@collect
+    // Coalesce bursts of realtime events into a single conversation-list request.
+    LaunchedEffect(conversationRefreshSignal) {
+        if (conversationRefreshSignal > 0) {
+            delay(300)
             refreshCloudConversations()
         }
     }
 
-    // Initial catch-up plus a low-frequency conversation refresh; live updates arrive over WebSocket.
+    // Periodic recovery only; realtime events handle normal message updates.
     LaunchedEffect(signedIn.accessToken, appLifecycle) {
-        refreshCloudConversations()
         while (true) {
             kotlinx.coroutines.delay(120000)
             if (appLifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false) {
@@ -908,6 +931,7 @@ private fun XiaXiaoJiApp() {
         var foreground = appLifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
         val pushPrefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
         var reconnectDelay = 1000L
+        var skipNextSocketOpenRefresh = true
         var reconnectScheduled = false
         var pushRegistrationInFlight = false
         var currentSocket: WebSocket? = null
@@ -973,19 +997,18 @@ private fun XiaXiaoJiApp() {
                     handler.post {
                         if (!disposed && foreground) {
                             realtimeEvents.tryEmit(JSONObject().put("type", "connection.ready").toString())
-                            scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
+                            val shouldCatchUpConversations = !skipNextSocketOpenRefresh
+                            skipNextSocketOpenRefresh = false
+                            scope.launch {
+                                if (shouldCatchUpConversations) refreshCloudConversations()
+                                refreshIncomingCalls()
+                            }
                         }
                     }
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    val eventType = runCatching { JSONObject(text).optString("type") }.getOrDefault("")
                     handler.post {
-                        if (!disposed && foreground) {
-                            realtimeEvents.tryEmit(text)
-                            if (eventType in setOf("message.created", "message.recalled", "message.hidden", "conversation.read")) {
-                                scope.launch { refreshCloudConversations() }
-                            }
-                        }
+                        if (!disposed && foreground) realtimeEvents.tryEmit(text)
                     }
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -1002,6 +1025,7 @@ private fun XiaXiaoJiApp() {
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     foreground = true
+                    skipNextSocketOpenRefresh = true
                     pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, true).apply()
                     registerPushDevice()
                     scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
@@ -1016,7 +1040,9 @@ private fun XiaXiaoJiApp() {
             }
         }
         appLifecycle?.addObserver(observer)
-        if (foreground) {
+        // addObserver synchronously catches the observer up to the current lifecycle state.
+        // Only use this fallback when no Activity lifecycle is available.
+        if (appLifecycle == null && foreground) {
             pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, true).apply()
             registerPushDevice()
             scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
@@ -3248,11 +3274,15 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
         val restored = decodeAiHistory(historyPrefs.getString(historyKey, null))
         mutableStateOf(restored.ifEmpty { welcomeMessages })
     }
+    LaunchedEffect(messages, historyKey) {
+        val historySnapshot = withContext(kotlinx.coroutines.Dispatchers.Default) { encodeAiHistory(messages) }
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            historyPrefs.edit().putString(historyKey, historySnapshot).apply()
+        }
+    }
+    // Drafts are small; keep their in-memory preference update immediate so fast navigation cannot lose text.
     SideEffect {
-        historyPrefs.edit()
-            .putString(historyKey, encodeAiHistory(messages))
-            .putString(draftKey, draft)
-            .apply()
+        historyPrefs.edit().putString(draftKey, draft).apply()
     }
     Column(Modifier.fillMaxSize()) {
         TopBar("AI 助手", "新对话", onRight = {
@@ -3598,6 +3628,7 @@ private fun ChatScreen(
     var draft by remember(conversation.id, session.userId) {
         mutableStateOf(appPrefs.getString(chatDraftKey, "").orEmpty())
     }
+    // Draft writes are intentionally small and immediate; large history serialization stays off the UI thread.
     SideEffect {
         appPrefs.edit().putString(chatDraftKey, draft).apply()
     }
@@ -4134,17 +4165,48 @@ private fun ChatScreen(
             }
             if (eventType == "conversation.read") {
                 if (event.optString("conversationId") != conversation.id || event.optString("userId") == session.userId) return@collect
-                val refreshed = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken)
-                val arr = refreshed.optJSONArray("messages") ?: JSONArray()
-                val loaded = buildList {
-                    for (i in 0 until arr.length()) {
-                        val item = arr.getJSONObject(i)
-                        val parsed = parseMessageContent(item.optString("content"), item.optString("type"))
-                        add(ChatMessage(parsed.first, item.optJSONObject("sender")?.optString("id") == session.userId, item.optString("createdAt").take(16).replace("T", " "), item.optString("id"), item.optString("type", "TEXT"), parsed.second, readByCount = item.optInt("readByCount"), readRecipientCount = item.optInt("readRecipientCount")))
+                // A direct-chat read advances all earlier messages at once.
+                // Avoid downloading the entire chat history for a receipt update.
+                if (!conversation.group) {
+                    // Message.time is currently displayed/stored to minute precision.
+                    // Use a strict boundary so a message sent later in the same minute
+                    // is never incorrectly marked as read.
+                    val readBoundary = event.optString("readAt").take(16).replace("T", " ")
+                    if (readBoundary.isNotBlank()) {
+                        messages = messages.map { message ->
+                            if (message.fromMe &&
+                                message.readRecipientCount > 0 &&
+                                message.time.length >= 16 &&
+                                message.time.take(16) < readBoundary
+                            ) message.copy(readByCount = message.readRecipientCount) else message
+                        }
+                        onMessagesLoaded(messages)
                     }
+                } else {
+                    // Group read counts depend on each member's server-side receipt.
+                    // Keep the authoritative refresh for groups; only direct chats can
+                    // be updated locally without losing per-member receipt accuracy.
+                    val refreshed = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken)
+                    val arr = refreshed.optJSONArray("messages") ?: JSONArray()
+                    val loaded = buildList {
+                        for (itemIndex in 0 until arr.length()) {
+                            val item = arr.getJSONObject(itemIndex)
+                            val parsed = parseMessageContent(item.optString("content"), item.optString("type"))
+                            add(ChatMessage(
+                                parsed.first,
+                                item.optJSONObject("sender")?.optString("id") == session.userId,
+                                item.optString("createdAt").take(16).replace("T", " "),
+                                item.optString("id"),
+                                item.optString("type", "TEXT"),
+                                parsed.second,
+                                readByCount = item.optInt("readByCount"),
+                                readRecipientCount = item.optInt("readRecipientCount")
+                            ))
+                        }
+                    }
+                    messages = mergeChatMessages(emptyList(), loaded)
+                    onMessagesLoaded(messages)
                 }
-                messages = mergeChatMessages(emptyList(), loaded)
-                onMessagesLoaded(messages)
                 return@collect
             }
             val item = event.optJSONObject("message") ?: return@collect
@@ -4166,7 +4228,8 @@ private fun ChatScreen(
         }
         }
     }
-    LaunchedEffect(conversation.id, session.accessToken) {        try {
+    LaunchedEffect(conversation.id, session.accessToken) {
+        try {
             val data = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken)
             val arr = data.optJSONArray("messages") ?: JSONArray()
             val loaded = buildList {
