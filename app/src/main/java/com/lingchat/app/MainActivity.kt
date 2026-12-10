@@ -1482,10 +1482,11 @@ private suspend fun cloudRequest(
             c.readTimeout = readTimeoutMs
             c.setRequestProperty("Accept", "application/json")
             c.setRequestProperty("Authorization", "Bearer $token")
-            if (payload != null) {
+            val requestPayload = payload ?: if (method.equals("DELETE", ignoreCase = true)) JSONObject() else null
+            if (requestPayload != null) {
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                c.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                c.outputStream.use { it.write(requestPayload.toString().toByteArray(Charsets.UTF_8)) }
             }
             val status = c.responseCode
             val body = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()

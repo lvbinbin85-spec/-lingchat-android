@@ -640,7 +640,8 @@ jobs:
         run: |
           set -euo pipefail
           curl --fail --silent --show-error -X DELETE "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID" \
-            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.success == true and .deletedForMe == true'
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json; charset=utf-8" -d '{}' \
+            | jq -e '.success == true and .deletedForMe == true'
           curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
             -H "Authorization: Bearer $FIRST_TOKEN" | jq --arg id "$CONVERSATION_ID" -e 'all(.conversations[]; .id != $id)'
           curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
@@ -650,7 +651,8 @@ jobs:
 
           # A second device can repeat the delete without a 404 or stale row.
           curl --fail --silent --show-error -X DELETE "http://127.0.0.1:8080/v1/conversations/$CONVERSATION_ID" \
-            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.success == true and .deletedForMe == true and .alreadyDeleted == true'
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json; charset=utf-8" -d '{}' \
+            | jq -e '.success == true and .deletedForMe == true and .alreadyDeleted == true'
           curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
             -H "Authorization: Bearer $FIRST_TOKEN" | jq --arg id "$CONVERSATION_ID" -e 'all(.conversations[]; .id != $id)'
 
@@ -689,7 +691,8 @@ jobs:
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
             -d '{"content":"群聊删除保留其他成员记录"}' | jq -e '.message.content == "群聊删除保留其他成员记录"'
           curl --fail --silent --show-error -X DELETE "http://127.0.0.1:8080/v1/conversations/$delete_group_id" \
-            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.success == true and .deletedForMe == true and .conversationDeleted == false and .remainingMemberCount == 2'
+            -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json; charset=utf-8" -d '{}' \
+            | jq -e '.success == true and .deletedForMe == true and .conversationDeleted == false and .remainingMemberCount == 2'
           curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
             -H "Authorization: Bearer $FIRST_TOKEN" | jq --arg id "$delete_group_id" -e 'all(.conversations[]; .id != $id)'
           curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
