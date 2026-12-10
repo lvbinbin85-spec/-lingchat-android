@@ -2522,10 +2522,22 @@ private fun ContactsScreen(
             // Fetch the friend list and pending requests together so a slow requests endpoint
             // cannot hold back the main "我的好友" list.
             val friendsTask = async {
-                runCatching { cloudRequest("/v1/friends", session.accessToken) }
+                try {
+                    Result.success(cloudRequest("/v1/friends", session.accessToken))
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
             }
             val requestsTask = async {
-                runCatching { cloudRequest("/v1/friends/requests", session.accessToken) }
+                try {
+                    Result.success(cloudRequest("/v1/friends/requests", session.accessToken))
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
             }
 
             val friendsResult = friendsTask.await()
