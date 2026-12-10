@@ -1250,7 +1250,7 @@ private fun P2pVideoCallSurface(
                 isOpaque = true
                 setMirror(true)
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
-                disableFpsReduction()
+                setFpsReduction(Float.POSITIVE_INFINITY)
             }
             local?.bringToFront()
         },
