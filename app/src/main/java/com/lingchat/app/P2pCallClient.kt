@@ -1082,9 +1082,11 @@ private fun P2pVideoCallSurface(
     val latestLocalFirstFrame = rememberUpdatedState(onLocalFirstFrameRendered)
     var remoteRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
     var localRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    val localTrackTagKey = remember { View.generateViewId() }
 
     fun createRenderer(viewContext: Context, isLocal: Boolean): TextureViewRenderer {
         val surfaceFrameReported = AtomicBoolean(false)
+        val rendererFrameReported = AtomicBoolean(false)
         val stateCallback = if (isLocal) latestLocalState else latestRemoteState
         val textureUpdatedCallback = if (isLocal) latestLocalTextureUpdated else latestRemoteTextureUpdated
         val firstFrameCallback = if (isLocal) latestLocalFirstFrame else latestRemoteFirstFrame
@@ -1109,6 +1111,19 @@ private fun P2pVideoCallSurface(
                         "$label 渲染视图尺寸 ${w}×${h}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}"
                     )
                 }
+            }
+
+            override fun onFrame(frame: VideoFrame) {
+                if (rendererFrameReported.compareAndSet(false, true)) {
+                    val frameWidth = frame.buffer.width
+                    val frameHeight = frame.buffer.height
+                    mainHandler.post {
+                        stateCallback.value(
+                            "$label 渲染器已收到首帧 " + frameWidth + "×" + frameHeight + "；SurfaceTexture=" + isAvailable + "；视图=" + this.width + "×" + this.height + "；可见=" + isShown
+                        )
+                    }
+                }
+                super.onFrame(frame)
             }
 
             override fun onSurfaceTextureAvailable(
@@ -1174,6 +1189,10 @@ private fun P2pVideoCallSurface(
                 val remote = createRenderer(viewContext, isLocal = false)
                 val local = createRenderer(viewContext, isLocal = true).apply {
                     elevation = 4f * density
+                    // Keep the TextureView attached and its EGL surface alive before
+                    // the camera track arrives; alpha hides the empty preview only.
+                    visibility = View.VISIBLE
+                    alpha = 0f
                 }
 
                 // Both TextureViewRenderers now live in the same native ViewGroup.
@@ -1204,6 +1223,20 @@ private fun P2pVideoCallSurface(
         update = { host ->
             val remote = host.getChildAt(0) as? TextureViewRenderer
             val local = host.getChildAt(1) as? TextureViewRenderer
+
+            // Bind the preview sink in the same update pass that makes its
+            // native TextureView visible. This avoids relying on a separate
+            // Compose effect racing view/surface creation.
+            val previousLocalTrack = local?.getTag(localTrackTagKey) as? VideoTrack
+            if (local != null && previousLocalTrack !== localTrack) {
+                previousLocalTrack?.removeSink(local)
+                if (localTrack != null) {
+                    localTrack.addSink(local)
+                    latestLocalState.value("本机摄像头轨道已同步绑定到预览渲染器")
+                }
+                local.setTag(localTrackTagKey, localTrack)
+            }
+
             remote?.apply {
                 visibility = if (remoteTrack != null) View.VISIBLE else View.INVISIBLE
                 isOpaque = true
@@ -1211,10 +1244,14 @@ private fun P2pVideoCallSurface(
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             }
             local?.apply {
-                visibility = if (localTrack != null) View.VISIBLE else View.GONE
+                // Never use GONE for this TextureView: its SurfaceTexture must
+                // be available before the local camera frames start arriving.
+                visibility = View.VISIBLE
+                alpha = if (localTrack != null) 1f else 0f
                 isOpaque = true
                 setMirror(true)
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+                disableFpsReduction()
             }
             local?.bringToFront()
         },
@@ -1222,12 +1259,16 @@ private fun P2pVideoCallSurface(
     )
 
     // Dispose the video sinks before releasing either EGL renderer.
-    DisposableEffect(remoteRenderer, localRenderer) {
+    DisposableEffect(remoteRenderer, localRenderer, localTrackTagKey) {
         val currentRemote = remoteRenderer
         val currentLocal = localRenderer
         onDispose {
+            currentLocal?.let { renderer ->
+                (renderer.getTag(localTrackTagKey) as? VideoTrack)?.removeSink(renderer)
+                renderer.setTag(localTrackTagKey, null)
+                renderer.release()
+            }
             currentRemote?.release()
-            currentLocal?.release()
         }
     }
 
@@ -1245,17 +1286,4 @@ private fun P2pVideoCallSurface(
         }
     }
 
-    DisposableEffect(localTrack, localRenderer) {
-        val currentTrack = localTrack
-        val currentRenderer = localRenderer
-        if (currentTrack != null && currentRenderer != null) {
-            currentTrack.addSink(currentRenderer)
-            latestLocalState.value("本机摄像头轨道已绑定到预览渲染器")
-        }
-        onDispose {
-            if (currentTrack != null && currentRenderer != null) {
-                currentTrack.removeSink(currentRenderer)
-            }
-        }
-    }
 }
