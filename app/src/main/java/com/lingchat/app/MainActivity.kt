@@ -67,6 +67,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -1110,6 +1112,14 @@ private fun XiaXiaoJiApp() {
                 }
             )
         }
+        detailTitle == "聊天搜索" -> ChatSearchScreen(
+            conversations = conversations.sortedByDescending { it.id in pinnedConversationIds },
+            onBack = { detailTitle = null },
+            onOpenChat = { conversation ->
+                detailTitle = null
+                activeChat = conversation
+            }
+        )
         detailTitle == "动态" -> MomentsScreen(
             moments = moments,
             session = signedIn,
@@ -1187,6 +1197,7 @@ private fun XiaXiaoJiApp() {
                             },
                             onOpenChat = { activeChat = it },
                             onSearchResult = { activeChat = it },
+                            onOpenSearch = { detailTitle = "聊天搜索" },
                             onNewChat = { selectedTab = MainTab.Contacts },
                             onAddFriend = { selectedTab = MainTab.Contacts; openAddFriendOnContacts = true },
                             onScan = { detailTitle = "扫一扫" },
@@ -1861,6 +1872,7 @@ private fun MessagesScreen(
     onDeleteConversation: (Conversation) -> Unit,
     onOpenChat: (Conversation) -> Unit,
     onSearchResult: (Conversation) -> Unit,
+    onOpenSearch: () -> Unit,
     onNewChat: () -> Unit,
     onAddFriend: () -> Unit,
     onScan: () -> Unit,
@@ -1872,19 +1884,6 @@ private fun MessagesScreen(
     onPresenceChange: (String, String, String) -> Unit,
     notice: String
 ) {
-    var searchExpanded by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-
-    val filtered = if (searchQuery.isBlank()) {
-        conversations
-    } else {
-        val query = searchQuery.trim()
-        conversations.filter {
-            it.name.contains(query, ignoreCase = true) ||
-                it.preview.contains(query, ignoreCase = true)
-        }
-    }
-
     Column(Modifier.fillMaxSize().background(AppBg)) {
         MessagesHeader(
             displayName = session.displayName,
@@ -1899,50 +1898,15 @@ private fun MessagesScreen(
             onAddFriend = onAddFriend,
             onScan = onScan,
             onMyQrCode = onMyQrCode,
-            onToggleSearch = {
-                searchExpanded = !searchExpanded
-                if (!searchExpanded) searchQuery = ""
-            }
+            onToggleSearch = onOpenSearch
         )
-
-        if (searchExpanded) {
-            TextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).height(52.dp),
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                placeholder = { Text("搜索聊天或消息", color = Sub, fontSize = 14.sp) },
-                leadingIcon = { SearchGlyph(color = Sub) },
-                trailingIcon = {
-                    if (searchQuery.isNotBlank()) {
-                        Text(
-                            "×",
-                            color = Sub,
-                            fontSize = 22.sp,
-                            modifier = Modifier.clickable { searchQuery = "" }.padding(horizontal = 10.dp)
-                        )
-                    }
-                },
-                colors = TextFieldDefaults.colors(
-                    focusedTextColor = Ink,
-                    unfocusedTextColor = Ink,
-                    focusedContainerColor = Color(0xFF20262D),
-                    unfocusedContainerColor = Color(0xFF20262D),
-                    disabledContainerColor = Color(0xFF20262D),
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    cursorColor = Green
-                )
-            )
-        }
 
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 11.dp, end = 11.dp, top = 9.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            items(filtered, key = { it.id }) { conversation ->
+            items(conversations, key = { it.id }) { conversation ->
                 ConversationRow(
                     conversation = conversation,
                     isPinned = conversation.id in pinnedConversationIds,
@@ -1954,7 +1918,7 @@ private fun MessagesScreen(
                     onClick = { onSearchResult(conversation) }
                 )
             }
-            if (filtered.isEmpty()) {
+            if (conversations.isEmpty()) {
                 item {
                     Column(
                         Modifier.fillMaxWidth().padding(top = 76.dp),
@@ -1968,26 +1932,130 @@ private fun MessagesScreen(
                         }
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            if (searchQuery.isBlank()) "还没有聊天" else "没有找到相关聊天",
+                            "还没有聊天",
                             color = Ink,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Spacer(Modifier.height(7.dp))
                         Text(
-                            if (searchQuery.isBlank()) "添加朋友后，你们的聊天会显示在这里" else "换个关键词试试看",
+                            "添加朋友后，你们的聊天会显示在这里",
                             color = Sub,
                             fontSize = 12.sp
                         )
-                        if (searchQuery.isBlank()) {
-                            Spacer(Modifier.height(15.dp))
-                            Text(
-                                "去好友页面添加朋友  ›",
-                                color = Green,
-                                fontSize = 13.sp,
-                                modifier = Modifier.clickable(onClick = onNewChat).padding(8.dp)
-                            )
-                        }
+                        Spacer(Modifier.height(15.dp))
+                        Text(
+                            "去好友页面添加朋友  ›",
+                            color = Green,
+                            fontSize = 13.sp,
+                            modifier = Modifier.clickable(onClick = onNewChat).padding(8.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatSearchScreen(
+    conversations: List<Conversation>,
+    onBack: () -> Unit,
+    onOpenChat: (Conversation) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val filtered = conversations.filter { conversation ->
+        val term = query.trim()
+        term.isBlank() ||
+            conversation.name.contains(term, ignoreCase = true) ||
+            conversation.preview.contains(term, ignoreCase = true)
+    }
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+        keyboardController?.show()
+    }
+
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        Row(
+            Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "‹",
+                color = Ink,
+                fontSize = 34.sp,
+                modifier = Modifier.clickable(onClick = onBack).padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+            TextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.weight(1f).height(48.dp).focusRequester(focusRequester),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                placeholder = { Text("搜索聊天或消息", color = Sub, fontSize = 14.sp) },
+                leadingIcon = { SearchGlyph(color = Sub) },
+                trailingIcon = {
+                    if (query.isNotBlank()) {
+                        Text("×", color = Sub, fontSize = 22.sp,
+                            modifier = Modifier.clickable { query = "" }.padding(horizontal = 10.dp))
+                    }
+                },
+                colors = TextFieldDefaults.colors(
+                    focusedTextColor = Ink,
+                    unfocusedTextColor = Ink,
+                    focusedContainerColor = Color(0xFF20262D),
+                    unfocusedContainerColor = Color(0xFF20262D),
+                    disabledContainerColor = Color(0xFF20262D),
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    cursorColor = Green
+                )
+            )
+            Text(
+                "取消",
+                color = Green,
+                fontSize = 14.sp,
+                modifier = Modifier.clickable(onClick = onBack).padding(start = 11.dp, end = 4.dp)
+            )
+        }
+        Text(
+            if (query.isBlank()) "最近聊天" else "聊天结果（${filtered.size}）",
+            color = Sub,
+            fontSize = 12.sp,
+            modifier = Modifier.fillMaxWidth().padding(start = 18.dp, top = 11.dp, bottom = 7.dp)
+        )
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            items(filtered, key = { it.id }) { conversation ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp))
+                        .background(Color(0xFF1D2328))
+                        .clickable { onOpenChat(conversation) }
+                        .padding(horizontal = 13.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Avatar(conversation.avatar, 44, avatarColor(conversation.id), imageUrl = conversation.avatarUrl)
+                    Spacer(Modifier.width(11.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(conversation.name, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(conversation.preview.ifBlank { "暂无消息" }, color = Sub, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(conversation.time, color = Sub, fontSize = 10.sp)
+                }
+            }
+            if (filtered.isEmpty()) {
+                item {
+                    Column(Modifier.fillMaxWidth().padding(top = 64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        SearchGlyph(color = Sub)
+                        Spacer(Modifier.height(12.dp))
+                        Text(if (query.isBlank()) "暂无最近聊天" else "没有找到相关聊天", color = Ink, fontSize = 14.sp)
+                        Text("可尝试搜索聊天名称或最近消息", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
                     }
                 }
             }
@@ -2182,12 +2250,7 @@ private fun ContactsScreen(
     var profileTarget by remember { mutableStateOf<CloudFriend?>(null) }
     var deleteTarget by remember { mutableStateOf<CloudFriend?>(null) }
     var remarkDraft by remember { mutableStateOf("") }
-    var groupNameDraft by remember { mutableStateOf("我的好友") }
-    var careDraft by remember { mutableStateOf(false) }
     var blockedDraft by remember { mutableStateOf(false) }
-    var friendListQuery by remember { mutableStateOf("") }
-    var friendViewMode by remember { mutableStateOf("分组") }
-    var expandedFriendGroups by remember { mutableStateOf(setOf("特别关心", "我的好友")) }
 
     fun searchUsers(loadMore: Boolean) {
         val term = query.trim()
@@ -2244,7 +2307,6 @@ private fun ContactsScreen(
                     add(parseCloudFriend(u))
                 }
             }
-            expandedFriendGroups = setOf("特别关心") + friends.map { it.groupName.ifBlank { "我的好友" } }
             val requestData = cloudRequest("/v1/friends/requests", session.accessToken)
             val requestArray = requestData.optJSONArray("requests") ?: JSONArray()
             requests = buildList {
@@ -2256,41 +2318,19 @@ private fun ContactsScreen(
             }
         } catch (e: Exception) { notice = e.message ?: "好友列表加载失败" }
     }
-    val visibleFriends = friends.filter { friend ->
-        val term = friendListQuery.trim()
-        term.isBlank() || friend.displayName.contains(term, ignoreCase = true) ||
-            friend.remark.orEmpty().contains(term, ignoreCase = true) ||
-            friend.identifier.contains(term, ignoreCase = true)
-    }
-    val specialCareFriends = visibleFriends.filter { it.specialCare }
-    val friendGroups = visibleFriends.filterNot { it.specialCare }
-        .groupBy { it.groupName.ifBlank { "我的好友" } }
-        .toSortedMap(compareBy<String> { if (it == "我的好友") 0 else 1 }.thenBy { it })
-
     Column(Modifier.fillMaxSize().background(AppBg)) {
-        Row(Modifier.fillMaxWidth().background(Color(0xFF1A2025)).padding(horizontal = 17.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Avatar(session.displayName, 36, avatarColor(session.userId), imageUrl = session.avatarUrl, accessToken = session.accessToken)
-            Spacer(Modifier.width(11.dp))
-            Text("联系人", color = Ink, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+        Row(
+            Modifier.fillMaxWidth().background(Color(0xFF1A2025)).padding(horizontal = 17.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("好友", color = Ink, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
             Surface(color = PanelRaised, shape = CircleShape, modifier = Modifier.size(40.dp).clickable { showAdd = true }) {
-                Box(contentAlignment = Alignment.Center) { Text("＋", color = Green, fontSize = 25.sp, fontWeight = FontWeight.Medium) }
+                Box(contentAlignment = Alignment.Center) {
+                    Text("＋", color = Green, fontSize = 25.sp, fontWeight = FontWeight.Medium)
+                }
             }
         }
-        OutlinedTextField(
-            value = friendListQuery,
-            onValueChange = { friendListQuery = it },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).height(48.dp),
-            singleLine = true,
-            leadingIcon = { Text("⌕", color = Sub, fontSize = 21.sp) },
-            placeholder = { Text("搜索好友昵称或夏小集号", color = Sub, fontSize = 13.sp) },
-            shape = RoundedCornerShape(13.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                unfocusedBorderColor = Color.Transparent, focusedBorderColor = Color.Transparent,
-                unfocusedContainerColor = PanelRaised, focusedContainerColor = PanelRaised,
-                unfocusedTextColor = Ink, focusedTextColor = Ink, cursorColor = Green
-            )
-        )
         Column(Modifier.background(Color(0xFF181D22))) {
             ContactShortcut("新的朋友" + if (requests.isNotEmpty()) "（${requests.size}）" else "", "＋") { showAdd = true }
             DividerLine()
@@ -2298,22 +2338,14 @@ private fun ContactsScreen(
             DividerLine()
             ContactShortcut("扫一扫", "⌗") { onOpenDetail("扫一扫") }
         }
-        Row(Modifier.fillMaxWidth().background(Color(0xFF14191E)).padding(horizontal = 18.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf("分组", "好友").forEach { tab ->
-                Column(Modifier.weight(1f).clickable { friendViewMode = tab }.padding(vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(tab, color = if (friendViewMode == tab) Green else Sub, fontSize = 14.sp,
-                        fontWeight = if (friendViewMode == tab) FontWeight.SemiBold else FontWeight.Normal)
-                    Spacer(Modifier.height(7.dp))
-                    Box(Modifier.width(34.dp).height(2.dp).background(if (friendViewMode == tab) Green else Color.Transparent, RoundedCornerShape(2.dp)))
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            Text("好友（${visibleFriends.size}）", color = Sub, fontSize = 11.sp)
-        }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f).background(AppBg), contentPadding = PaddingValues(bottom = 18.dp)) {
+        LazyColumn(
+            Modifier.fillMaxWidth().weight(1f).background(AppBg),
+            contentPadding = PaddingValues(bottom = 18.dp)
+        ) {
             if (requests.isNotEmpty()) {
                 item(key = "friend-requests-title") {
-                    Text("新的朋友申请", color = Sub, fontSize = 12.sp, modifier = Modifier.padding(start = 18.dp, top = 13.dp, bottom = 4.dp))
+                    Text("新的朋友申请（${requests.size}）", color = Sub, fontSize = 12.sp,
+                        modifier = Modifier.padding(start = 18.dp, top = 13.dp, bottom = 4.dp))
                 }
                 items(requests, key = { "request-${it.id}" }) { request ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2330,130 +2362,63 @@ private fun ContactsScreen(
                                     requests = requests.filterNot { it.id == request.id }
                                     val refreshed = cloudRequest("/v1/friends", session.accessToken)
                                     val refreshedArray = refreshed.optJSONArray("friends") ?: JSONArray()
-                                    friends = buildList { for (i in 0 until refreshedArray.length()) add(parseCloudFriend(refreshedArray.getJSONObject(i))) }
-                                    expandedFriendGroups = expandedFriendGroups + friends.map { it.groupName.ifBlank { "我的好友" } }
+                                    friends = buildList {
+                                        for (i in 0 until refreshedArray.length()) add(parseCloudFriend(refreshedArray.getJSONObject(i)))
+                                    }
                                     notice = "已添加好友"
-                                } catch (e: Exception) { notice = e.message ?: "接受申请失败" }
+                                } catch (e: Exception) {
+                                    notice = e.message ?: "接受申请失败"
+                                }
                             }
                         }) { Text("接受", color = Green) }
                     }
                 }
                 item { DividerLine() }
             }
-            if (friendViewMode == "分组") {
-                item(key = "special-care-header") {
-                    ContactFriendGroupHeader("特别关心", specialCareFriends.size, "特别关心" in expandedFriendGroups, special = true) {
-                        expandedFriendGroups = if ("特别关心" in expandedFriendGroups) expandedFriendGroups - "特别关心" else expandedFriendGroups + "特别关心"
-                    }
-                }
-                if ("特别关心" in expandedFriendGroups) {
-                    if (specialCareFriends.isEmpty()) {
-                        item(key = "special-care-empty") {
-                            Text("还没有特别关心的好友，可在好友右侧菜单中设置", color = Sub, fontSize = 11.sp,
-                                modifier = Modifier.padding(start = 46.dp, top = 7.dp, bottom = 12.dp))
-                        }
-                    } else {
-                        items(specialCareFriends, key = { "care-${it.id}" }) { friend ->
-                            ContactFriendRow(
-                                friend, session, { onCreateChat(friend) }, { friendMenuId = if (friendMenuId == friend.id) null else friend.id }, friendMenuId == friend.id,
-                                {
-                                    friendMenuId = null; profileTarget = friend; remarkDraft = friend.remark.orEmpty()
-                                    groupNameDraft = friend.groupName.ifBlank { "我的好友" }; careDraft = friend.specialCare; blockedDraft = friend.blocked
-                                },
-                                {
-                                    friendMenuId = null
-                                    scope.launch {
-                                        try {
-                                            cloudRequest("/v1/friends/${friend.id}/profile", session.accessToken, "PATCH", JSONObject().put("specialCare", false))
-                                            friends = friends.map { if (it.id == friend.id) it.copy(specialCare = false) else it }
-                                        } catch (e: Exception) { notice = e.message ?: "设置失败" }
-                                    }
-                                },
-                                {
-                                    friendMenuId = null
-                                    scope.launch {
-                                        try {
-                                            cloudRequest("/v1/friends/${friend.id}/profile", session.accessToken, "PATCH", JSONObject().put("blocked", !friend.blocked))
-                                            friends = friends.map { if (it.id == friend.id) it.copy(blocked = !it.blocked) else it }
-                                        } catch (e: Exception) { notice = e.message ?: "设置失败" }
-                                    }
-                                },
-                                { friendMenuId = null; deleteTarget = friend }
-                            )
-                        }
-                    }
-                }
-                friendGroups.forEach { (groupName, members) ->
-                    item(key = "group-header-$groupName") {
-                        ContactFriendGroupHeader(groupName, members.size, groupName in expandedFriendGroups) {
-                            expandedFriendGroups = if (groupName in expandedFriendGroups) expandedFriendGroups - groupName else expandedFriendGroups + groupName
-                        }
-                    }
-                    if (groupName in expandedFriendGroups) {
-                        items(members, key = { "group-$groupName-${it.id}" }) { friend ->
-                            ContactFriendRow(
-                                friend, session, { onCreateChat(friend) }, { friendMenuId = if (friendMenuId == friend.id) null else friend.id }, friendMenuId == friend.id,
-                                {
-                                    friendMenuId = null; profileTarget = friend; remarkDraft = friend.remark.orEmpty()
-                                    groupNameDraft = friend.groupName.ifBlank { "我的好友" }; careDraft = friend.specialCare; blockedDraft = friend.blocked
-                                },
-                                {
-                                    friendMenuId = null
-                                    scope.launch {
-                                        try {
-                                            cloudRequest("/v1/friends/${friend.id}/profile", session.accessToken, "PATCH", JSONObject().put("specialCare", true))
-                                            friends = friends.map { if (it.id == friend.id) it.copy(specialCare = true) else it }
-                                        } catch (e: Exception) { notice = e.message ?: "设置失败" }
-                                    }
-                                },
-                                {
-                                    friendMenuId = null
-                                    scope.launch {
-                                        try {
-                                            cloudRequest("/v1/friends/${friend.id}/profile", session.accessToken, "PATCH", JSONObject().put("blocked", !friend.blocked))
-                                            friends = friends.map { if (it.id == friend.id) it.copy(blocked = !it.blocked) else it }
-                                        } catch (e: Exception) { notice = e.message ?: "设置失败" }
-                                    }
-                                },
-                                { friendMenuId = null; deleteTarget = friend }
-                            )
-                        }
-                    }
-                }
-            } else if (visibleFriends.isNotEmpty()) {
-                items(visibleFriends.sortedBy { it.displayName }, key = { "all-${it.id}" }) { friend ->
+            item(key = "all-friends-title") {
+                Text("好友（${friends.size}）", color = Sub, fontSize = 12.sp,
+                    modifier = Modifier.padding(start = 18.dp, top = 13.dp, bottom = 6.dp))
+            }
+            if (friends.isEmpty()) {
+                item(key = "friends-empty") { EmptyMessage("还没有好友，点击右上角＋添加朋友") }
+            } else {
+                items(friends, key = { it.id }) { friend ->
                     ContactFriendRow(
-                        friend, session, { onCreateChat(friend) }, { friendMenuId = if (friendMenuId == friend.id) null else friend.id }, friendMenuId == friend.id,
-                        {
-                            friendMenuId = null; profileTarget = friend; remarkDraft = friend.remark.orEmpty()
-                            groupNameDraft = friend.groupName.ifBlank { "我的好友" }; careDraft = friend.specialCare; blockedDraft = friend.blocked
+                        friend = friend,
+                        session = session,
+                        onOpen = { onCreateChat(friend) },
+                        onMenu = { friendMenuId = friend.id },
+                        onDismissMenu = { friendMenuId = null },
+                        menuExpanded = friendMenuId == friend.id,
+                        onEdit = {
+                            friendMenuId = null
+                            profileTarget = friend
+                            remarkDraft = friend.remark.orEmpty()
+                            blockedDraft = friend.blocked
                         },
-                        {
+                        onToggleBlocked = {
                             friendMenuId = null
                             scope.launch {
                                 try {
-                                    cloudRequest("/v1/friends/${friend.id}/profile", session.accessToken, "PATCH", JSONObject().put("specialCare", !friend.specialCare))
-                                    friends = friends.map { if (it.id == friend.id) it.copy(specialCare = !it.specialCare) else it }
+                                    cloudRequest("/v1/friends/${friend.id}/profile", session.accessToken, "PATCH",
+                                        JSONObject().put("blocked", !friend.blocked))
+                                    friends = friends.map {
+                                        if (it.id == friend.id) it.copy(blocked = !friend.blocked) else it
+                                    }
                                 } catch (e: Exception) { notice = e.message ?: "设置失败" }
                             }
                         },
-                        {
+                        onDelete = {
                             friendMenuId = null
-                            scope.launch {
-                                try {
-                                    cloudRequest("/v1/friends/${friend.id}/profile", session.accessToken, "PATCH", JSONObject().put("blocked", !friend.blocked))
-                                    friends = friends.map { if (it.id == friend.id) it.copy(blocked = !it.blocked) else it }
-                                } catch (e: Exception) { notice = e.message ?: "设置失败" }
-                            }
-                        },
-                        { friendMenuId = null; deleteTarget = friend }
+                            deleteTarget = friend
+                        }
                     )
                 }
-            } else {
-                item(key = "friends-empty") { EmptyMessage(if (friends.isEmpty()) "还没有好友，点击右上角＋添加朋友" else "没有匹配的好友") }
             }
-            if (notice.isNotBlank()) item(key = "contacts-notice") {
-                Text(notice, color = Color(0xFFD84A43), fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+            if (notice.isNotBlank()) {
+                item(key = "contacts-notice") {
+                    Text(notice, color = Color(0xFFD84A43), fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+                }
             }
         }
     }
@@ -2465,12 +2430,6 @@ private fun ContactsScreen(
                 Column {
                     OutlinedTextField(value = remarkDraft, onValueChange = { remarkDraft = it.take(32) }, label = { Text("好友备注") }, singleLine = true)
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = groupNameDraft, onValueChange = { groupNameDraft = it.take(32) }, label = { Text("好友分组") }, singleLine = true)
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = careDraft, onCheckedChange = { careDraft = it })
-                        Text("特别关心", color = Ink, fontSize = 13.sp)
-                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = blockedDraft, onCheckedChange = { blockedDraft = it })
                         Text("加入黑名单（屏蔽后续互动）", color = Ink, fontSize = 13.sp)
@@ -2484,19 +2443,14 @@ private fun ContactsScreen(
                         try {
                             val payload = JSONObject()
                                 .put("remark", if (remarkDraft.isBlank()) JSONObject.NULL else remarkDraft.trim())
-                                .put("groupName", groupNameDraft.trim().ifBlank { "我的好友" })
-                                .put("specialCare", careDraft)
                                 .put("blocked", blockedDraft)
                             cloudRequest("/v1/friends/${target.id}/profile", session.accessToken, "PATCH", payload)
                             friends = friends.map {
                                 if (it.id == target.id) it.copy(
                                     remark = remarkDraft.trim().ifBlank { null },
-                                    groupName = groupNameDraft.trim().ifBlank { "我的好友" },
-                                    specialCare = careDraft,
                                     blocked = blockedDraft
                                 ) else it
                             }
-                            expandedFriendGroups = expandedFriendGroups + groupNameDraft.trim().ifBlank { "我的好友" }
                             notice = "好友资料已保存"
                             profileTarget = null
                         } catch (e: Exception) { notice = e.message ?: "保存失败" }
@@ -2594,61 +2548,40 @@ private fun ContactsScreen(
 }
 
 @Composable
-private fun ContactFriendGroupHeader(
-    title: String,
-    count: Int,
-    expanded: Boolean,
-    special: Boolean = false,
-    onClick: () -> Unit
-) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (expanded) "⌄" else "›", color = Sub, fontSize = 19.sp, modifier = Modifier.width(20.dp))
-        if (special) {
-            Text("★", color = Color(0xFFFFC75A), fontSize = 14.sp)
-            Spacer(Modifier.width(6.dp))
-        }
-        Text(title, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.weight(1f))
-        Text("$count", color = Sub, fontSize = 11.sp)
-    }
-}
-
-@Composable
 private fun ContactFriendRow(
     friend: CloudFriend,
     session: CloudSession,
     onOpen: () -> Unit,
     onMenu: () -> Unit,
+    onDismissMenu: () -> Unit,
     menuExpanded: Boolean,
     onEdit: () -> Unit,
-    onToggleCare: () -> Unit,
     onToggleBlocked: () -> Unit,
     onDelete: () -> Unit
 ) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 18.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 18.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Avatar(friend.displayName, 46, avatarColor(friend.id), imageUrl = friend.avatarUrl, accessToken = session.accessToken)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(friend.remark?.takeIf { it.isNotBlank() } ?: friend.displayName, color = Ink, fontSize = 15.sp,
                     fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (friend.specialCare) {
-                    Spacer(Modifier.width(5.dp))
-                    Text("★", color = Color(0xFFFFC75A), fontSize = 12.sp)
-                }
                 if (friend.blocked) {
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("已屏蔽", color = Color(0xFFD84A43), fontSize = 10.sp)
                 }
             }
-            Text("夏小集号：${friend.identifier}  ·  ${friend.groupName.ifBlank { "我的好友" }}", color = Sub,
-                fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("夏小集号：${friend.identifier}", color = Sub, fontSize = 11.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Box {
-            Text("⋯", color = Sub, fontSize = 23.sp, modifier = Modifier.clickable(onClick = onMenu).padding(start = 8.dp, end = 2.dp))
-            DropdownMenu(expanded = menuExpanded, onDismissRequest = onMenu) {
-                DropdownMenuItem(text = { Text("好友资料与分组") }, onClick = onEdit)
-                DropdownMenuItem(text = { Text(if (friend.specialCare) "取消特别关心" else "设为特别关心") }, onClick = onToggleCare)
+            Text("⋯", color = Sub, fontSize = 23.sp,
+                modifier = Modifier.clickable(onClick = onMenu).padding(start = 8.dp, end = 2.dp))
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = onDismissMenu) {
+                DropdownMenuItem(text = { Text("好友资料") }, onClick = onEdit)
                 DropdownMenuItem(text = { Text(if (friend.blocked) "取消屏蔽" else "加入黑名单") }, onClick = onToggleBlocked)
                 DropdownMenuItem(text = { Text("删除好友", color = Color(0xFFD84A43)) }, onClick = onDelete)
             }
