@@ -18,6 +18,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.LocalActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
@@ -352,6 +354,55 @@ private fun parseCloudFriend(item: JSONObject): CloudFriend =
         blocked = item.optBoolean("blocked"),
         avatarUrl = item.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
     )
+
+private fun encodeContactsSnapshot(
+    friends: List<CloudFriend>,
+    requests: List<CloudFriendRequest>
+): String {
+    fun friendJson(friend: CloudFriend) = JSONObject()
+        .put("id", friend.id)
+        .put("identifier", friend.identifier)
+        .put("displayName", friend.displayName)
+        .put("remark", friend.remark)
+        .put("groupName", friend.groupName)
+        .put("specialCare", friend.specialCare)
+        .put("blocked", friend.blocked)
+        .put("avatarUrl", friend.avatarUrl)
+
+    val friendArray = JSONArray()
+    friends.forEach { friendArray.put(friendJson(it)) }
+    val requestArray = JSONArray()
+    requests.forEach { request ->
+        requestArray.put(JSONObject().put("id", request.id).put("sender", friendJson(request.sender)))
+    }
+    return JSONObject()
+        .put("friends", friendArray)
+        .put("requests", requestArray)
+        .put("savedAt", System.currentTimeMillis())
+        .toString()
+}
+
+private fun decodeContactsSnapshot(raw: String?): ContactsSnapshot? {
+    if (raw.isNullOrBlank()) return null
+    return runCatching {
+        val root = JSONObject(raw)
+        val friendsArray = root.optJSONArray("friends") ?: JSONArray()
+        val requestsArray = root.optJSONArray("requests") ?: JSONArray()
+        val friends = buildList {
+            for (index in 0 until friendsArray.length()) {
+                friendsArray.optJSONObject(index)?.let { add(parseCloudFriend(it)) }
+            }
+        }
+        val requests = buildList {
+            for (index in 0 until requestsArray.length()) {
+                val item = requestsArray.optJSONObject(index) ?: continue
+                val sender = item.optJSONObject("sender") ?: continue
+                add(CloudFriendRequest(item.optString("id"), parseCloudFriend(sender)))
+            }
+        }
+        ContactsSnapshot(friends, requests)
+    }.getOrNull()
+}
 
 
 private data class ChatMessage(
@@ -2378,7 +2429,15 @@ private fun ContactsScreen(
     onOpenDetail: (String) -> Unit
 ) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val cachedContacts = remember(session.userId) { ContactsSnapshotCache.get(session.userId) }
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
+    val contactsSnapshotKey = remember(session.userId) { accountStoragePrefix(session.userId) + "_contacts_snapshot" }
+    val cachedContacts = remember(session.userId) {
+        ContactsSnapshotCache.get(session.userId)
+            ?: decodeContactsSnapshot(prefs.getString(contactsSnapshotKey, null))?.also {
+                ContactsSnapshotCache.put(session.userId, it.friends, it.requests)
+            }
+    }
     var friends by remember(session.userId) { mutableStateOf(cachedContacts?.friends.orEmpty()) }
     var requests by remember(session.userId) { mutableStateOf(cachedContacts?.requests.orEmpty()) }
     var query by remember { mutableStateOf("") }
@@ -2450,31 +2509,54 @@ private fun ContactsScreen(
         }
     }
 
-    LaunchedEffect(session.userId, friends, requests) {
+    LaunchedEffect(session.userId, friends, requests, contactsSnapshotKey) {
         ContactsSnapshotCache.put(session.userId, friends, requests)
+        val snapshot = withContext(Dispatchers.Default) { encodeContactsSnapshot(friends, requests) }
+        withContext(Dispatchers.IO) {
+            prefs.edit().putString(contactsSnapshotKey, snapshot).apply()
+        }
     }
 
-    LaunchedEffect(session.accessToken) {
-        try {
-            val data = cloudRequest("/v1/friends", session.accessToken)
-            val arr = data.optJSONArray("friends") ?: JSONArray()
-            friends = buildList {
-                for (i in 0 until arr.length()) {
-                    val u = arr.getJSONObject(i)
-                    add(parseCloudFriend(u))
+    LaunchedEffect(session.userId, session.accessToken) {
+        supervisorScope {
+            // Fetch the friend list and pending requests together so a slow requests endpoint
+            // cannot hold back the main "我的好友" list.
+            val friendsTask = async {
+                runCatching { cloudRequest("/v1/friends", session.accessToken) }
+            }
+            val requestsTask = async {
+                runCatching { cloudRequest("/v1/friends/requests", session.accessToken) }
+            }
+
+            val friendsResult = friendsTask.await()
+            friendsResult.onSuccess { data ->
+                val arr = data.optJSONArray("friends") ?: JSONArray()
+                friends = buildList {
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { add(parseCloudFriend(it)) }
+                    }
+                }
+                expandedFriendGroups = setOf("特别关心") + friends.map { it.groupName.ifBlank { "我的好友" } }
+            }
+
+            val requestsResult = requestsTask.await()
+            requestsResult.onSuccess { data ->
+                val requestArray = data.optJSONArray("requests") ?: JSONArray()
+                requests = buildList {
+                    for (i in 0 until requestArray.length()) {
+                        val item = requestArray.optJSONObject(i) ?: continue
+                        val sender = item.optJSONObject("sender") ?: continue
+                        add(CloudFriendRequest(item.optString("id"), parseCloudFriend(sender)))
+                    }
                 }
             }
-            expandedFriendGroups = setOf("特别关心") + friends.map { it.groupName.ifBlank { "我的好友" } }
-            val requestData = cloudRequest("/v1/friends/requests", session.accessToken)
-            val requestArray = requestData.optJSONArray("requests") ?: JSONArray()
-            requests = buildList {
-                for (i in 0 until requestArray.length()) {
-                    val item = requestArray.getJSONObject(i)
-                    val sender = item.getJSONObject("sender")
-                    add(CloudFriendRequest(item.getString("id"), parseCloudFriend(sender)))
-                }
-            }
-        } catch (e: Exception) { notice = e.message ?: "好友列表加载失败" }
+
+            val errors = listOfNotNull(
+                friendsResult.exceptionOrNull()?.message,
+                requestsResult.exceptionOrNull()?.message
+            )
+            if (errors.isNotEmpty()) notice = errors.first()
+        }
     }
     val visibleFriends = friends.filter { friend ->
         val term = friendListQuery.trim()
@@ -6626,7 +6708,14 @@ private fun ProfileEditorScreen(
                         ?.takeIf { it.isNotBlank() && it != "null" } ?: uploadedAvatar
                     avatarUrl = savedAvatar
                     selectedAvatar = prepared.bitmap
-                    AvatarBitmapCache.put(AvatarBitmapCache.key(savedAvatar, session.accessToken), prepared.bitmap)
+                    withContext(Dispatchers.IO) {
+                        AvatarBitmapCache.persist(
+                            context.applicationContext,
+                            AvatarBitmapCache.key(savedAvatar, session.accessToken),
+                            savedAvatar,
+                            prepared.bitmap
+                        )
+                    }
                     onSaved(displayName.trim(), bio.trim(), savedAvatar)
                     notice = "头像更换成功"
                 } catch (e: Exception) {
@@ -7496,6 +7585,8 @@ private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) 
 }
 
 private object AvatarBitmapCache {
+    private const val MAX_DISK_CACHE_BYTES = 48L * 1024L * 1024L
+
     private val maxCacheKb = ((Runtime.getRuntime().maxMemory() / 1024L) / 12L)
         .coerceIn(4L * 1024L, 24L * 1024L)
         .toInt()
@@ -7532,14 +7623,66 @@ private object AvatarBitmapCache {
         return cachedBitmap
     }
 
-    suspend fun load(key: String, imageUrl: String, accessToken: String?): Bitmap? {
+    private fun diskFile(context: Context, imageUrl: String): java.io.File {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(imageUrl.toByteArray(Charsets.UTF_8))
+        val name = digest.joinToString("") { byte -> "%02x".format(byte) }
+        val directory = java.io.File(context.noBackupFilesDir, "avatar-cache")
+        return java.io.File(directory, "$name.jpg")
+    }
+
+    private fun writeDiskCache(context: Context, imageUrl: String, bitmap: Bitmap) {
+        if (bitmap.isRecycled) return
+        runCatching {
+            val target = diskFile(context, imageUrl)
+            val directory = target.parentFile ?: return
+            if (!directory.exists() && !directory.mkdirs()) return
+            val temporary = java.io.File(directory, target.name + ".tmp")
+            val wrote = temporary.outputStream().use { output ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)
+            }
+            if (wrote && temporary.length() > 0L) {
+                if (target.exists()) target.delete()
+                if (!temporary.renameTo(target)) temporary.delete()
+                target.setLastModified(System.currentTimeMillis())
+            } else {
+                temporary.delete()
+            }
+
+            val cachedFiles = directory.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".jpg") }
+                ?.sortedBy { it.lastModified() }
+                .orEmpty()
+            var totalBytes = cachedFiles.sumOf { it.length() }
+            for (file in cachedFiles) {
+                if (totalBytes <= MAX_DISK_CACHE_BYTES) break
+                val length = file.length()
+                if (file.delete()) totalBytes -= length
+            }
+        }
+    }
+
+    fun persist(context: Context, key: String?, imageUrl: String, bitmap: Bitmap) {
+        val cached = put(key, bitmap)
+        writeDiskCache(context.applicationContext, imageUrl, cached)
+    }
+
+    suspend fun load(context: Context, key: String, imageUrl: String, accessToken: String?): Bitmap? {
         memory.get(key)?.let { return it }
         val lock = requestLocks.getOrPut(key) { Mutex() }
         return try {
             lock.withLock {
                 memory.get(key)?.let { return@withLock it }
-                val downloaded = withContext(Dispatchers.IO) {
-                    runCatching {
+                withContext(Dispatchers.IO) {
+                    val appContext = context.applicationContext
+                    val file = diskFile(appContext, imageUrl)
+                    val diskBitmap = if (file.isFile) {
+                        runCatching { android.graphics.BitmapFactory.decodeFile(file.absolutePath) }
+                            .getOrNull()
+                            ?.also { file.setLastModified(System.currentTimeMillis()) }
+                    } else null
+
+                    val image = diskBitmap ?: runCatching {
                         val connection = java.net.URL(imageUrl).openConnection() as java.net.HttpURLConnection
                         try {
                             connection.connectTimeout = 7000
@@ -7556,8 +7699,13 @@ private object AvatarBitmapCache {
                             connection.disconnect()
                         }
                     }.getOrNull()
+
+                    image?.let {
+                        val cached = put(key, it)
+                        if (diskBitmap == null) writeDiskCache(appContext, imageUrl, cached)
+                        cached
+                    }
                 }
-                downloaded?.let { put(key, it) }
             }
         } finally {
             if (!lock.isLocked) requestLocks.remove(key, lock)
@@ -7574,6 +7722,7 @@ private fun Avatar(
     accessToken: String? = null,
     bitmapOverride: Bitmap? = null
 ) {
+    val context = LocalContext.current
     val cacheKey = remember(imageUrl, accessToken) { AvatarBitmapCache.key(imageUrl, accessToken) }
     var remoteBitmap by remember(cacheKey) {
         mutableStateOf(AvatarBitmapCache.get(cacheKey))
@@ -7585,7 +7734,7 @@ private fun Avatar(
             remoteBitmap = null
         } else {
             val cached = AvatarBitmapCache.get(key)
-            remoteBitmap = cached ?: AvatarBitmapCache.load(key, url, accessToken)
+            remoteBitmap = cached ?: AvatarBitmapCache.load(context.applicationContext, key, url, accessToken)
         }
     }
     val bitmap = bitmapOverride ?: remoteBitmap
