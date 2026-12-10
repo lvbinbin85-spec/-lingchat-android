@@ -7513,9 +7513,23 @@ private object AvatarBitmapCache {
 
     fun get(key: String?): Bitmap? = key?.let(memory::get)
 
-    fun put(key: String?, bitmap: Bitmap) {
-        if (key.isNullOrBlank() || bitmap.isRecycled) return
-        memory.put(key, bitmap)
+    fun put(key: String?, bitmap: Bitmap): Bitmap {
+        if (key.isNullOrBlank() || bitmap.isRecycled) return bitmap
+        val maxEdge = 384
+        val largestSide = maxOf(bitmap.width, bitmap.height)
+        val cachedBitmap = if (largestSide > maxEdge) {
+            val scale = maxEdge.toFloat() / largestSide.toFloat()
+            runCatching {
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * scale).toInt().coerceAtLeast(1),
+                    (bitmap.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            }.getOrDefault(bitmap)
+        } else bitmap
+        memory.put(key, cachedBitmap)
+        return cachedBitmap
     }
 
     suspend fun load(key: String, imageUrl: String, accessToken: String?): Bitmap? {
@@ -7543,8 +7557,7 @@ private object AvatarBitmapCache {
                         }
                     }.getOrNull()
                 }
-                if (downloaded != null) memory.put(key, downloaded)
-                downloaded
+                downloaded?.let { put(key, it) }
             }
         } finally {
             if (!lock.isLocked) requestLocks.remove(key, lock)
