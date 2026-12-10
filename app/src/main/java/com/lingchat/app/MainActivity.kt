@@ -173,7 +173,12 @@ private class ProgressFileRequestBody(
 
 class MainActivity : ComponentActivity() {
     private fun saveNotificationConversation(intent: Intent?) {
-        val conversationId = intent?.getStringExtra("open_conversation_id").orEmpty()
+        // Local notifications use open_conversation_id; FCM system-tray
+        // notifications pass the original data payload extras instead.
+        val conversationId = intent?.getStringExtra("open_conversation_id")
+            ?: intent?.getStringExtra("conversationId")
+            ?: intent?.getStringExtra("conversation_id")
+            ?: ""
         if (conversationId.isBlank()) return
         getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
             .edit().putString(PushNotifications.PREF_OPEN_CONVERSATION, conversationId).apply()
@@ -181,6 +186,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PushNotifications.ensureNotificationChannels(this)
         saveNotificationConversation(intent)
         window.statusBarColor = android.graphics.Color.rgb(16, 19, 22)
         window.navigationBarColor = android.graphics.Color.rgb(16, 19, 22)

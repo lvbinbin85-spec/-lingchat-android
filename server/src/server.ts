@@ -334,6 +334,10 @@ async function sendNewMessagePush(
   await Promise.all(devices.map(async ({ token }) => {
     const response = await sendFirebaseMessage(account, {
       token,
+      // A notification payload lets Android's system tray deliver user-visible
+      // alerts even when the app process is not running. Foreground delivery is
+      // still handled by XiaXiaoJiMessagingService using the same data payload.
+      notification: { title: senderName, body: preview },
       data: {
         type: "message.new",
         messageId: message.id,
@@ -343,7 +347,14 @@ async function sendNewMessagePush(
         messageType: message.type,
         preview
       },
-      android: { priority: "HIGH", ttl: "86400s" }
+      android: {
+        priority: "HIGH",
+        ttl: "86400s",
+        notification: {
+          channel_id: "chat_messages",
+          click_action: "com.lingchat.app.OPEN_CHAT"
+        }
+      }
     });
 
     if (!response.ok) {
@@ -3213,7 +3224,10 @@ app.post("/v1/media/upload-url", { config: { rateLimit: { max: 10, timeWindow: "
   if (!client || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "文件存储尚未配置。" });
   const safeName = parsed.data.fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100);
   const key = "users/" + userId + "/" + crypto.randomUUID() + "-" + safeName;
-  const command = new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: parsed.data.contentType, ContentLength: parsed.data.size });
+  // Do not bind Content-Type into the presigned signature. Android document providers
+  // normalize media MIME headers differently across vendors; the actual PUT still
+  // carries Content-Type and S3 stores that value as object metadata.
+  const command = new PutObjectCommand({ Bucket: bucket, Key: key, ContentLength: parsed.data.size });
   const uploadUrl = await getSignedUrl(client, command, { expiresIn: 300 });
   return { uploadUrl, key, contentType: parsed.data.contentType, expiresIn: 300 };
 });

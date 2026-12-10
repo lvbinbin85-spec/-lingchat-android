@@ -33,6 +33,45 @@ private const val MESSAGE_CHANNEL_ID = "chat_messages"
 private const val DEVICE_CONNECT_TIMEOUT_MS = 30000
 private const val DEVICE_READ_TIMEOUT_MS = 60000
 
+/**
+ * Create notification channels while the app is foregrounded, not on the first
+ * background FCM delivery. This is important on Android 12L and earlier, where
+ * first-time channel creation in the background can prevent an alert from showing.
+ */
+fun ensureNotificationChannels(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (manager.getNotificationChannel(MESSAGE_CHANNEL_ID) == null) {
+        manager.createNotificationChannel(
+            NotificationChannel(MESSAGE_CHANNEL_ID, "聊天消息", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "好友发来新消息时提醒你"
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                enableVibration(true)
+                setSound(
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build()
+                )
+            }
+        )
+    }
+    if (manager.getNotificationChannel(CALL_CHANNEL_ID) == null) {
+        manager.createNotificationChannel(
+            NotificationChannel(CALL_CHANNEL_ID, "来电通知", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "好友语音和视频来电"
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            }
+        )
+    }
+    if (manager.getNotificationChannel("cloudflare_usage_alerts") == null) {
+        manager.createNotificationChannel(
+            NotificationChannel("cloudflare_usage_alerts", "流量安全预警", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "夏小集 Cloudflare 月度流量和费用安全提醒"
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+            }
+        )
+    }
+}
+
 private fun deviceRetryDelayMs(
     connection: HttpURLConnection?,
     attempt: Int,
@@ -121,9 +160,11 @@ object PushNotifications {
 
     fun areMessageNotificationsEnabled(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
-        val identifier = prefs.getString("cloud_identifier", null) ?: return true
+        // Account preferences are partitioned by the stable server user ID.
+        // Reading the identifier here selected a different key than SettingsScreen.
+        val userId = prefs.getString("cloud_user_id", null) ?: return true
         return runCatching {
-            val digest = MessageDigest.getInstance("SHA-256").digest(identifier.toByteArray(Charsets.UTF_8))
+            val digest = MessageDigest.getInstance("SHA-256").digest(userId.toByteArray(Charsets.UTF_8))
             val prefix = "account_" + digest.take(8).joinToString("") { "%02x".format(it) }
             prefs.getBoolean(prefix + "_notifications", true)
         }.getOrDefault(true)
