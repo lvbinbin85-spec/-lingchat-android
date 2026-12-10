@@ -383,11 +383,13 @@ internal class AppUpdateDownloadWorker(
         }
 
         return try {
+            require(release.versionCode > 0L) { "更新版本号无效" }
+            require(release.apkUrl.startsWith("https://")) { "更新下载地址不安全" }
+            require(release.packageName == applicationContext.packageName) { "更新包不属于夏小集" }
             setForeground(foregroundInfo(0L, 0L))
             transferAndVerify(release)
         } catch (error: CancellationException) {
-            // Do not delete the partial file. WorkManager may restart this task,
-            // and the next attempt will continue from the last flushed byte.
+            // Preserve the .part file. WorkManager can restart the worker and resume.
             throw error
         } catch (error: IOException) {
             Result.retry()
@@ -403,16 +405,14 @@ internal class AppUpdateDownloadWorker(
         val partial = File(directory, "xiaxiaoji-${release.versionCode}.apk.part")
         val completed = File(directory, "xiaxiaoji-${release.versionCode}.apk")
 
-        // Recover the rare case where the process stopped after the APK was
-        // renamed but before WorkManager persisted its SUCCEEDED state.
+        // Recover if the process stopped after rename but before WorkManager saved SUCCEEDED.
         if (completed.isFile) {
-            try {
-                AppUpdateManager.verify(applicationContext, completed, release)
+            val valid = runCatching { AppUpdateManager.verify(applicationContext, completed, release) }.isSuccess
+            if (valid) {
                 partial.delete()
                 return@withContext Result.success(workDataOf(KEY_APK_PATH to completed.absolutePath))
-            } catch (_: Exception) {
-                completed.delete()
             }
+            completed.delete()
         }
 
         if (partial.length() > APK_MAX_BYTES) partial.delete()
@@ -429,15 +429,12 @@ internal class AppUpdateDownloadWorker(
                     ?.substringAfterLast('/')
                     ?.toLongOrNull()
                 if (existingBytes > 0L && expectedTotal == existingBytes) {
-                    try {
-                        AppUpdateManager.verify(applicationContext, partial, release)
-                    } catch (error: Exception) {
-                        partial.delete()
-                        throw error
+                    val valid = runCatching { AppUpdateManager.verify(applicationContext, partial, release) }.isSuccess
+                    if (valid) {
+                        if (completed.exists()) completed.delete()
+                        if (!partial.renameTo(completed)) throw IOException("无法保存下载完成的安装包")
+                        return@withContext Result.success(workDataOf(KEY_APK_PATH to completed.absolutePath))
                     }
-                    if (completed.exists()) completed.delete()
-                    if (!partial.renameTo(completed)) throw IOException("无法保存下载完成的安装包")
-                    return@withContext Result.success(workDataOf(KEY_APK_PATH to completed.absolutePath))
                 }
                 partial.delete()
                 return@withContext Result.retry()
@@ -460,7 +457,7 @@ internal class AppUpdateDownloadWorker(
                 ?.substringAfter("bytes ", "")
                 ?.substringBefore('-')
                 ?.toLongOrNull()
-            if (response.code == 206 && rangeStart != offset) {
+            if (!AppUpdatePolicy.isValidRangeStart(response.code, offset, rangeStart)) {
                 partial.delete()
                 return@withContext Result.retry()
             }
@@ -481,7 +478,7 @@ internal class AppUpdateDownloadWorker(
             body.byteStream().use { input ->
                 FileOutputStream(partial, append).use { output ->
                     val buffer = ByteArray(64 * 1024)
-                        try {
+                    try {
                         while (true) {
                             currentCoroutineContext().ensureActive()
                             val count = input.read(buffer)
@@ -501,98 +498,101 @@ internal class AppUpdateDownloadWorker(
                                 lastUpdateAt = now
                             }
                         }
+                    } finally {
+                        // Flush partial bytes even when the network read is interrupted or cancelled.
                         output.fd.sync()
                     }
                 }
-    
-                val finalSize = partial.length()
-                if (finalSize <= 0L) throw IOException("下载文件为空")
-                if (declaredTotal > 0L && finalSize != declaredTotal) {
-                    // Keep the received bytes and let WorkManager retry with Range.
-                    return@withContext Result.retry()
-                }
-                if (completed.exists()) completed.delete()
-                if (!partial.renameTo(completed)) throw IOException("无法保存下载完成的安装包")
-    
-                try {
-                    AppUpdateManager.verify(applicationContext, completed, release)
-                } catch (error: Exception) {
-                    completed.delete()
-                    partial.delete()
-                    return@withContext Result.failure(
-                        workDataOf(KEY_ERROR to (error.message ?: "安装包安全校验失败"))
-                    )
-                }
-                setProgress(workDataOf(KEY_PROGRESS_DONE to finalSize, KEY_PROGRESS_TOTAL to finalSize))
-                setForeground(foregroundInfo(finalSize, finalSize))
-                Result.success(workDataOf(KEY_APK_PATH to completed.absolutePath))
             }
-        }
-    
-        private fun foregroundInfo(done: Long, total: Long): ForegroundInfo {
-            val manager = applicationContext.getSystemService(NotificationManager::class.java)
-            if (Build.VERSION.SDK_INT >= 26) {
-                manager.createNotificationChannel(
-                    NotificationChannel(NOTIFICATION_CHANNEL_ID, "夏小集版本更新", NotificationManager.IMPORTANCE_LOW)
+
+            val finalSize = partial.length()
+            if (finalSize <= 0L) throw IOException("下载文件为空")
+            if (declaredTotal > 0L && finalSize != declaredTotal) {
+                // Keep the received bytes. The retry will request the remaining range.
+                return@withContext Result.retry()
+            }
+
+            if (completed.exists()) completed.delete()
+            if (!partial.renameTo(completed)) throw IOException("无法保存下载完成的安装包")
+            val verification = runCatching { AppUpdateManager.verify(applicationContext, completed, release) }
+            if (verification.isFailure) {
+                completed.delete()
+                partial.delete()
+                return@withContext Result.failure(
+                    workDataOf(KEY_ERROR to (verification.exceptionOrNull()?.message ?: "安装包安全校验失败"))
                 )
             }
-            val launchIntent = applicationContext.packageManager
-                .getLaunchIntentForPackage(applicationContext.packageName)
-            val pendingIntent = launchIntent?.let {
-                PendingIntent.getActivity(
-                    applicationContext,
-                    NOTIFICATION_ID,
-                    it,
-                    PendingIntent.FLAG_UPDATE_CURRENT or
-                        (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
-                )
-            }
-            val percent = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else 0
-            val content = if (total > 0L) "已下载 $percent%，切换应用后仍会继续" else "正在连接更新服务器，切换应用后仍会继续"
-            val notification = NotificationCompat.Builder(applicationContext, NOTIFICATION_CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("夏小集正在下载更新")
-                .setContentText(content)
-                .setContentIntent(pendingIntent)
-                .setOnlyAlertOnce(true)
-                .setOngoing(true)
-                .setProgress(100, percent, total <= 0L)
-                .build()
-            return if (Build.VERSION.SDK_INT >= 29) {
-                ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            } else {
-                ForegroundInfo(NOTIFICATION_ID, notification)
-            }
-        }
-    
-        companion object {
-            const val KEY_PACKAGE_NAME = "package_name"
-            const val KEY_VERSION_NAME = "version_name"
-            const val KEY_VERSION_CODE = "version_code"
-            const val KEY_MIN_SUPPORTED_VERSION_CODE = "min_supported_version_code"
-            const val KEY_RELEASED_AT = "released_at"
-            const val KEY_NOTES = "notes"
-            const val KEY_APK_URL = "apk_url"
-            const val KEY_SHA256 = "sha256"
-            const val KEY_SIGNER_SHA256 = "signer_sha256"
-            const val KEY_PROGRESS_DONE = "progress_done"
-            const val KEY_PROGRESS_TOTAL = "progress_total"
-            const val KEY_APK_PATH = "apk_path"
-            const val KEY_ERROR = "error"
-            private const val APK_MAX_BYTES = 250L * 1024L * 1024L
-            private const val NOTIFICATION_CHANNEL_ID = "xiaxiaoji_app_update"
-            private const val NOTIFICATION_ID = 7326
-            private val downloadHttp = OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(120, TimeUnit.SECONDS)
-                .callTimeout(0, TimeUnit.MILLISECONDS)
-                .followRedirects(true)
-                .retryOnConnectionFailure(true)
-                .build()
+
+            setProgress(workDataOf(KEY_PROGRESS_DONE to finalSize, KEY_PROGRESS_TOTAL to finalSize))
+            setForeground(foregroundInfo(finalSize, finalSize))
+            Result.success(workDataOf(KEY_APK_PATH to completed.absolutePath))
         }
     }
-    
-    internal class AppUpdateInstallStatusReceiver : BroadcastReceiver() {
+
+    private fun foregroundInfo(done: Long, total: Long): ForegroundInfo {
+        val manager = applicationContext.getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(
+                NotificationChannel(NOTIFICATION_CHANNEL_ID, "夏小集版本更新", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val launchIntent = applicationContext.packageManager
+            .getLaunchIntentForPackage(applicationContext.packageName)
+        val pendingIntent = launchIntent?.let {
+            PendingIntent.getActivity(
+                applicationContext,
+                NOTIFICATION_ID,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+            )
+        }
+        val percent = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else 0
+        val content = if (total > 0L) "已下载 $percent%，切换应用后仍会继续" else "正在连接更新服务器，切换应用后仍会继续"
+        val notification = NotificationCompat.Builder(applicationContext, NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("夏小集正在下载更新")
+            .setContentText(content)
+            .setContentIntent(pendingIntent)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setProgress(100, percent, total <= 0L)
+            .build()
+        return if (Build.VERSION.SDK_INT >= 29) {
+            ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(NOTIFICATION_ID, notification)
+        }
+    }
+
+    companion object {
+        const val KEY_PACKAGE_NAME = "package_name"
+        const val KEY_VERSION_NAME = "version_name"
+        const val KEY_VERSION_CODE = "version_code"
+        const val KEY_MIN_SUPPORTED_VERSION_CODE = "min_supported_version_code"
+        const val KEY_RELEASED_AT = "released_at"
+        const val KEY_NOTES = "notes"
+        const val KEY_APK_URL = "apk_url"
+        const val KEY_SHA256 = "sha256"
+        const val KEY_SIGNER_SHA256 = "signer_sha256"
+        const val KEY_PROGRESS_DONE = "progress_done"
+        const val KEY_PROGRESS_TOTAL = "progress_total"
+        const val KEY_APK_PATH = "apk_path"
+        const val KEY_ERROR = "error"
+        private const val APK_MAX_BYTES = 250L * 1024L * 1024L
+        private const val NOTIFICATION_CHANNEL_ID = "xiaxiaoji_app_update"
+        private const val NOTIFICATION_ID = 7326
+        private val downloadHttp = OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+}
+
+internal class AppUpdateInstallStatusReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
             val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
