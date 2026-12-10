@@ -90,7 +90,7 @@ jobs:
           npm start > /tmp/xiaxiaoji-upload-api.log 2>&1 &
           echo $! > /tmp/xiaxiaoji-upload-api.pid
           for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:8082/healthz; then
+            if curl --fail --silent http://127.0.0.1:8083/healthz; then
               exit 0
             fi
             sleep 1
@@ -100,7 +100,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
           JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
-          PORT: "8082"
+          PORT: "8083"
           HOST: 0.0.0.0
           AWS_ENDPOINT_URL_S3: http://127.0.0.1:8090
           AWS_ACCESS_KEY_ID: ci-test-access-key
@@ -138,13 +138,13 @@ jobs:
           upload_payload="xiaxiaoji upload proxy smoke test"
           upload_size=$(printf '%s' "$upload_payload" | wc -c | tr -d ' ')
           upload_sha256=$(printf '%s' "$upload_payload" | sha256sum | awk '{print $1}')
-          upload_metadata=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8082/v1/media/upload-url -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "$(jq -nc --arg name "ci-proxy-smoke.txt" --argjson size "$upload_size" '{fileName:$name,contentType:"text/plain",size:$size}')")
+          upload_metadata=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8083/v1/media/upload-url -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "$(jq -nc --arg name "ci-proxy-smoke.txt" --argjson size "$upload_size" '{fileName:$name,contentType:"text/plain",size:$size}')")
           upload_key=$(printf '%s' "$upload_metadata" | jq -r '.key')
           upload_ticket=$(printf '%s' "$upload_metadata" | jq -r '.uploadTicket')
           test -n "$upload_key" -a -n "$upload_ticket" -a "$upload_ticket" != "null"
-          wrong_account_status=$(curl --silent --show-error -o /tmp/xiaxiaoji-wrong-upload.json -w "%{http_code}" -X PUT http://127.0.0.1:8082/v1/media/upload -H "Authorization: Bearer $second_token" -H "X-Upload-Ticket: $upload_ticket" -H "X-Upload-Content-Type: text/plain" -H "Content-Type: application/octet-stream" --data-binary "$upload_payload")
+          wrong_account_status=$(curl --silent --show-error -o /tmp/xiaxiaoji-wrong-upload.json -w "%{http_code}" -X PUT http://127.0.0.1:8083/v1/media/upload -H "Authorization: Bearer $second_token" -H "X-Upload-Ticket: $upload_ticket" -H "X-Upload-Content-Type: text/plain" -H "Content-Type: application/octet-stream" --data-binary "$upload_payload")
           test "$wrong_account_status" = "403"
-          uploaded=$(curl --fail --silent --show-error -X PUT http://127.0.0.1:8082/v1/media/upload -H "Authorization: Bearer $first_token" -H "X-Upload-Ticket: $upload_ticket" -H "X-Upload-Content-Type: text/plain" -H "Content-Type: application/octet-stream" --data-binary "$upload_payload")
+          uploaded=$(curl --fail --silent --show-error -X PUT http://127.0.0.1:8083/v1/media/upload -H "Authorization: Bearer $first_token" -H "X-Upload-Ticket: $upload_ticket" -H "X-Upload-Content-Type: text/plain" -H "Content-Type: application/octet-stream" --data-binary "$upload_payload")
           printf '%s' "$uploaded" | jq -e --arg key "$upload_key" --argjson size "$upload_size" '.success == true and .key == $key and .size == $size'
           mock_upload=$(curl --fail --silent --show-error http://127.0.0.1:8090/__last-upload)
           echo "Upload smoke expected key: $upload_key; expected size: $upload_size"
@@ -505,10 +505,10 @@ jobs:
           api_pid=$!
           trap "kill $api_pid 2>/dev/null || true" EXIT
           for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:8082/healthz > /dev/null; then break; fi
+            if curl --fail --silent http://127.0.0.1:8081/healthz > /dev/null; then break; fi
             sleep 1
           done
-          curl --fail --silent http://127.0.0.1:8082/healthz > /dev/null
+          curl --fail --silent http://127.0.0.1:8081/healthz > /dev/null
           first=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8081/v1/auth/register -H "Content-Type: application/json" -d '{"identifier":"rtc-first@example.test","displayName":"RTC 测试甲","password":"rtc-test-password-123"}')
           first_token=$(printf "%s" "$first" | jq -r .accessToken)
           first_id=$(printf "%s" "$first" | jq -r .user.id)
@@ -614,10 +614,10 @@ jobs:
           npm start > /tmp/xiaxiaoji-p2p-api-restarted.log 2>&1 &
           api_pid=$!
           for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:8082/healthz > /dev/null; then break; fi
+            if curl --fail --silent http://127.0.0.1:8081/healthz > /dev/null; then break; fi
             sleep 1
           done
-          curl --fail --silent http://127.0.0.1:8082/healthz > /dev/null
+          curl --fail --silent http://127.0.0.1:8081/healthz > /dev/null
           active=$(curl --fail --silent --show-error http://127.0.0.1:8081/v1/calls/active -H "Authorization: Bearer $second_token")
           printf "%s" "$active" | jq -e --arg call_id "$call_id" '.call.callId == $call_id and .call.status == "ACCEPTED" and ([.call.participants[] | select(.status == "ACCEPTED")] | length) == 2'
           reconnect=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8081/v1/calls/$call_id/reconnect" -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d "{}")
