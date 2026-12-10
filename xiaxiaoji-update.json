@@ -1,12 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.31",
-  "versionCode": 50,
-  "apkSizeBytes": 171761825,
+  "versionName": "0.9.32",
+  "versionCode": 51,
+  "apkSizeBytes": 171761829,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T18:17:10Z",
-  "notes": "- 修复部分下载服务器未返回 Content-Length 时更新进度始终显示 0% 的问题：公开更新清单新增 APK 字节大小，客户端据此计算下载百分比。\n- 下载总大小未知时也显示已接收 MB 数；下载遇到网络错误或服务端限流时显示已保留进度、重试次数与原因，不再伪装成持续连接中。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.31-50/xiaxiaoji-release.apk",
-  "sha256": "d86beac86becf49d42bebc493a46f876ad489bc447d263bdb5dea10b28b66fde",
+  "releasedAt": "2026-12-10T18:28:08Z",
+  "notes": "- 统一多设备头像选择与图片处理：改用 Android 系统照片选择器，Android 9 及以上优先使用系统 ImageDecoder，兼容设备支持的 HEIC/HEIF、AVIF、WebP 等图片格式；旧系统保留降采样解码。\n- 头像上传固定使用 HTTP/1.1，上传失败时重新申请安全上传地址并对超时、网络中断、限流和临时服务器错误自动重试，界面显示当前处理阶段和具体失败原因。\n- 服务器 API 限流改为按独立登录会话计数，登录令牌增加随机会话标识，避免同一 Wi-Fi 或运营商 NAT 下的多台设备共享 IP 额度而互相影响。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.32-51/xiaxiaoji-release.apk",
+  "sha256": "56dbbe3ab4f66fceaf16848a5b69f4b0397f3f74ecff5aba3dbcf645df632be4",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
