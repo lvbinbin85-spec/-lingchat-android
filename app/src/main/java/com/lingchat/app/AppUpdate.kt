@@ -22,6 +22,9 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -68,14 +71,19 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 internal object AppUpdatePolicy {
     private const val CDN_MANIFEST_URL =
@@ -248,7 +256,7 @@ internal object AppUpdateManager {
         )
     }
 
-    private fun getJson(url: String): JSONObject? {
+    private suspend fun getJson(url: String): JSONObject? = suspendCancellableCoroutine { continuation ->
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
@@ -256,13 +264,38 @@ internal object AppUpdateManager {
             .header("Pragma", "no-cache")
             .header("User-Agent", "XiaXiaoJi-Android-Updater")
             .build()
-        http.newCall(request).execute().use { response ->
-            if (response.code == 404) return null
-            if (!response.isSuccessful) throw IllegalStateException("检查更新失败（HTTP ${response.code}）")
-            val text = response.body?.string().orEmpty()
-            if (text.isBlank()) throw IllegalStateException("更新服务器返回了空内容")
-            return JSONObject(text)
-        }
+        val call = http.newCall(request)
+
+        // Cancelling the winning race must also cancel the underlying socket call.
+        // A blocking execute() does not stop immediately when its coroutine is cancelled.
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, error: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(error)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val manifest = response.use { current ->
+                        when {
+                            current.code == 404 -> null
+                            !current.isSuccessful ->
+                                throw IllegalStateException("检查更新失败（HTTP ${current.code}）")
+                            else -> {
+                                val text = current.body?.string().orEmpty()
+                                if (text.isBlank()) {
+                                    throw IllegalStateException("更新服务器返回了空内容")
+                                }
+                                JSONObject(text)
+                            }
+                        }
+                    }
+                    if (continuation.isActive) continuation.resume(manifest)
+                } catch (error: Exception) {
+                    if (continuation.isActive) continuation.resumeWithException(error)
+                }
+            }
+        })
     }
 
     fun completedFile(context: Context, release: AppRelease): File =
@@ -752,7 +785,7 @@ internal fun AppUpdateSettingsSection() {
             checking = true
             notice = "正在检查夏小集公开版本…"
             try {
-                val latest = AppUpdateManager.checkLatest(context)
+                val latest = withTimeout(6_000L) { AppUpdateManager.checkLatest(context) }
                 release = latest
                 downloadedFile = latest?.let { candidate ->
                     withContext(Dispatchers.IO) {
@@ -770,6 +803,10 @@ internal fun AppUpdateSettingsSection() {
                     AppUpdatePolicy.requiresMandatoryUpdate(installed.versionCode, latest.minSupportedVersionCode) -> "当前版本已停止支持，必须更新"
                     else -> "发现官方新版本，可直接在夏小集内下载和安装"
                 }
+            } catch (error: TimeoutCancellationException) {
+                notice = "检查更新超时（6 秒），请切换网络后重试"
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 notice = error.message ?: "检查更新失败，请稍后重试"
             } finally {
