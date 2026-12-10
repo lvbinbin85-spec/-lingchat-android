@@ -22,6 +22,11 @@ on:
 permissions:
   contents: write
 
+# Prevent overlapping releases from racing while updating the public manifests.
+concurrency:
+  group: xiaxiaoji-app-update-publish
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -219,32 +224,45 @@ jobs:
       - name: Publish manifest to public raw update feed and CDN branch
         if: steps.signing.outputs.ready == 'true' && steps.firebase.outputs.ready == 'true' && steps.metadata.outputs.should_publish == 'true'
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          manifest_b64=$(base64 -w 0 xiaxiaoji-update.json)
 
-          # Keep the canonical raw feed current on the application branch.
-          git add xiaxiaoji-update.json
-          if git diff --cached --quiet; then
-            echo "Canonical update manifest is already current."
-          else
-            git commit -m "chore: publish update manifest for ${{ steps.metadata.outputs.version_name }}"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
-          fi
+          # Use GitHub's contents API with the current blob SHA instead of a
+          # git push based on the workflow checkout. Concurrent source commits
+          # can otherwise make a valid manifest commit fail with non-fast-forward.
+          publish_manifest() {
+            local target_branch="$1"
+            local attempt current_sha current_content
+            for attempt in 1 2 3 4 5; do
+              current_sha=$(gh api "repos/$GITHUB_REPOSITORY/contents/xiaxiaoji-update.json?ref=$target_branch" --jq '.sha')
+              current_content=$(gh api "repos/$GITHUB_REPOSITORY/contents/xiaxiaoji-update.json?ref=$target_branch" --jq '.content' | tr -d '\n')
 
-          # Mirror only the manifest to a stable branch served by jsDelivr.
-          cp xiaxiaoji-update.json "$RUNNER_TEMP/xiaxiaoji-update.json"
-          git fetch origin update-feed
-          git checkout -B update-feed origin/update-feed
-          cp "$RUNNER_TEMP/xiaxiaoji-update.json" xiaxiaoji-update.json
-          git add xiaxiaoji-update.json
-          if git diff --cached --quiet; then
-            echo "CDN update manifest is already current."
-          else
-            git commit -m "chore: sync CDN update feed for ${{ steps.metadata.outputs.version_name }}"
-            git push origin HEAD:update-feed
-          fi
+              if [ "$current_content" = "$manifest_b64" ]; then
+                echo "$target_branch already has the latest manifest."
+                return 0
+              fi
+
+              if gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/xiaxiaoji-update.json" \
+                -f message="chore: publish update manifest for ${{ steps.metadata.outputs.version_name }}" \
+                -f content="$manifest_b64" \
+                -f sha="$current_sha" \
+                -f branch="$target_branch"; then
+                echo "Published latest manifest to $target_branch."
+                return 0
+              fi
+
+              echo "Manifest branch $target_branch changed concurrently; retry $attempt/5."
+              sleep 2
+            done
+            echo "::error::Unable to synchronize the official update manifest to $target_branch after 5 attempts."
+            return 1
+          }
+
+          publish_manifest "$GITHUB_REF_NAME"
+          publish_manifest "update-feed"
 
       - name: Explain why official publishing was blocked
         if: steps.signing.outputs.ready != 'true' || steps.firebase.outputs.ready != 'true'
