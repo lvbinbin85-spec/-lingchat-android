@@ -730,11 +730,11 @@ internal class P2pCallClient(
                                 remoteVideoFrames.get() == 0L ->
                                     "视频诊断：对方视频已解码，但渲染器尚未收到可显示帧"
                                 !remoteRendererDisplayed.get() ->
-                                    "视频诊断：对方视频帧已到达，但远端 TextureView 尚未完成首帧绘制"
+                                    "视频诊断：对方解码帧已到达渲染器，但远端 TextureView 尚未更新纹理"
                                 !localRendererDisplayed.get() ->
-                                    "视频诊断：对方画面已显示，但本机预览 TextureView 尚未完成首帧绘制"
+                                    "视频诊断：远端 TextureView 已更新纹理，但本机预览 TextureView 尚未更新纹理"
                                 else ->
-                                    "视频诊断：本机和对方画面均已实际刷新到显示表面"
+                                    "视频诊断：本机和对方 TextureView 均已更新纹理；最终屏幕合成仍需肉眼确认"
                             }
                             onState(diagnostic)
                         }
@@ -755,18 +755,18 @@ internal class P2pCallClient(
     }
 
     /**
-     * Called from RendererEvents.onFirstFrameRendered after WebRTC's EGL renderer
-     * has drawn a frame into the corresponding SurfaceView's native surface.
+     * Called when Android reports that a TextureView SurfaceTexture was updated.
+     * This confirms texture-buffer progress, not final on-screen composition.
      */
-    fun markRendererDisplayed(isLocal: Boolean) {
+    fun markTextureUpdated(isLocal: Boolean) {
         if (closed) return
         val displayed = if (isLocal) localRendererDisplayed else remoteRendererDisplayed
         if (!displayed.compareAndSet(false, true)) return
         val message = when {
             localRendererDisplayed.get() && remoteRendererDisplayed.get() ->
-                "本机和对方视频画面均已刷新到显示表面"
-            isLocal -> "本机预览已刷新到显示表面，正在等待对方画面"
-            else -> "对方画面已刷新到显示表面，正在等待本机预览"
+                "本机和对方 TextureView 均已更新纹理缓冲区"
+            isLocal -> "本机预览 TextureView 已更新纹理，等待对方"
+            else -> "对方 TextureView 已更新纹理，等待本机预览"
         }
         publishState(message)
     }
@@ -995,41 +995,31 @@ internal fun P2pCallScreen(
                     if (elapsedSeconds > 0) Text(String.format(Locale.getDefault(), "%02d:%02d", elapsedSeconds / 60, elapsedSeconds % 60), color = CallSub, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
                     if (mediaType == "VIDEO") {
                         Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 14.dp)) {
-                            if (remoteTrack != null) {
-                                WebRtcVideoSurface(
-                                    track = remoteTrack,
-                                    eglContext = activeClient.eglContext,
-                                    mirror = false,
-                                    isLocal = false,
-                                    modifier = Modifier.fillMaxSize(),
-                                    onRendererState = { remoteRendererState = it },
-                                    onFrameActuallyDisplayed = { activeClient.markRendererDisplayed(isLocal = false) },
-                                    onFirstFrameRendered = {
-                                        connectionState = "对方视频首帧已完成 EGL 绘制，正在确认显示表面"
-                                    }
-                                )
-                            } else {
-                                Box(Modifier.fillMaxSize().background(Color(0xFF20262D), RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
+                            if (remoteTrack == null) {
+                                Box(
+                                    Modifier.fillMaxSize()
+                                        .background(Color(0xFF20262D), RoundedCornerShape(18.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Text("等待对方画面…", color = CallSub)
                                 }
                             }
-                            val local = localTrack
-                            if (local != null) {
-                                Box(Modifier.align(Alignment.TopEnd).size(width = 112.dp, height = 156.dp).background(Color(0xFF252B31), RoundedCornerShape(14.dp))) {
-                                    WebRtcVideoSurface(
-                                        track = local,
-                                        eglContext = activeClient.eglContext,
-                                        mirror = true,
-                                        isLocal = true,
-                                        modifier = Modifier.fillMaxSize(),
-                                        onRendererState = { localRendererState = it },
-                                        onFrameActuallyDisplayed = { activeClient.markRendererDisplayed(isLocal = true) },
-                                        onFirstFrameRendered = {
-                                            connectionState = "本机摄像头首帧已完成 EGL 绘制，正在确认显示表面"
-                                        }
-                                    )
+                            P2pVideoCallSurface(
+                                remoteTrack = remoteTrack,
+                                localTrack = localTrack,
+                                eglContext = activeClient.eglContext,
+                                modifier = Modifier.fillMaxSize(),
+                                onRemoteRendererState = { remoteRendererState = it },
+                                onLocalRendererState = { localRendererState = it },
+                                onRemoteTextureUpdated = { activeClient.markTextureUpdated(isLocal = false) },
+                                onLocalTextureUpdated = { activeClient.markTextureUpdated(isLocal = true) },
+                                onRemoteFirstFrameRendered = {
+                                    connectionState = "对方视频首帧已完成 EGL 绘制，正在确认 TextureView 更新"
+                                },
+                                onLocalFirstFrameRendered = {
+                                    connectionState = "本机摄像头首帧已完成 EGL 绘制，正在确认 TextureView 更新"
                                 }
-                            }
+                            )
                         }
                     } else {
                         Spacer(Modifier.weight(1f))
@@ -1070,125 +1060,196 @@ internal fun P2pCallScreen(
 }
 
 @Composable
-private fun WebRtcVideoSurface(
-    track: VideoTrack?,
+private fun P2pVideoCallSurface(
+    remoteTrack: VideoTrack?,
+    localTrack: VideoTrack?,
     eglContext: EglBase.Context,
-    mirror: Boolean,
-    isLocal: Boolean,
     modifier: Modifier = Modifier,
-    onFirstFrameRendered: (() -> Unit)? = null,
-    onRendererState: ((String) -> Unit)? = null,
-    onFrameActuallyDisplayed: (() -> Unit)? = null
+    onRemoteRendererState: (String) -> Unit,
+    onLocalRendererState: (String) -> Unit,
+    onRemoteTextureUpdated: () -> Unit,
+    onLocalTextureUpdated: () -> Unit,
+    onRemoteFirstFrameRendered: () -> Unit,
+    onLocalFirstFrameRendered: () -> Unit
 ) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val latestFirstFrameCallback = rememberUpdatedState(onFirstFrameRendered)
-    val latestRendererStateCallback = rememberUpdatedState(onRendererState)
-    val latestFrameDisplayedCallback = rememberUpdatedState(onFrameActuallyDisplayed)
-    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
-    val scalingType = if (mirror) RendererCommon.ScalingType.SCALE_ASPECT_FIT
-        else RendererCommon.ScalingType.SCALE_ASPECT_FILL
+    val latestRemoteState = rememberUpdatedState(onRemoteRendererState)
+    val latestLocalState = rememberUpdatedState(onLocalRendererState)
+    val latestRemoteTextureUpdated = rememberUpdatedState(onRemoteTextureUpdated)
+    val latestLocalTextureUpdated = rememberUpdatedState(onLocalTextureUpdated)
+    val latestRemoteFirstFrame = rememberUpdatedState(onRemoteFirstFrameRendered)
+    val latestLocalFirstFrame = rememberUpdatedState(onLocalFirstFrameRendered)
+    var remoteRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    var localRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+
+    fun createRenderer(viewContext: Context, isLocal: Boolean): TextureViewRenderer {
+        val surfaceFrameReported = AtomicBoolean(false)
+        val stateCallback = if (isLocal) latestLocalState else latestRemoteState
+        val textureUpdatedCallback = if (isLocal) latestLocalTextureUpdated else latestRemoteTextureUpdated
+        val firstFrameCallback = if (isLocal) latestLocalFirstFrame else latestRemoteFirstFrame
+        val label = if (isLocal) "本机预览" else "对方画面"
+        val scale = if (isLocal) RendererCommon.ScalingType.SCALE_ASPECT_FIT
+            else RendererCommon.ScalingType.SCALE_ASPECT_FILL
+
+        return object : TextureViewRenderer(viewContext) {
+            override fun onAttachedToWindow() {
+                super.onAttachedToWindow()
+                mainHandler.post {
+                    stateCallback.value(
+                        "$label 渲染视图已挂载：${width}×${height}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}"
+                    )
+                }
+            }
+
+            override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                super.onSizeChanged(w, h, oldw, oldh)
+                mainHandler.post {
+                    stateCallback.value(
+                        "$label 渲染视图尺寸 ${w}×${h}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}"
+                    )
+                }
+            }
+
+            override fun onSurfaceTextureAvailable(
+                surface: SurfaceTexture,
+                width: Int,
+                height: Int
+            ) {
+                surfaceFrameReported.set(false)
+                super.onSurfaceTextureAvailable(surface, width, height)
+                mainHandler.post {
+                    stateCallback.value(
+                        "$label SurfaceTexture 已就绪 ${width}×${height}；视图 ${this.width}×${this.height}；挂载=${isAttachedToWindow}；可见=${isShown}"
+                    )
+                }
+            }
+
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                super.onSurfaceTextureUpdated(surface)
+                if (surfaceFrameReported.compareAndSet(false, true)) {
+                    mainHandler.post {
+                        stateCallback.value(
+                            "$label TextureView 首帧纹理已更新；视图 ${this.width}×${this.height}；挂载=${isAttachedToWindow}；可见=${isShown}"
+                        )
+                        textureUpdatedCallback.value()
+                    }
+                }
+            }
+        }.apply {
+            isOpaque = true
+            init(eglContext, object : RendererCommon.RendererEvents {
+                override fun onFirstFrameRendered() {
+                    mainHandler.post {
+                        stateCallback.value("$label 已完成 EGL 首帧绘制，等待 TextureView 更新纹理")
+                        firstFrameCallback.value()
+                    }
+                }
+
+                override fun onFrameResolutionChanged(
+                    videoWidth: Int,
+                    videoHeight: Int,
+                    rotation: Int
+                ) {
+                    mainHandler.post {
+                        stateCallback.value(
+                            "$label 已收到 ${videoWidth}×${videoHeight} 视频帧；等待 EGL 绘制"
+                        )
+                    }
+                }
+            })
+            setMirror(isLocal)
+            setScalingType(scale)
+        }
+    }
 
     AndroidView(
         factory = { viewContext ->
-            // Host TextureViewRenderer in a real Android container, matching LiveKit's
-            // Compose component. This gives the renderer its own measured child bounds
-            // instead of making TextureViewRenderer itself the Compose AndroidView root.
+            val density = viewContext.resources.displayMetrics.density
             FrameLayout(viewContext).apply {
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 clipChildren = true
                 clipToPadding = true
-                val videoRenderer = object : TextureViewRenderer(viewContext) {
-                    private val surfaceFrameReported = AtomicBoolean(false)
 
-                    override fun onSurfaceTextureAvailable(
-                        surface: SurfaceTexture,
-                        width: Int,
-                        height: Int
-                    ) {
-                        super.onSurfaceTextureAvailable(surface, width, height)
-                        mainHandler.post {
-                            latestRendererStateCallback.value?.invoke(
-                                (if (isLocal) "本机预览" else "对方画面") +
-                                    " TextureView 表面已就绪 ${width}×${height}，视图 ${this.width}×${this.height}"
-                            )
-                        }
-                    }
-
-                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                        super.onSurfaceTextureUpdated(surface)
-                        if (surfaceFrameReported.compareAndSet(false, true)) {
-                            mainHandler.post {
-                                latestRendererStateCallback.value?.invoke(
-                                    if (isLocal) "本机预览第一帧已刷新到 TextureView"
-                                    else "对方画面第一帧已刷新到 TextureView"
-                                )
-                                latestFrameDisplayedCallback.value?.invoke()
-                            }
-                        }
-                    }
-                }.apply {
-                    isOpaque = true
-                    init(eglContext, object : RendererCommon.RendererEvents {
-                        override fun onFirstFrameRendered() {
-                            mainHandler.post {
-                                latestRendererStateCallback.value?.invoke(
-                                    if (isLocal) "本机摄像头首帧已完成 EGL 绘制，等待 TextureView 刷新"
-                                    else "对方视频首帧已完成 EGL 绘制，等待 TextureView 刷新"
-                                )
-                                latestFirstFrameCallback.value?.invoke()
-                            }
-                        }
-
-                        override fun onFrameResolutionChanged(
-                            videoWidth: Int,
-                            videoHeight: Int,
-                            rotation: Int
-                        ) {
-                            mainHandler.post {
-                                latestRendererStateCallback.value?.invoke(
-                                    (if (isLocal) "本机预览" else "对方画面") +
-                                        "已收到 ${videoWidth}×${videoHeight} 帧，等待 EGL 首帧绘制"
-                                )
-                            }
-                        }
-                    })
-                    setMirror(mirror)
-                    setScalingType(scalingType)
+                val remote = createRenderer(viewContext, isLocal = false)
+                val local = createRenderer(viewContext, isLocal = true).apply {
+                    elevation = 4f * density
                 }
+
+                // Both TextureViewRenderers now live in the same native ViewGroup.
+                // The remote renderer always fills the call viewport; the local
+                // preview is a deterministic top-right child above it.
                 addView(
-                    videoRenderer,
+                    remote,
                     FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        Gravity.CENTER
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
                     )
                 )
-                renderer = videoRenderer
+                addView(
+                    local,
+                    FrameLayout.LayoutParams(
+                        (112f * density).toInt(),
+                        (156f * density).toInt(),
+                        Gravity.TOP or Gravity.END
+                    ).apply {
+                        topMargin = (10f * density).toInt()
+                        rightMargin = (10f * density).toInt()
+                    }
+                )
+                remoteRenderer = remote
+                localRenderer = local
             }
         },
-        update = { container ->
-            (container.getChildAt(0) as? TextureViewRenderer)?.apply {
+        update = { host ->
+            val remote = host.getChildAt(0) as? TextureViewRenderer
+            val local = host.getChildAt(1) as? TextureViewRenderer
+            remote?.apply {
+                visibility = if (remoteTrack != null) View.VISIBLE else View.INVISIBLE
                 isOpaque = true
-                setMirror(mirror)
-                setScalingType(scalingType)
+                setMirror(false)
+                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             }
+            local?.apply {
+                visibility = if (localTrack != null) View.VISIBLE else View.GONE
+                isOpaque = true
+                setMirror(true)
+                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+            }
+            local?.bringToFront()
         },
         modifier = modifier
     )
 
-    // Dispose the track binding before releasing its renderer.
-    DisposableEffect(renderer) {
-        val currentRenderer = renderer
+    // Dispose the video sinks before releasing either EGL renderer.
+    DisposableEffect(remoteRenderer, localRenderer) {
+        val currentRemote = remoteRenderer
+        val currentLocal = localRenderer
         onDispose {
-            currentRenderer?.release()
+            currentRemote?.release()
+            currentLocal?.release()
         }
     }
 
-    DisposableEffect(track, renderer) {
-        val currentTrack = track
-        val currentRenderer = renderer
+    DisposableEffect(remoteTrack, remoteRenderer) {
+        val currentTrack = remoteTrack
+        val currentRenderer = remoteRenderer
         if (currentTrack != null && currentRenderer != null) {
             currentTrack.addSink(currentRenderer)
-            latestRendererStateCallback.value?.invoke("TextureView 渲染器已连接视频轨道")
+            latestRemoteState.value("对方视频轨道已绑定到主画面渲染器")
+        }
+        onDispose {
+            if (currentTrack != null && currentRenderer != null) {
+                currentTrack.removeSink(currentRenderer)
+            }
+        }
+    }
+
+    DisposableEffect(localTrack, localRenderer) {
+        val currentTrack = localTrack
+        val currentRenderer = localRenderer
+        if (currentTrack != null && currentRenderer != null) {
+            currentTrack.addSink(currentRenderer)
+            latestLocalState.value("本机摄像头轨道已绑定到预览渲染器")
         }
         onDispose {
             if (currentTrack != null && currentRenderer != null) {
