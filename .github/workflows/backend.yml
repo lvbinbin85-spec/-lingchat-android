@@ -120,6 +120,7 @@ jobs:
           # S3-compatible endpoint and never requires a client-to-storage PUT.
           upload_payload="xiaxiaoji upload proxy smoke test"
           upload_size=$(printf '%s' "$upload_payload" | wc -c | tr -d ' ')
+          upload_sha256=$(printf '%s' "$upload_payload" | sha256sum | awk '{print $1}')
           upload_metadata=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/media/upload-url -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "$(jq -nc --arg name "ci-proxy-smoke.txt" --argjson size "$upload_size" '{fileName:$name,contentType:"text/plain",size:$size}')")
           upload_key=$(printf '%s' "$upload_metadata" | jq -r '.key')
           upload_ticket=$(printf '%s' "$upload_metadata" | jq -r '.uploadTicket')
@@ -131,7 +132,7 @@ jobs:
           mock_upload=$(curl --fail --silent --show-error http://127.0.0.1:8090/__last-upload)
           echo "Upload smoke expected key: $upload_key; expected size: $upload_size"
           echo "Mock S3 received upload metadata: $mock_upload"
-          printf '%s' "$mock_upload" | jq -e --arg key "$upload_key" --argjson size "$upload_size" '.method == "PUT" and .path == ("/xiaxiaoji-ci/" + $key) and .contentType == "text/plain" and .size == $size'
+          printf '%s' "$mock_upload" | jq -e --arg key "$upload_key" --arg sha "$upload_sha256" --argjson size "$upload_size" '.method == "PUT" and .path == ("/xiaxiaoji-ci/" + $key) and .contentType == "text/plain" and .size == $size and .sha256 == $sha'
 
           # The same account must authenticate from another device/session and
           # resolve to the same cloud user ID; access is never tied to one phone.

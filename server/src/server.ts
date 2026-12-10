@@ -8,7 +8,7 @@ import bcrypt from "bcryptjs";
 import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
-import { createHash, createHmac, createSign, createPrivateKey, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, createSign, createPrivateKey } from "node:crypto";
 import { Transform, type Readable } from "node:stream";
 import { createMediaUploadTicket, verifyMediaUploadTicket } from "./media-upload-ticket.js";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
@@ -3288,6 +3288,10 @@ function getStorageClient() {
     endpoint,
     region: process.env.AWS_REGION ?? "ap-southeast-1",
     forcePathStyle: true,
+    // Several S3-compatible stores do not accept the SDK's optional trailing
+    // CRC32/aws-chunked request envelope. Keep uploads as a signed, fixed-length
+    // stream; TLS and the account-bound size ticket still protect the transfer.
+    requestChecksumCalculation: "WHEN_REQUIRED",
     credentials: { accessKeyId, secretAccessKey }
   });
 }

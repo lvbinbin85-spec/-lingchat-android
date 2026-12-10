@@ -25,7 +25,14 @@ const server = http.createServer(async (request, response) => {
       method: request.method,
       path: decodeURIComponent(url.pathname),
       contentType: request.headers["content-type"] ?? null,
+      contentEncoding: request.headers["content-encoding"] ?? null,
+      transferEncoding: request.headers["transfer-encoding"] ?? null,
+      awsContentSha256: request.headers["x-amz-content-sha256"] ?? null,
+      awsDecodedContentLength: request.headers["x-amz-decoded-content-length"] ?? null,
+      awsTrailer: request.headers["x-amz-trailer"] ?? null,
+      contentLength: request.headers["content-length"] ?? null,
       size,
+      bodyPreview: body.toString("utf8").slice(0, 160),
       sha256: createHash("sha256").update(body).digest("hex")
     };
     response.writeHead(200, { etag: '"ci-upload-ok"' }).end();
