@@ -1040,7 +1040,9 @@ private fun XiaXiaoJiApp() {
             }
         }
         appLifecycle?.addObserver(observer)
-        if (foreground) {
+        // addObserver synchronously catches the observer up to the current lifecycle state.
+        // Only use this fallback when no Activity lifecycle is available.
+        if (appLifecycle == null && foreground) {
             pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, true).apply()
             registerPushDevice()
             scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
@@ -4165,17 +4167,44 @@ private fun ChatScreen(
                 // A direct-chat read advances all earlier messages at once.
                 // Avoid downloading the entire chat history for a receipt update.
                 if (!conversation.group) {
+                    // Message.time is currently displayed/stored to minute precision.
+                    // Use a strict boundary so a message sent later in the same minute
+                    // is never incorrectly marked as read.
                     val readBoundary = event.optString("readAt").take(16).replace("T", " ")
                     if (readBoundary.isNotBlank()) {
                         messages = messages.map { message ->
                             if (message.fromMe &&
                                 message.readRecipientCount > 0 &&
                                 message.time.length >= 16 &&
-                                message.time.take(16) <= readBoundary
+                                message.time.take(16) < readBoundary
                             ) message.copy(readByCount = message.readRecipientCount) else message
                         }
                         onMessagesLoaded(messages)
                     }
+                } else {
+                    // Group read counts depend on each member's server-side receipt.
+                    // Keep the authoritative refresh for groups; only direct chats can
+                    // be updated locally without losing per-member receipt accuracy.
+                    val refreshed = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken)
+                    val arr = refreshed.optJSONArray("messages") ?: JSONArray()
+                    val loaded = buildList {
+                        for (itemIndex in 0 until arr.length()) {
+                            val item = arr.getJSONObject(itemIndex)
+                            val parsed = parseMessageContent(item.optString("content"), item.optString("type"))
+                            add(ChatMessage(
+                                parsed.first,
+                                item.optJSONObject("sender")?.optString("id") == session.userId,
+                                item.optString("createdAt").take(16).replace("T", " "),
+                                item.optString("id"),
+                                item.optString("type", "TEXT"),
+                                parsed.second,
+                                readByCount = item.optInt("readByCount"),
+                                readRecipientCount = item.optInt("readRecipientCount")
+                            ))
+                        }
+                    }
+                    messages = mergeChatMessages(emptyList(), loaded)
+                    onMessagesLoaded(messages)
                 }
                 return@collect
             }
