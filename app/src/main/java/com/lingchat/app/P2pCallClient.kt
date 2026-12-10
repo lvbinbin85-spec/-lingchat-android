@@ -1083,7 +1083,7 @@ private fun WebRtcVideoSurface(
                     mainHandler.post {
                         latestRendererStateCallback.value?.invoke(
                             (if (isLocal) "本机预览" else "对方画面") +
-                                " TextureView 表面已就绪 ${width}×\${height}"
+                                " TextureView 表面已就绪 ${width}×${height}"
                         )
                     }
                 }
