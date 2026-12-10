@@ -1,12 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.46",
-  "versionCode": 65,
-  "apkSizeBytes": 171778325,
+  "versionName": "0.9.47",
+  "versionCode": 66,
+  "apkSizeBytes": 171778321,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T22:11:34Z",
-  "notes": "- 调整点对点视频通话的 TextureViewRenderer 承载结构：改为由独立 FrameLayout 容器测量并居中承载渲染视图，减少 Compose AndroidView 与本机预览小窗之间的视图测量/显示表面兼容问题。\n- 视频诊断不再把“收到分辨率帧”误写成“正在渲染”；增加 TextureView 表面尺寸与渲染视图尺寸信息，分别核对 EGL 首帧绘制和纹理表面刷新结果。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.46-65/xiaxiaoji-release.apk",
-  "sha256": "9bc496c4e1cef2952712353944a2b6e84c0cd34d4bd3924be8f61c31fe478ab9",
+  "releasedAt": "2026-12-10T22:23:43Z",
+  "notes": "- 将点对点视频通话远端大画面和本机预览小窗放进同一个原生 FrameLayout，统一 Android 视图层级；远端渲染器强制匹配通话画面区域尺寸，小窗由同一容器置顶管理。\n- 增加远端/本机视频渲染视图挂载状态、视图尺寸、SurfaceTexture 尺寸和可见状态诊断，区分收到视频帧、EGL 首帧绘制和 TextureView 纹理更新。\n- 修正视频诊断含义：TextureView 纹理更新只代表缓冲区更新，不再误报为画面已最终显示到屏幕。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.47-66/xiaxiaoji-release.apk",
+  "sha256": "3b7d182f5ea26c8315e1e5ab1ecf27741e910990aacf151880da829ea5cf7648",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
