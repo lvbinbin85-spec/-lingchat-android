@@ -83,3 +83,20 @@ class AppUpdatePolicyTest {
     }
 
 }
+
+
+class MediaUploadPolicyTest {
+    @Test
+    fun retriesTransientStorageFailuresWithFreshUrls() {
+        listOf(403, 408, 425, 429, 500, 502, 503, 504).forEach { status ->
+            assertTrue("HTTP $status should retry", MediaUploadPolicy.shouldRetryHttpStatus(status))
+        }
+    }
+
+    @Test
+    fun doesNotRetryPermanentClientErrors() {
+        listOf(400, 401, 404, 413, 415).forEach { status ->
+            assertFalse("HTTP $status should not retry", MediaUploadPolicy.shouldRetryHttpStatus(status))
+        }
+    }
+}

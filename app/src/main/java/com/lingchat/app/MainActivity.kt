@@ -4750,44 +4750,26 @@ private fun ChatScreen(
                 if (uploadSize <= 0L) {
                     throw IllegalStateException("文件为空，请重新选择")
                 }
-                uploadStatus = "正在申请上传地址…"
-                val signed = cloudRequest(
-                    "/v1/media/upload-url",
-                    session.accessToken,
-                    "POST",
-                    JSONObject().put("fileName", fileName).put("contentType", mime).put("size", uploadSize)
-                )
-                val key = signed.getString("key")
-                val uploadUrl = signed.getString("uploadUrl")
                 val fileToUpload = temporaryCopy ?: throw IllegalStateException("临时文件不存在，请重新选择")
                 if (fileToUpload.length() != uploadSize) throw IllegalStateException("本地文件大小发生变化，请重新选择")
-                uploadStatus = "正在上传视频：0%"
-                withContext(Dispatchers.IO) {
-                    var lastReportedPercent = -1
-                    val body = ProgressFileRequestBody(fileToUpload, mime.toMediaTypeOrNull()) { sent, total ->
+                var lastReportedPercent = -1
+                val progressLabel = if (mime.startsWith("video/")) "正在上传视频" else "正在上传文件"
+                val key = uploadFileToStorage(
+                    session = session,
+                    fileName = fileName,
+                    contentType = mime,
+                    file = fileToUpload,
+                    onProgress = { sent, total ->
                         val percent = if (total > 0L) ((sent * 100L) / total).toInt().coerceIn(0, 100) else 0
                         if (percent != lastReportedPercent) {
                             lastReportedPercent = percent
-                            val label = if (mime.startsWith("video/")) "正在上传视频" else "正在上传文件"
                             Handler(Looper.getMainLooper()).post {
-                                uploadStatus = "$label：$percent%"
+                                uploadStatus = progressLabel + "：" + percent + "%"
                             }
                         }
-                    }
-                    val request = Request.Builder()
-                        .url(uploadUrl)
-                        .put(body)
-                        .build()
-                    mediaUploadHttpClient.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            val detail = response.body?.string().orEmpty().take(240)
-                            throw IllegalStateException(
-                                "文件上传失败（HTTP ${response.code}）" +
-                                    if (detail.isBlank()) "" else "：$detail"
-                            )
-                        }
-                    }
-                }
+                    },
+                    onStatus = { status -> uploadStatus = status }
+                )
                 uploadStatus = "上传完成，正在保存聊天消息…"
                 val sizeLabel = when {
                     uploadSize < 1024L -> "${uploadSize} B"
@@ -4853,22 +4835,14 @@ private fun ChatScreen(
                         stream.toByteArray()
                     }
                 }
-                val signed = cloudRequest("/v1/media/upload-url", session.accessToken, "POST",
-                    JSONObject().put("fileName", fileName).put("contentType", "image/jpeg").put("size", bytes.size))
-                val key = signed.getString("key")
-                withContext(Dispatchers.IO) {
-                    val connection = java.net.URL(signed.getString("uploadUrl")).openConnection() as java.net.HttpURLConnection
-                    try {
-                        connection.requestMethod = "PUT"
-                        connection.doOutput = true
-                        connection.connectTimeout = 20000
-                        connection.readTimeout = 30000
-                        connection.setRequestProperty("Content-Type", "image/jpeg")
-                        connection.setFixedLengthStreamingMode(bytes.size)
-                        connection.outputStream.use { it.write(bytes) }
-                        if (connection.responseCode !in 200..299) throw IllegalStateException("照片上传失败")
-                    } finally { connection.disconnect() }
-                }
+                val key = uploadBytesToStorage(
+                    session = session,
+                    fileName = fileName,
+                    contentType = "image/jpeg",
+                    bytes = bytes,
+                    label = "拍摄照片",
+                    onStatus = { status -> uploadStatus = status }
+                )
                 val response = cloudRequest("/v1/conversations/${conversation.id}/messages", session.accessToken, "POST",
                     JSONObject().put("content", "[[media:$key|$fileName]]").put("type", "IMAGE"))
                 val sent = response.optJSONObject("message")
@@ -6730,9 +6704,32 @@ private fun prepareAvatarUpload(context: Context, uri: Uri): PreparedAvatar {
     return PreparedAvatar(bitmap, output.toByteArray())
 }
 
-private data class AvatarObjectUploadResult(val statusCode: Int, val responseBody: String)
+internal object MediaUploadPolicy {
+    fun shouldRetryHttpStatus(statusCode: Int): Boolean =
+        statusCode in setOf(403, 408, 425, 429, 500, 502, 503, 504)
+}
+
+private data class ObjectStorageUploadResult(val statusCode: Int, val responseBody: String)
+
+private class StorageUploadException(
+    val statusCode: Int,
+    message: String
+) : IllegalStateException(message)
+
+private fun storageUploadFailureMessage(label: String, statusCode: Int, responseBody: String): String {
+    val code = Regex("<Code>([^<]+)</Code>", RegexOption.IGNORE_CASE)
+        .find(responseBody)?.groupValues?.getOrNull(1)
+    val message = Regex("<Message>([^<]+)</Message>", RegexOption.IGNORE_CASE)
+        .find(responseBody)?.groupValues?.getOrNull(1)
+    val detail = listOfNotNull(code, message).joinToString("：")
+        .ifBlank { responseBody.trim().replace(Regex("\\s+"), " ").take(180) }
+    return label + "（HTTP " + statusCode + (if (detail.isBlank()) "" else "，" + detail) + "）"
+}
 
 private fun isRetryableAvatarUploadError(error: Throwable): Boolean {
+    if (error is StorageUploadException) {
+        return MediaUploadPolicy.shouldRetryHttpStatus(error.statusCode)
+    }
     if (error is java.io.IOException || error is java.net.SocketTimeoutException) return true
     val message = error.message.orEmpty().lowercase(Locale.ROOT)
     return listOf(
@@ -6742,68 +6739,115 @@ private fun isRetryableAvatarUploadError(error: Throwable): Boolean {
     ).any(message::contains)
 }
 
-private suspend fun uploadAvatarToStorage(
+// Avatars and chat camera photos use the same HTTP/1.1 upload path.
+private suspend fun uploadBytesToStorage(
     session: CloudSession,
-    prepared: PreparedAvatar,
+    fileName: String,
+    contentType: String,
+    bytes: ByteArray,
+    label: String,
     onStatus: (String) -> Unit
 ): String {
+    if (bytes.isEmpty()) throw IllegalStateException(label + "内容为空，请重新选择")
     var lastFailure: Throwable? = null
     for (attempt in 0 until 3) {
         try {
-            onStatus(if (attempt == 0) "正在申请头像上传通道…" else "正在重新连接头像存储（第 ${attempt + 1} 次）…")
-            // Request a fresh short-lived signed URL on every retry.
+            onStatus(if (attempt == 0) "正在申请" + label + "上传地址…" else "正在重新申请" + label + "上传地址（第 " + (attempt + 1) + " 次）…")
             val signed = cloudRequest(
                 "/v1/media/upload-url",
                 session.accessToken,
                 "POST",
-                JSONObject()
-                    .put("fileName", "profile-avatar.jpg")
-                    .put("contentType", "image/jpeg")
-                    .put("size", prepared.jpegBytes.size),
+                JSONObject().put("fileName", fileName).put("contentType", contentType).put("size", bytes.size),
                 readTimeoutMs = 30000
             )
-            val uploadUrl = signed.getString("uploadUrl")
             val key = signed.getString("key")
-            onStatus("正在上传头像照片…")
             val result = withContext(Dispatchers.IO) {
                 val request = Request.Builder()
-                    .url(uploadUrl)
-                    .header("Accept", "application/json")
-                    .put(prepared.jpegBytes.toRequestBody("image/jpeg".toMediaTypeOrNull()))
+                    .url(signed.getString("uploadUrl"))
+                    .put(bytes.toRequestBody(contentType.toMediaTypeOrNull()))
                     .build()
                 mediaUploadHttpClient.newCall(request).execute().use { response ->
-                    AvatarObjectUploadResult(
-                        statusCode = response.code,
-                        responseBody = response.body?.string().orEmpty()
-                    )
+                    ObjectStorageUploadResult(response.code, response.body?.string().orEmpty())
                 }
             }
             if (result.statusCode in 200..299) return key
-
-            val storageCode = Regex("<Code>([^<]+)</Code>")
-                .find(result.responseBody)?.groupValues?.getOrNull(1)
-            val storageMessage = Regex("<Message>([^<]+)</Message>")
-                .find(result.responseBody)?.groupValues?.getOrNull(1)
-            val detail = listOfNotNull(storageCode, storageMessage).joinToString("：")
-            val failure = IllegalStateException(
-                "头像存储上传失败（HTTP ${result.statusCode}${if (detail.isBlank()) "" else "，$detail"}）"
+            throw StorageUploadException(
+                result.statusCode,
+                storageUploadFailureMessage(label + "存储上传失败", result.statusCode, result.responseBody)
             )
-            if (result.statusCode !in setOf(403, 408, 425, 429, 500, 502, 503, 504) || attempt == 2) {
-                throw failure
-            }
-            lastFailure = failure
-        } catch (error: kotlinx.coroutines.CancellationException) {
-            throw error
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             if (!isRetryableAvatarUploadError(error) || attempt == 2) throw error
             lastFailure = error
         }
-        onStatus("网络暂时不稳定，头像文件已保留，正在自动重试…")
+        onStatus(label + "上传线路暂时不稳定，正在自动重试…")
         delay(700L * (attempt + 1))
     }
-    throw IllegalStateException(lastFailure?.message ?: "头像上传失败，请检查网络后重试", lastFailure)
+    throw IllegalStateException(lastFailure?.message ?: label + "上传失败，请检查网络后重试", lastFailure)
 }
 
+// Gallery images, videos and files stream from one app-owned cache file. A
+// retried PUT gets a fresh signed URL without reopening the original content URI.
+private suspend fun uploadFileToStorage(
+    session: CloudSession,
+    fileName: String,
+    contentType: String,
+    file: java.io.File,
+    onProgress: (Long, Long) -> Unit,
+    onStatus: (String) -> Unit
+): String {
+    val fileSize = file.length()
+    if (!file.isFile || fileSize <= 0L) throw IllegalStateException("文件为空，请重新选择")
+    var lastFailure: Throwable? = null
+    for (attempt in 0 until 3) {
+        try {
+            onStatus(if (attempt == 0) "正在申请上传地址…" else "正在重新申请上传地址（第 " + (attempt + 1) + " 次）…")
+            val signed = cloudRequest(
+                "/v1/media/upload-url",
+                session.accessToken,
+                "POST",
+                JSONObject().put("fileName", fileName).put("contentType", contentType).put("size", fileSize),
+                readTimeoutMs = 30000
+            )
+            val key = signed.getString("key")
+            val result = withContext(Dispatchers.IO) {
+                onProgress(0L, fileSize)
+                val body = ProgressFileRequestBody(file, contentType.toMediaTypeOrNull(), onProgress)
+                val request = Request.Builder().url(signed.getString("uploadUrl")).put(body).build()
+                mediaUploadHttpClient.newCall(request).execute().use { response ->
+                    ObjectStorageUploadResult(response.code, response.body?.string().orEmpty())
+                }
+            }
+            if (result.statusCode in 200..299) return key
+            throw StorageUploadException(
+                result.statusCode,
+                storageUploadFailureMessage("文件上传失败", result.statusCode, result.responseBody)
+            )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (!isRetryableAvatarUploadError(error) || attempt == 2) throw error
+            lastFailure = error
+        }
+        onStatus("上传线路暂时不稳定，正在重新申请安全上传地址…")
+        delay(700L * (attempt + 1))
+    }
+    throw IllegalStateException(lastFailure?.message ?: "文件上传失败，请检查网络后重试", lastFailure)
+}
+
+private suspend fun uploadAvatarToStorage(
+    session: CloudSession,
+    prepared: PreparedAvatar,
+    onStatus: (String) -> Unit
+): String = uploadBytesToStorage(
+    session = session,
+    fileName = "profile-avatar.jpg",
+    contentType = "image/jpeg",
+    bytes = prepared.jpegBytes,
+    label = "头像",
+    onStatus = onStatus
+)
 @Composable
 private fun ProfileEditorScreen(
     session: CloudSession,
