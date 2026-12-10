@@ -1,12 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.40",
-  "versionCode": 59,
-  "apkSizeBytes": 171761885,
+  "versionName": "0.9.41",
+  "versionCode": 60,
+  "apkSizeBytes": 171761941,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T20:21:23Z",
-  "notes": "头像、聊天图片、拍摄照片、视频、普通文件和语音上传统一改为通过夏小集 API 完成登录鉴权，再由服务器以流式方式转存对象存储；手机不再直接访问外部存储写入地址。\n每次上传使用绑定当前账号、目标文件、MIME 类型和文件大小的短时上传凭证；服务器验证凭证与实际字节数，保留单文件 100MB 限制。\n服务器返回上传结果与存储上游错误状态，避免把网关拒绝误报成账号或设备问题；对象存储按固定长度流式传输原始文件字节，避免不兼容的可选校验封装改变上传内容。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.40-59/xiaxiaoji-release.apk",
-  "sha256": "f89e139108e205e5dabce7b139103120c5badc9644894799fd42d1e775d07d9a",
-  "signerSha256": "a4d5836099368b73662f6f3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
+  "releasedAt": "2026-12-10T20:35:51Z",
+  "notes": "- 修复 Android 15/16/17 后台安装确认页面可能被系统拦截的问题。用户点击“安装更新”后，向系统安装器回调显式授予必要的 PendingIntent 后台启动授权。\n- 安装器要求用户确认但确认页面未能打开时，保存可见错误提示；保留系统安装器的用户确认步骤，不尝试静默安装。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.41-60/xiaxiaoji-release.apk",
+  "sha256": "bbc57cafc7543187779600024962e85746b79a6f0c2bb34ee3632b5da7591276",
+  "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
