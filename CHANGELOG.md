@@ -1,5 +1,9 @@
 # 夏小集更新日志
 
+## 0.9.46（versionCode 65）
+- 调整点对点视频通话的 TextureViewRenderer 承载结构：改为由独立 FrameLayout 容器测量并居中承载渲染视图，减少 Compose AndroidView 与本机预览小窗之间的视图测量/显示表面兼容问题。
+- 视频诊断不再把“收到分辨率帧”误写成“正在渲染”；增加 TextureView 表面尺寸与渲染视图尺寸信息，分别核对 EGL 首帧绘制和纹理表面刷新结果。
+
 ## 0.9.45（versionCode 64）
 - 修复视频通话主画面与本机预览小窗同时黑屏的问题：点对点与 Cloudflare 备用通道统一改用 TextureViewRenderer，避免两个 SurfaceView 在 Compose 窗口中发生独立层级遮挡。
 - 修复视频渲染器重绑轨道时的释放顺序；先移除视频 sink，再释放渲染器，避免旧视频轨道继续向已释放的渲染器发送帧。
