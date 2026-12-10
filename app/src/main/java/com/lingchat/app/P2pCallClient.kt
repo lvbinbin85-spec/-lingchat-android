@@ -414,7 +414,7 @@ internal class P2pCallClient(
                     iceRestartCount = 0
                     restartScheduled = false
                     restartRequested = false
-                    publishState("WebRTC ICE 媒体网络已连接，正在确认视频发送、接收和显示…")
+                    publishState("通话已接通（ICE 网络链路已连接），正在确认视频发送、接收和显示…")
                     startAudioStatsMonitoring()
                     if (isVideo) startVideoStatsMonitoring()
                 }
@@ -934,7 +934,7 @@ internal fun P2pCallScreen(
         onDispose { client?.close(sendHangup = true) }
     }
     LaunchedEffect(connectionState) {
-        while (connectionState == "通话已接通") {
+        while (connectionState.startsWith("通话已接通")) {
             kotlinx.coroutines.delay(1000)
             elapsedSeconds += 1
         }
@@ -980,7 +980,7 @@ internal fun P2pCallScreen(
                 ) {
                     Text(if (mediaType == "VIDEO") "视频通话" else "语音通话", color = CallText, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                     Text(title, color = CallSub, fontSize = 14.sp, modifier = Modifier.padding(top = 5.dp))
-                    Text(connectionState, color = if (connectionState == "通话已接通") CallAccent else CallSub, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+                    Text(connectionState, color = if (connectionState.startsWith("通话已接通")) CallAccent else CallSub, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
                     if (!localNetworkPermissionGranted) {
                         Text(
                             "本地网络权限未开启，同一 Wi-Fi 直连可能受限；仍会尝试公网连接",
