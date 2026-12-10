@@ -1,11 +1,11 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.18",
-  "versionCode": 37,
+  "versionName": "0.9.19",
+  "versionCode": 38,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T13:04:51Z",
-  "notes": "- 聊天输入栏调整为微信式布局：左侧语音/键盘切换，中间文字与麦克风，右侧表情和加号；输入文字时加号位置切换为发送按钮。\n- 好友页改为 QQ 式联系人布局，加入好友搜索、特别关心分组、好友自定义分组和可折叠/展开箭头。\n- 好友资料设置支持修改备注、所属分组、特别关心和屏蔽状态，分组与特别关心同步保存到账号。\n- 点对点视频通话渲染切换为 TextureViewRenderer，并显式启用硬件加速，以改善视频帧已到达但画面层黑屏的问题。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.18-37/xiaxiaoji-release.apk",
-  "sha256": "5ab8ec24e0eb53e3f6b93c2fb764a3534f59ed44222e28538c61ddfcc78b124f",
+  "releasedAt": "2026-12-10T13:27:25Z",
+  "notes": "- 好友页移除特别关心、分组切换和折叠箭头，只保留统一好友列表；保留新的朋友、二维码、扫一扫和好友原有操作。\n- 好友资料编辑移除分组与特别关心选项，保存备注和屏蔽设置时不覆盖原有分组字段。\n- 聊天首页点击搜索图标进入独立搜索页面，支持搜索会话名称与最近一条消息；首页不再展开搜索输入框。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.19-38/xiaxiaoji-release.apk",
+  "sha256": "d008f0cbc66ff4ccb434fccbef497b41a7d60a768d9e93efa5ae895175921f16",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
