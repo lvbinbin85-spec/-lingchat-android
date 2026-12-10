@@ -352,6 +352,16 @@ jobs:
             -d "{\"avatarUrl\":\"$avatar_url\"}" | jq -e --arg avatar "$avatar_url" '.user.avatarUrl == $avatar'
           curl --fail --silent --show-error http://127.0.0.1:8080/v1/me \
             -H "Authorization: Bearer $FIRST_TOKEN" | jq -e --arg avatar "$avatar_url" '.user.avatarUrl == $avatar'
+
+          # A second login session for the same user must see the same cloud profile.
+          second_device_login=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/login \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"first@example.test","password":"test-password-123"}')
+          second_device_token=$(printf '%s' "$second_device_login" | jq -r '.accessToken')
+          test -n "$second_device_token"
+          test "$second_device_token" != "$FIRST_TOKEN"
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/me \
+            -H "Authorization: Bearer $second_device_token" | jq -e --arg avatar "$avatar_url" '.user.avatarUrl == $avatar'
           avatar_status=$(curl --silent --output /tmp/avatar-response.json --write-out "%{http_code}" \
             "http://127.0.0.1:8080/v1/users/$FIRST_ID/avatar?key=users/$FIRST_ID/ci-avatar.jpg" \
             -H "Authorization: Bearer $FIRST_TOKEN")
@@ -755,6 +765,52 @@ jobs:
           jq -e '.error == "RATE_LIMITED"' /tmp/xiaxiaoji-rate-limit-body.json
           grep -Eqi '^retry-after: [0-9]+' /tmp/xiaxiaoji-rate-limit-headers.txt
           echo "Forwarded client IP buckets and HTTP 429/Retry-After behavior passed."
+      - name: Verify bearer session rate limits are isolated across devices
+        working-directory: server
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+          JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
+          API_GLOBAL_RATE_LIMIT_MAX: "2"
+          PORT: "8087"
+          HOST: 0.0.0.0
+        run: |
+          set -euo pipefail
+          npm start > /tmp/xiaxiaoji-session-rate-limit-api.log 2>&1 &
+          session_api_pid=$!
+          trap "kill $session_api_pid 2>/dev/null || true" EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8087/healthz > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:8087/healthz > /dev/null
+
+          # Both phones share one public IP, but logins for the same account
+          # create separate bearer sessions and must receive independent limits.
+          shared_ip="192.0.2.55"
+          first_login=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8087/v1/auth/register \\
+            -H "X-Forwarded-For: $shared_ip" -H "Content-Type: application/json" \\
+            -d '{"identifier":"device-session@example.test","displayName":"同账号设备测试","password":"device-test-password-123"}')
+          first_device_token=$(printf '%s' "$first_login" | jq -r '.accessToken')
+          second_login=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8087/v1/auth/login \\
+            -H "X-Forwarded-For: $shared_ip" -H "Content-Type: application/json" \\
+            -d '{"identifier":"device-session@example.test","password":"device-test-password-123"}')
+          second_device_token=$(printf '%s' "$second_login" | jq -r '.accessToken')
+          test -n "$first_device_token" -a -n "$second_device_token"
+          test "$first_device_token" != "$second_device_token"
+
+          for device_token in "$first_device_token" "$second_device_token"; do
+            for attempt in 1 2; do
+              status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \\
+                -H "X-Forwarded-For: $shared_ip" -H "Authorization: Bearer $device_token" \\
+                http://127.0.0.1:8087/healthz)
+              test "$status" = "200"
+            done
+            limited_status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \\
+              -H "X-Forwarded-For: $shared_ip" -H "Authorization: Bearer $device_token" \\
+              http://127.0.0.1:8087/healthz)
+            test "$limited_status" = "429"
+          done
+          echo "Two sessions for one account sharing one client IP have independent rate-limit buckets."
       - name: Verify Firebase new-message push delivery
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
