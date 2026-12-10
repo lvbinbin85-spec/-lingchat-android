@@ -1,5 +1,6 @@
 package com.lingchat.app
 
+import android.app.Activity
 import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.app.NotificationChannel
@@ -25,7 +26,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -439,7 +439,7 @@ internal object AppUpdateManager {
                         session.fsync(output)
                     }
                 }
-                val statusIntent = Intent(context, AppUpdateInstallStatusReceiver::class.java)
+                val statusIntent = Intent(context, AppUpdateInstallStatusActivity::class.java)
                     .setAction(AppUpdateInstallStatusReceiver.ACTION_INSTALL_STATUS)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
@@ -452,9 +452,9 @@ internal object AppUpdateManager {
                     }.toBundle()
                 } else null
                 val callback = if (callbackOptions != null) {
-                    PendingIntent.getBroadcast(context, sessionId, statusIntent, flags, callbackOptions)
+                    PendingIntent.getActivity(context, sessionId, statusIntent, flags, callbackOptions)
                 } else {
-                    PendingIntent.getBroadcast(context, sessionId, statusIntent, flags)
+                    PendingIntent.getActivity(context, sessionId, statusIntent, flags)
                 }
                 session.commit(callback.intentSender)
             }
@@ -725,8 +725,14 @@ internal class AppUpdateDownloadWorker(
     }
 }
 
-internal class AppUpdateInstallStatusReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
+internal class AppUpdateInstallStatusActivity : Activity() {
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleInstallStatus(intent)
+    }
+
+    private fun handleInstallStatus(intent: Intent) {
+        val context = this
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -740,7 +746,10 @@ internal class AppUpdateInstallStatusReceiver : BroadcastReceiver() {
             if (confirmation != null) {
                 confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 try {
-                    context.startActivity(confirmation)
+                    // This status handler is itself launched as an Activity via the
+                    // PackageInstaller callback PendingIntent, so the system dialog
+                    // is opened from a foreground Activity rather than a BroadcastReceiver.
+                    startActivity(confirmation)
                 } catch (error: Exception) {
                     val reason = error.message?.take(120).orEmpty()
                     prefs.edit().putString(
@@ -753,6 +762,7 @@ internal class AppUpdateInstallStatusReceiver : BroadcastReceiver() {
             } else {
                 prefs.edit().putString(KEY_LAST_INSTALL_RESULT, "安装器要求确认，但没有返回确认界面").apply()
             }
+            finish()
             return
         }
 
@@ -777,6 +787,7 @@ internal class AppUpdateInstallStatusReceiver : BroadcastReceiver() {
             File(context.filesDir, "app-updates/xiaxiaoji-update.apk").delete()
             File(context.filesDir, "app-updates/xiaxiaoji-update.apk.part").delete()
         }
+        finish()
     }
 
     companion object {
