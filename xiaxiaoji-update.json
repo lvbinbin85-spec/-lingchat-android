@@ -1,11 +1,11 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.26",
-  "versionCode": 45,
+  "versionName": "0.9.27",
+  "versionCode": 46,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T16:38:34Z",
-  "notes": "- 更新检查统一使用公开版本清单，不读取当前登录账号；主清单不可访问时，自动从 GitHub 最新正式版的公开清单资产回退读取。\n- 所有设备始终显示官方最新版本号；已是最新版的设备明确提示无需更新，并可打开统一官方下载页查看 APK。\n- 优化公开更新源不可用时的错误说明，避免将网络或公共清单访问失败误认为账号没有更新权限。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.26-45/xiaxiaoji-release.apk",
-  "sha256": "096b77fbfa087b1a909114c4ab26554e70835ea071d25b8d9f7852bbc3b92be0",
+  "releasedAt": "2026-12-10T17:22:41Z",
+  "notes": "- 更新检查、版本信息展示、安装包下载均在夏小集内完成，移除跳转浏览器的官方下载页入口；公开更新源不读取登录账号。\n- 更新下载改用 Android WorkManager 前台后台任务，离开更新页面、切换应用或返回桌面时继续执行；系统通知栏显示下载状态，点击通知可返回夏小集。\n- 增加 HTTP Range 断点续传；网络断开、任务被系统回收或用户暂停后，保留已下载数据，恢复后从已有数据继续。\n- 下载状态和进度由系统任务记录，重新进入设置页可恢复显示；下载完成后仍执行 APK 包名、版本号、SHA-256 和发布签名校验。\n- 为 Android 新版本的后台数据传输服务声明对应权限。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.27-46/xiaxiaoji-release.apk",
+  "sha256": "f0d9845caace4f1bf91197eb93d021f5fcadbd0779c86ab0a5edc56b30e63a84",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
