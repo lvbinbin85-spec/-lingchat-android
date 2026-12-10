@@ -1,11 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.30",
-  "versionCode": 49,
+  "versionName": "0.9.31",
+  "versionCode": 50,
+  "apkSizeBytes": 171761825,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T18:08:37Z",
-  "notes": "- 修复部分设备检查更新时报错“Required SETTINGS preface not received”的问题：更新清单请求与 APK 下载统一固定使用 HTTP/1.1，绕开异常的 HTTP/2 SETTINGS 握手。\n- 保留公开更新源、备用 Release 清单读取、APK SHA-256 与正式签名校验；更新仍与登录账号无关。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.30-49/xiaxiaoji-release.apk",
-  "sha256": "61a6beb3cfb57215f88adfbda57b7ca3ce00cad4ad60e10124cdcd2e1b514b57",
+  "releasedAt": "2026-12-10T18:17:10Z",
+  "notes": "- 修复部分下载服务器未返回 Content-Length 时更新进度始终显示 0% 的问题：公开更新清单新增 APK 字节大小，客户端据此计算下载百分比。\n- 下载总大小未知时也显示已接收 MB 数；下载遇到网络错误或服务端限流时显示已保留进度、重试次数与原因，不再伪装成持续连接中。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.31-50/xiaxiaoji-release.apk",
+  "sha256": "d86beac86becf49d42bebc493a46f876ad489bc447d263bdb5dea10b28b66fde",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
