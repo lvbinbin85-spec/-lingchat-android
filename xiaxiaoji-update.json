@@ -1,12 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.42",
-  "versionCode": 61,
-  "apkSizeBytes": 171761941,
+  "versionName": "0.9.43",
+  "versionCode": 62,
+  "apkSizeBytes": 171761937,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T20:53:02Z",
-  "notes": "- 修复视频通话诊断只统计媒体轨道帧、无法确认画面是否真正显示的问题；增加 EGL 首帧与 TextureView SurfaceTexture 刷新两级确认，本机预览和对方画面分别报告实际显示状态。\n- 视频渲染器恢复不再强制重新启用视频轨道，避免渲染绑定覆盖用户主动关闭摄像头的状态。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.42-61/xiaxiaoji-release.apk",
-  "sha256": "168fb87b49bf666a6bb6161f21cb9431ec686009cf3740aebda978296849d17b",
+  "releasedAt": "2026-12-10T21:02:34Z",
+  "notes": "- 修复点对点视频通话本机预览小窗收到摄像头帧但未刷新纹理显示表面的问题：通话主画面与本机预览统一使用原生 WebRTC SurfaceViewRenderer。\n- 本机预览 Surface 设置为媒体叠加层，确保显示在对方主画面上方；渲染诊断改为分别报告 Surface 创建、尺寸及 EGL 首帧绘制结果。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.43-62/xiaxiaoji-release.apk",
+  "sha256": "d163edc384bea3d580c182568c1cfc5defc20035a8c7a9f9c0bb44405375f0c1",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
