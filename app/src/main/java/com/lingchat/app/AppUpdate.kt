@@ -532,17 +532,17 @@ internal fun AppUpdateSettingsSection() {
                     fontSize = 12.sp
                 )
             }
-            Button(
-                onClick = {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PUBLIC_RELEASE_PAGE_URL)))
-                    }.onFailure {
-                        notice = "无法打开官方下载页：${it.message ?: "请稍后重试"}"
-                    }
-                },
-                enabled = !downloading
-            ) { Text("查看所有设备通用的官方下载页") }
         }
+        Button(
+            onClick = {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PUBLIC_RELEASE_PAGE_URL)))
+                }.onFailure {
+                    notice = "无法打开官方下载页：${it.message ?: "请稍后重试"}"
+                }
+            },
+            enabled = !downloading
+        ) { Text("前往所有设备通用的官方安装包下载页") }
         if (!lastInstallResult.isNullOrBlank()) {
             Text(lastInstallResult.orEmpty(), color = if (lastInstallResult == "安装成功") Color(0xFF9DE7C5) else Color(0xFFFFC27A), fontSize = 11.sp)
         }
