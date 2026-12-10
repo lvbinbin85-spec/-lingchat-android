@@ -186,7 +186,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        PushNotifications.ensureNotificationChannels(this)
+        ensureNotificationChannels(this)
         saveNotificationConversation(intent)
         window.statusBarColor = android.graphics.Color.rgb(16, 19, 22)
         window.navigationBarColor = android.graphics.Color.rgb(16, 19, 22)
