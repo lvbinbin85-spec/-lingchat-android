@@ -1,11 +1,11 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.15",
-  "versionCode": 34,
+  "versionName": "0.9.16",
+  "versionCode": 35,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-09T18:00:33Z",
-  "notes": "- 恢复 Firebase Android 客户端配置，并在构建时核验项目编号、项目 ID、应用 ID 和包名。\n- 修复 FCM 设备令牌获取失败时缺少重试的问题，增加有限次数退避重试。\n- 设备登记与注销串行执行，避免退出和重新登录时旧请求覆盖新登记。\n- 增加当前手机的服务器端设备登记核验，区分当前手机状态与账号设备总数。\n- 统一 REST 与 WebSocket 消息的离线推送分发，并为消息和来电的 FCM 临时失败增加重试。\n- 只有 FCM 明确返回 UNREGISTERED 时才清理无效设备令牌。\n- 正式 APK 发布流程在 Firebase 客户端配置缺失或项目身份不匹配时自动阻止公开发布。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.15-34/xiaxiaoji-release.apk",
-  "sha256": "434813163c986ed9decee1d1a9bcc9f211c5fdcfa60ac9b498e7db1d278b7885",
+  "releasedAt": "2026-12-10T12:14:23Z",
+  "notes": "- 聊天列表不再显示固定的“云端”，改为根据服务器最新消息时间显示时分、昨天、星期或月日。\n- 新消息通过实时连接刷新后，聊天列表时间同步更新。\n- 会话开启免打扰时，在消息时间旁显示小锁图标，不再显示“静音”文字。\n- 个人资料页改为微信式资料条目布局，包含头像、名字、性别、地区、微信号、二维码、拍一拍、签名和来电铃声。\n- 手机号不再单独展示，与账号标识合并为一个“微信号”条目；来电铃声以下的地址等条目不显示。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.16-35/xiaxiaoji-release.apk",
+  "sha256": "4ce01f35af215a0e734b23336b6b1126ed8afc6feca3c536e11ce83e609ae15a",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
