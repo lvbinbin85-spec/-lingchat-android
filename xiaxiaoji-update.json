@@ -1,11 +1,11 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.17",
-  "versionCode": 36,
+  "versionName": "0.9.18",
+  "versionCode": 37,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T12:41:02Z",
-  "notes": "- 性别可选择男、女、其他或未设置，地区可填写并保存到账号资料，重新登录后仍可读取。\n- 个人资料页的账号标识改为“夏小集号”，保留原账号标识与登录方式。\n- 推送设备登记和本机核验增加更长网络等待、有限重试，并遵循服务器 Retry-After 提示。\n- 网络临时超时时不再弹出打断操作的来电提示框；登记状态仍会如实显示，永久错误仍会提示。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.17-36/xiaxiaoji-release.apk",
-  "sha256": "b8163c9f0a0e4e0235e7220bd3e7fc2c8e6eb81c67c40ca287013561afd3e842",
+  "releasedAt": "2026-12-10T13:04:51Z",
+  "notes": "- 聊天输入栏调整为微信式布局：左侧语音/键盘切换，中间文字与麦克风，右侧表情和加号；输入文字时加号位置切换为发送按钮。\n- 好友页改为 QQ 式联系人布局，加入好友搜索、特别关心分组、好友自定义分组和可折叠/展开箭头。\n- 好友资料设置支持修改备注、所属分组、特别关心和屏蔽状态，分组与特别关心同步保存到账号。\n- 点对点视频通话渲染切换为 TextureViewRenderer，并显式启用硬件加速，以改善视频帧已到达但画面层黑屏的问题。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.18-37/xiaxiaoji-release.apk",
+  "sha256": "5ab8ec24e0eb53e3f6b93c2fb764a3534f59ed44222e28538c61ddfcc78b124f",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
