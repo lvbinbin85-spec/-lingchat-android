@@ -1082,7 +1082,6 @@ private fun P2pVideoCallSurface(
     val latestLocalFirstFrame = rememberUpdatedState(onLocalFirstFrameRendered)
     var remoteRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
     var localRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
-    val localTrackTagKey = remember { View.generateViewId() }
 
     fun createRenderer(viewContext: Context, isLocal: Boolean): TextureViewRenderer {
         val surfaceFrameReported = AtomicBoolean(false)
@@ -1227,14 +1226,14 @@ private fun P2pVideoCallSurface(
             // Bind the preview sink in the same update pass that makes its
             // native TextureView visible. This avoids relying on a separate
             // Compose effect racing view/surface creation.
-            val previousLocalTrack = local?.getTag(localTrackTagKey) as? VideoTrack
+            val previousLocalTrack = local?.tag as? VideoTrack
             if (local != null && previousLocalTrack !== localTrack) {
                 previousLocalTrack?.removeSink(local)
                 if (localTrack != null) {
                     localTrack.addSink(local)
                     latestLocalState.value("本机摄像头轨道已同步绑定到预览渲染器")
                 }
-                local.setTag(localTrackTagKey, localTrack)
+                local.tag = localTrack
             }
 
             remote?.apply {
@@ -1259,13 +1258,13 @@ private fun P2pVideoCallSurface(
     )
 
     // Dispose the video sinks before releasing either EGL renderer.
-    DisposableEffect(remoteRenderer, localRenderer, localTrackTagKey) {
+    DisposableEffect(remoteRenderer, localRenderer) {
         val currentRemote = remoteRenderer
         val currentLocal = localRenderer
         onDispose {
             currentLocal?.let { renderer ->
-                (renderer.getTag(localTrackTagKey) as? VideoTrack)?.removeSink(renderer)
-                renderer.setTag(localTrackTagKey, null)
+                (renderer.tag as? VideoTrack)?.removeSink(renderer)
+                renderer.tag = null
                 renderer.release()
             }
             currentRemote?.release()

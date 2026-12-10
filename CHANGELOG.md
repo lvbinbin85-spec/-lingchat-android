@@ -1,5 +1,8 @@
 # 夏小集更新日志
 
+## 0.9.49（versionCode 68）
+- 继续加固本机预览渲染器生命周期与轨道绑定，使用渲染视图自身的普通 tag 保存已绑定轨道，避免使用非资源 ID 的 keyed tag。
+
 ## 0.9.48（versionCode 67）
 - 针对本机预览纹理未刷新的问题，保持本机 TextureView 始终处于已挂载状态，未收到本机轨道时仅透明隐藏画面，避免 GONE/恢复可见时 SurfaceTexture 延迟创建。
 - 将本机摄像头轨道与预览渲染器的绑定移至 AndroidView 原生视图更新阶段同步完成，避免 Compose 独立副作用与 TextureView 表面创建时序错位。
