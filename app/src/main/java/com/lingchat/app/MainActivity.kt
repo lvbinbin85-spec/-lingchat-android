@@ -5888,8 +5888,12 @@ private fun CloudflareVideoSurface(
         }
     )
 
-    // Detach the previous track whenever it changes. Release is scoped to the
-    // renderer itself so a track rebind cannot accidentally release a live view.
+    // Release the renderer only after its active video sink has been detached.
+    DisposableEffect(renderer) {
+        val currentRenderer = renderer
+        onDispose { currentRenderer?.release() }
+    }
+
     DisposableEffect(track, renderer) {
         val currentRenderer = renderer
         val currentTrack = track
@@ -5902,11 +5906,6 @@ private fun CloudflareVideoSurface(
                 currentTrack.removeSink(currentRenderer)
             }
         }
-    }
-
-    DisposableEffect(renderer) {
-        val currentRenderer = renderer
-        onDispose { currentRenderer?.release() }
     }
 }
 
