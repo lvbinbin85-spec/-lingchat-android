@@ -778,6 +778,17 @@ private fun XiaXiaoJiApp() {
         }
     }
 
+    // A new incoming message makes a previously hidden conversation visible again.
+    LaunchedEffect(realtimeEvents, signedIn.accessToken) {
+        realtimeEvents.collect { raw ->
+            val event = runCatching { JSONObject(raw) }.getOrNull() ?: return@collect
+            if (event.optString("type") != "message.created") return@collect
+            val message = event.optJSONObject("message") ?: return@collect
+            if (message.optString("senderId") == signedIn.userId) return@collect
+            refreshCloudConversations()
+        }
+    }
+
     // Initial catch-up plus a low-frequency conversation refresh; live updates arrive over WebSocket.
     LaunchedEffect(signedIn.accessToken, appLifecycle) {
         refreshCloudConversations()
@@ -1177,7 +1188,31 @@ private fun XiaXiaoJiApp() {
                             pinnedConversationIds = pinnedConversationIds,
                             mutedConversationIds = mutedConversationIds,
                             onTogglePin = { id -> pinnedConversationIds = if (id in pinnedConversationIds) pinnedConversationIds - id else pinnedConversationIds + id },
-                            onToggleMute = { id -> mutedConversationIds = if (id in mutedConversationIds) mutedConversationIds - id else mutedConversationIds + id },
+                            onMarkUnread = { id ->
+                                scope.launch {
+                                    try {
+                                        val response = cloudRequest("/v1/conversations/$id/unread", signedIn.accessToken, "POST", JSONObject())
+                                        val unreadCount = response.optInt("unreadCount", 1).coerceAtLeast(1)
+                                        conversations = conversations.map { item ->
+                                            if (item.id == id) item.copy(unread = maxOf(item.unread, unreadCount)) else item
+                                        }
+                                        syncMessage = "已标为未读"
+                                    } catch (e: Exception) {
+                                        syncMessage = e.message ?: "标为未读失败，请重试"
+                                    }
+                                }
+                            },
+                            onHideConversation = { conversation ->
+                                scope.launch {
+                                    try {
+                                        cloudRequest("/v1/conversations/${conversation.id}/hide", signedIn.accessToken, "POST", JSONObject())
+                                        conversations = conversations.filterNot { it.id == conversation.id }
+                                        syncMessage = "已不显示该聊天；收到新消息后会重新显示"
+                                    } catch (e: Exception) {
+                                        syncMessage = e.message ?: "隐藏聊天失败，请重试"
+                                    }
+                                }
+                            },
                             onDeleteConversation = { conversation ->
                                 scope.launch {
                                     try {
@@ -1868,7 +1903,8 @@ private fun MessagesScreen(
     pinnedConversationIds: Set<String>,
     mutedConversationIds: Set<String>,
     onTogglePin: (String) -> Unit,
-    onToggleMute: (String) -> Unit,
+    onMarkUnread: (String) -> Unit,
+    onHideConversation: (Conversation) -> Unit,
     onDeleteConversation: (Conversation) -> Unit,
     onOpenChat: (Conversation) -> Unit,
     onSearchResult: (Conversation) -> Unit,
@@ -1913,7 +1949,8 @@ private fun MessagesScreen(
                     isMuted = conversation.id in mutedConversationIds,
                     accessToken = session.accessToken,
                     onTogglePin = { onTogglePin(conversation.id) },
-                    onToggleMute = { onToggleMute(conversation.id) },
+                    onMarkUnread = { onMarkUnread(conversation.id) },
+                    onHideConversation = { onHideConversation(conversation) },
                     onDeleteConversation = { onDeleteConversation(conversation) },
                     onClick = { onSearchResult(conversation) }
                 )
@@ -2095,7 +2132,8 @@ private fun ConversationRow(
     isMuted: Boolean,
     accessToken: String,
     onTogglePin: () -> Unit,
-    onToggleMute: () -> Unit,
+    onMarkUnread: () -> Unit,
+    onHideConversation: () -> Unit,
     onDeleteConversation: () -> Unit,
     onClick: () -> Unit
 ) {
@@ -2183,18 +2221,30 @@ private fun ConversationRow(
                 }
             }
             Box(Modifier.width(1.dp).height(1.dp)) {
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.width(176.dp)
+                ) {
                     DropdownMenuItem(
-                        text = { Text(if (isPinned) "取消置顶" else "置顶聊天") },
-                        onClick = { menuExpanded = false; onTogglePin() }
+                        text = { Text("标为未读", color = Color(0xFFE8E8E8), fontSize = 14.sp) },
+                        onClick = { menuExpanded = false; onMarkUnread() },
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
                     )
                     DropdownMenuItem(
-                        text = { Text(if (isMuted) "恢复提醒" else "消息免打扰") },
-                        onClick = { menuExpanded = false; onToggleMute() }
+                        text = { Text(if (isPinned) "取消置顶" else "置顶聊天", color = Color(0xFFE8E8E8), fontSize = 14.sp) },
+                        onClick = { menuExpanded = false; onTogglePin() },
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
                     )
                     DropdownMenuItem(
-                        text = { Text(if (conversation.group) "退出群聊" else "删除会话", color = Color(0xFFD66B63)) },
-                        onClick = { menuExpanded = false; confirmDelete = true }
+                        text = { Text("不显示该聊天", color = Color(0xFFE8E8E8), fontSize = 14.sp) },
+                        onClick = { menuExpanded = false; onHideConversation() },
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除该聊天", color = Color(0xFFE06A68), fontSize = 14.sp) },
+                        onClick = { menuExpanded = false; confirmDelete = true },
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
                     )
                 }
             }
@@ -2204,11 +2254,11 @@ private fun ConversationRow(
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text(if (conversation.group) "退出群聊？" else "删除会话？") },
+            title = { Text(if (conversation.group) "退出群聊？" else "删除该聊天？") },
             text = {
                 Text(
                     if (conversation.group) "退出后，这个群聊会从你的聊天列表移除。其他群成员不受影响。"
-                    else "这条聊天会从你的账号中真正移除，不只是隐藏。对方的聊天记录和好友关系不会被删除。"
+                    else "这条聊天会从你的账号中移除。对方的聊天记录和好友关系不会被删除。"
                 )
             },
             confirmButton = {

@@ -97,6 +97,8 @@ model ConversationMember {
   role           String       @default("MEMBER")
   nickname       String?
   lastReadAt     DateTime?
+  isHidden       Boolean      @default(false)
+  isMarkedUnread Boolean      @default(false)
   joinedAt       DateTime     @default(now())
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)

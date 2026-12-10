@@ -141,6 +141,28 @@ jobs:
           curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations" \
             -H "Authorization: Bearer $second_token" | jq --arg id "$conversation_id" -e 'any(.conversations[]; .id == $id and .unreadCount == 0)'
 
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/unread" \
+            -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d '{}' \
+            | jq -e '.markedUnread == true and .unreadCount >= 1'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations" \
+            -H "Authorization: Bearer $second_token" | jq --arg id "$conversation_id" -e 'any(.conversations[]; .id == $id and .unreadCount >= 1 and any(.members[]; .userId == env.SECOND_ID and .isMarkedUnread == true))'
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/read" \
+            -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d '{}' | jq -e '.readAt != null'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations" \
+            -H "Authorization: Bearer $second_token" | jq --arg id "$conversation_id" -e 'any(.conversations[]; .id == $id and .unreadCount == 0 and any(.members[]; .userId == env.SECOND_ID and .isMarkedUnread == false))'
+
+          # Hide only for the current user, then reveal automatically on a new message.
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/hide" \
+            -H "Authorization: Bearer $second_token" -H "Content-Type: application/json" -d '{}' | jq -e '.hiddenForMe == true'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations" \
+            -H "Authorization: Bearer $second_token" | jq --arg id "$conversation_id" -e 'all(.conversations[]; .id != $id)'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations" \
+            -H "Authorization: Bearer $first_token" | jq --arg id "$conversation_id" -e 'any(.conversations[]; .id == $id)'
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d '{"content":"隐藏后收到的新消息"}' | jq -e '.message.content == "隐藏后收到的新消息"'
+          curl --fail --silent --show-error "http://127.0.0.1:8080/v1/conversations" \
+            -H "Authorization: Bearer $second_token" | jq --arg id "$conversation_id" -e 'any(.conversations[]; .id == $id and .unreadCount == 1 and any(.members[]; .userId == env.SECOND_ID and .isHidden == false))'
+
           # Regression guard: API and PostgreSQL enum both accept VIDEO messages.
           video_message=$(curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
             -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \

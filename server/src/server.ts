@@ -1144,6 +1144,10 @@ async function createMessage(userId: string, conversationId: string, content: st
     data: { conversationId, senderId: userId, content, type: "TEXT" },
     include: { sender: { select: { id: true, displayName: true } } }
   });
+  await prisma.conversationMember.updateMany({
+    where: { conversationId, isHidden: true },
+    data: { isHidden: false }
+  });
   await prisma.conversation.update({
     where: { id: conversationId },
     data: { updatedAt: new Date() }
@@ -1667,7 +1671,7 @@ app.get("/v1/conversations", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const conversations = await prisma.conversation.findMany({
-    where: { members: { some: { userId } } },
+    where: { members: { some: { userId, isHidden: false } } },
     include: {
       members: { include: { user: { select: { id: true, displayName: true, avatarUrl: true } } } },
       messages: {
@@ -1697,9 +1701,53 @@ app.get("/v1/conversations", async (request, reply) => {
     const visibleMessages = currentMember
       ? conversation.messages.filter((message) => message.createdAt >= currentMember.joinedAt)
       : [];
-    return { ...conversation, messages: visibleMessages, unreadCount };
+    return {
+      ...conversation,
+      messages: visibleMessages,
+      unreadCount: currentMember?.isMarkedUnread ? Math.max(unreadCount, 1) : unreadCount
+    };
   }));
   return { conversations: withUnreadCounts };
+});
+
+app.post("/v1/conversations/:conversationId/unread", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const conversationId = (request.params as { conversationId: string }).conversationId;
+  const member = await prisma.conversationMember.findUnique({
+    where: { conversationId_userId: { conversationId, userId } }
+  });
+  if (!member) return reply.code(404).send({ error: "CONVERSATION_NOT_FOUND" });
+
+  await prisma.conversationMember.update({
+    where: { conversationId_userId: { conversationId, userId } },
+    data: { isMarkedUnread: true }
+  });
+  const readBoundary = new Date(Math.max(member.joinedAt.getTime(), member.lastReadAt?.getTime() ?? 0));
+  const unreadCount = await prisma.message.count({
+    where: {
+      conversationId,
+      senderId: { not: userId },
+      deletions: { none: { userId } },
+      createdAt: { gte: readBoundary }
+    }
+  });
+  return { conversationId, markedUnread: true, unreadCount: Math.max(unreadCount, 1) };
+});
+
+app.post("/v1/conversations/:conversationId/hide", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const conversationId = (request.params as { conversationId: string }).conversationId;
+  const member = await prisma.conversationMember.findUnique({
+    where: { conversationId_userId: { conversationId, userId } }
+  });
+  if (!member) return reply.code(404).send({ error: "CONVERSATION_NOT_FOUND" });
+  await prisma.conversationMember.update({
+    where: { conversationId_userId: { conversationId, userId } },
+    data: { isHidden: true }
+  });
+  return { conversationId, hiddenForMe: true };
 });
 
 app.delete("/v1/conversations/:conversationId", async (request, reply) => {
@@ -1884,7 +1932,7 @@ app.post("/v1/conversations/:conversationId/read", async (request, reply) => {
   const readAt = new Date();
   await prisma.conversationMember.update({
     where: { conversationId_userId: { conversationId, userId } },
-    data: { lastReadAt: readAt }
+    data: { lastReadAt: readAt, isMarkedUnread: false, isHidden: false }
   });
   const event = JSON.stringify({ type: "conversation.read", conversationId, userId, readAt: readAt.toISOString() });
   const members = await prisma.conversationMember.findMany({ where: { conversationId }, select: { userId: true } });
@@ -1911,6 +1959,10 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
   const message = await prisma.message.create({
     data: { conversationId, senderId: userId, content: parsed.data.content, type: parsed.data.type },
     include: { sender: { select: { id: true, displayName: true } } }
+  });
+  await prisma.conversationMember.updateMany({
+    where: { conversationId, isHidden: true },
+    data: { isHidden: false }
   });
   await prisma.conversation.update({ where: { id: conversationId }, data: { updatedAt: new Date() } });
   const members = await prisma.conversationMember.findMany({ where: { conversationId }, select: { userId: true } });
