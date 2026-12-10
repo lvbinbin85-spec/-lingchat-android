@@ -6697,6 +6697,11 @@ private fun prepareAvatarUpload(context: Context, uri: Uri): PreparedAvatar {
 }
 
 internal object MediaUploadPolicy {
+    const val SERVER_UPLOAD_PATH = "/v1/media/upload"
+    const val STREAM_CONTENT_TYPE = "application/octet-stream"
+
+    fun serverUploadUrl(baseUrl: String): String = baseUrl.trimEnd('/') + SERVER_UPLOAD_PATH
+
     fun shouldRetryHttpStatus(statusCode: Int): Boolean =
         statusCode in setOf(403, 408, 425, 429, 500, 502, 503, 504)
 }
@@ -6709,13 +6714,21 @@ private class StorageUploadException(
 ) : IllegalStateException(message)
 
 private fun storageUploadFailureMessage(label: String, statusCode: Int, responseBody: String): String {
+    val jsonMessage = runCatching {
+        JSONObject(responseBody).optString("message").takeIf { it.isNotBlank() && it != "null" }
+    }.getOrNull()
+    val storageStatus = runCatching {
+        JSONObject(responseBody).optInt("storageStatus").takeIf { it > 0 }
+    }.getOrNull()
     val code = Regex("<Code>([^<]+)</Code>", RegexOption.IGNORE_CASE)
         .find(responseBody)?.groupValues?.getOrNull(1)
-    val message = Regex("<Message>([^<]+)</Message>", RegexOption.IGNORE_CASE)
+    val xmlMessage = Regex("<Message>([^<]+)</Message>", RegexOption.IGNORE_CASE)
         .find(responseBody)?.groupValues?.getOrNull(1)
-    val detail = listOfNotNull(code, message).joinToString("：")
-        .ifBlank { responseBody.trim().replace(Regex("\\s+"), " ").take(180) }
-    return label + "（HTTP " + statusCode + (if (detail.isBlank()) "" else "，" + detail) + "）"
+    val detail = jsonMessage
+        ?: listOfNotNull(code, xmlMessage).joinToString("：")
+            .ifBlank { responseBody.trim().replace(Regex("\\s+"), " ").take(180) }
+    val upstream = storageStatus?.let { "（存储服务 HTTP " + it + "）" }.orEmpty()
+    return label + "（HTTP " + statusCode + (if (detail.isBlank()) "" else "，" + detail + upstream) + "）"
 }
 
 private fun isRetryableAvatarUploadError(error: Throwable): Boolean {
@@ -6753,19 +6766,28 @@ private suspend fun uploadBytesToStorage(
                 readTimeoutMs = 30000
             )
             val key = signed.getString("key")
+            val uploadTicket = signed.optString("uploadTicket").takeIf { it.isNotBlank() && it != "null" }
+                ?: throw IllegalStateException("服务器没有返回安全上传凭证，请稍后重试")
             val result = withContext(Dispatchers.IO) {
                 val request = Request.Builder()
-                    .url(signed.getString("uploadUrl"))
-                    .put(bytes.toRequestBody(contentType.toMediaTypeOrNull()))
+                    .url(MediaUploadPolicy.serverUploadUrl(API_BASE_URL))
+                    .header("Authorization", "Bearer " + session.accessToken)
+                    .header("X-Upload-Ticket", uploadTicket)
+                    .header("X-Upload-Content-Type", contentType)
+                    .put(bytes.toRequestBody(MediaUploadPolicy.STREAM_CONTENT_TYPE.toMediaTypeOrNull()))
                     .build()
                 mediaUploadHttpClient.newCall(request).execute().use { response ->
                     ObjectStorageUploadResult(response.code, response.body?.string().orEmpty())
                 }
             }
-            if (result.statusCode in 200..299) return key
+            if (result.statusCode in 200..299) {
+                val storedKey = runCatching { JSONObject(result.responseBody).optString("key") }.getOrDefault("")
+                if (storedKey == key) return key
+                throw IllegalStateException("服务器没有确认文件保存成功，请重试")
+            }
             throw StorageUploadException(
                 result.statusCode,
-                storageUploadFailureMessage(label + "存储上传失败", result.statusCode, result.responseBody)
+                storageUploadFailureMessage(label + "服务器转存失败", result.statusCode, result.responseBody)
             )
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -6779,8 +6801,8 @@ private suspend fun uploadBytesToStorage(
     throw IllegalStateException(lastFailure?.message ?: label + "上传失败，请检查网络后重试", lastFailure)
 }
 
-// Gallery images, videos and files stream from one app-owned cache file. A
-// retried PUT gets a fresh signed URL without reopening the original content URI.
+// Gallery images, videos and files stream from an app-owned cache file to the
+// authenticated API proxy, then the server streams each chunk to object storage.
 private suspend fun uploadFileToStorage(
     session: CloudSession,
     fileName: String,
@@ -6803,18 +6825,30 @@ private suspend fun uploadFileToStorage(
                 readTimeoutMs = 30000
             )
             val key = signed.getString("key")
+            val uploadTicket = signed.optString("uploadTicket").takeIf { it.isNotBlank() && it != "null" }
+                ?: throw IllegalStateException("服务器没有返回安全上传凭证，请稍后重试")
             val result = withContext(Dispatchers.IO) {
                 onProgress(0L, fileSize)
-                val body = ProgressFileRequestBody(file, contentType.toMediaTypeOrNull(), onProgress)
-                val request = Request.Builder().url(signed.getString("uploadUrl")).put(body).build()
+                val body = ProgressFileRequestBody(file, MediaUploadPolicy.STREAM_CONTENT_TYPE.toMediaTypeOrNull(), onProgress)
+                val request = Request.Builder()
+                    .url(MediaUploadPolicy.serverUploadUrl(API_BASE_URL))
+                    .header("Authorization", "Bearer " + session.accessToken)
+                    .header("X-Upload-Ticket", uploadTicket)
+                    .header("X-Upload-Content-Type", contentType)
+                    .put(body)
+                    .build()
                 mediaUploadHttpClient.newCall(request).execute().use { response ->
                     ObjectStorageUploadResult(response.code, response.body?.string().orEmpty())
                 }
             }
-            if (result.statusCode in 200..299) return key
+            if (result.statusCode in 200..299) {
+                val storedKey = runCatching { JSONObject(result.responseBody).optString("key") }.getOrDefault("")
+                if (storedKey == key) return key
+                throw IllegalStateException("服务器没有确认文件保存成功，请重试")
+            }
             throw StorageUploadException(
                 result.statusCode,
-                storageUploadFailureMessage("文件上传失败", result.statusCode, result.responseBody)
+                storageUploadFailureMessage("服务器转存文件失败", result.statusCode, result.responseBody)
             )
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled

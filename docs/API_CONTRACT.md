@@ -75,3 +75,16 @@ Content-Type: application/json
 \`\`\`
 
 错误事件：\`{"type":"error","code":"INVALID_MESSAGE|NOT_A_MEMBER|BAD_PAYLOAD"}\`。
+
+## 文件与媒体上传
+
+客户端先调用 `POST /v1/media/upload-url`（Bearer 认证），请求 `fileName`、`contentType` 和 `size`。返回值包含 `key` 与短时 `uploadTicket`。旧版客户端仍可使用 `uploadUrl`，新版本必须使用代理接口：
+
+- `PUT /v1/media/upload`
+- 请求头：`Authorization: Bearer <accessToken>`
+- 请求头：`Content-Type: application/octet-stream`
+- 请求头：`X-Upload-Ticket: <uploadTicket>`
+- 请求头：`X-Upload-Content-Type: <原始文件 MIME 类型>`
+- 请求体：原始文件字节流，必须与票据中的文件大小一致；单文件上限 100MB。
+
+服务器验证当前账号、票据签名、有效期、对象路径、MIME 类型和文件长度后，以流式方式写入对象存储，不会把整个文件一次性读入内存。成功返回 `201 { success, key, size }`。票据不匹配返回 `403`，文件长度或类型不匹配返回 `400`，存储服务写入失败返回 `502`，并在服务端日志记录上游状态码及错误代码（不记录上传票据、完整 URL 或密钥）。

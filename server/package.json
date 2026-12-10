@@ -9,7 +9,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "db:generate": "prisma generate",
-    "db:migrate": "prisma migrate deploy"
+    "db:migrate": "prisma migrate deploy",
+    "test": "tsx --test tests/media-upload-ticket.test.ts"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.2",

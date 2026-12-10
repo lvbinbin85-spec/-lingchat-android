@@ -8,7 +8,9 @@ import bcrypt from "bcryptjs";
 import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
-import { createHash, createHmac, createSign, createPrivateKey } from "node:crypto";
+import { createHash, createHmac, createSign, createPrivateKey, timingSafeEqual } from "node:crypto";
+import { Transform, type Readable } from "node:stream";
+import { createMediaUploadTicket, verifyMediaUploadTicket } from "./media-upload-ticket.js";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AccessToken } from "livekit-server-sdk";
@@ -42,6 +44,11 @@ const app = Fastify({
   logger: true,
   bodyLimit: 1024 * 1024,
   trustProxy: trustedProxyAddresses
+});
+// Uploads arrive as an unbuffered stream; the media route checks the signed
+// size ticket before forwarding each chunk to object storage.
+app.addContentTypeParser("application/octet-stream", (request, payload, done) => {
+  done(null, payload);
 });
 const connectedSockets = new Map<string, Set<{ send: (data: string) => void; readyState: number }>>();
 type ActiveRtcCall = {
@@ -3300,8 +3307,139 @@ app.post("/v1/media/upload-url", { config: { rateLimit: { max: 10, timeWindow: "
   // carries Content-Type and S3 stores that value as object metadata.
   const command = new PutObjectCommand({ Bucket: bucket, Key: key, ContentLength: parsed.data.size });
   const uploadUrl = await getSignedUrl(client, command, { expiresIn: 300 });
-  return { uploadUrl, key, contentType: parsed.data.contentType, expiresIn: 300 };
+  const uploadTicket = createMediaUploadTicket({
+    userId,
+    key,
+    contentType: parsed.data.contentType,
+    size: parsed.data.size
+  }, jwtSecret);
+  // Keep uploadUrl for already-installed clients. New clients use the short-lived
+  // account-bound ticket and send bytes through this API instead of a phone-to-S3 PUT.
+  return { uploadUrl, uploadTicket, key, contentType: parsed.data.contentType, expiresIn: 300 };
 });
+
+app.put(
+  "/v1/media/upload",
+  {
+    bodyLimit: 100 * 1024 * 1024,
+    config: { rateLimit: { max: 8, timeWindow: "1 minute" } }
+  },
+  async (request, reply) => {
+    const userId = await authenticate(request, reply);
+    if (!userId) return;
+
+    const ticketHeader = request.headers["x-upload-ticket"];
+    if (typeof ticketHeader !== "string") {
+      return reply.code(403).send({ error: "INVALID_UPLOAD_TICKET", message: "上传凭证无效，请重新上传。" });
+    }
+    const ticket = verifyMediaUploadTicket(ticketHeader, userId, jwtSecret);
+    if (!ticket) {
+      return reply.code(403).send({ error: "INVALID_UPLOAD_TICKET", message: "上传凭证已失效或不属于当前账号，请重新上传。" });
+    }
+
+    const metadata = mediaUploadSchema.safeParse({
+      fileName: "proxy-upload",
+      contentType: ticket.contentType,
+      size: ticket.size
+    });
+    if (!metadata.success) {
+      return reply.code(400).send({ error: "INVALID_MEDIA", message: "文件类型不支持或文件超过 100MB。" });
+    }
+    const suppliedContentType = request.headers["x-upload-content-type"];
+    if (suppliedContentType !== ticket.contentType) {
+      return reply.code(400).send({ error: "UPLOAD_CONTENT_TYPE_MISMATCH", message: "文件类型与上传凭证不一致，请重新上传。" });
+    }
+    const contentLengthHeader = request.headers["content-length"];
+    const contentLength = typeof contentLengthHeader === "string" ? Number(contentLengthHeader) : NaN;
+    if (!Number.isSafeInteger(contentLength) || contentLength !== ticket.size) {
+      return reply.code(400).send({ error: "UPLOAD_SIZE_MISMATCH", message: "文件大小与上传凭证不一致，请重新选择文件。" });
+    }
+    if (request.headers["content-encoding"]) {
+      return reply.code(415).send({ error: "UNSUPPORTED_UPLOAD_ENCODING", message: "暂不支持压缩传输，请重试。" });
+    }
+
+    const input = request.body as Readable | undefined;
+    if (!input || typeof input.pipe !== "function") {
+      return reply.code(400).send({ error: "UPLOAD_BODY_MISSING", message: "没有收到文件内容，请重试。" });
+    }
+    const client = getStorageClient();
+    const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+    if (!client || !bucket) {
+      input.destroy();
+      return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "文件存储尚未配置。" });
+    }
+
+    let receivedBytes = 0;
+    const boundedStream = new Transform({
+      transform(chunk, _encoding, callback) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        receivedBytes += buffer.length;
+        if (receivedBytes > ticket.size || receivedBytes > 100 * 1024 * 1024) {
+          callback(new Error("MEDIA_UPLOAD_SIZE_EXCEEDED"));
+          return;
+        }
+        callback(null, buffer);
+      },
+      flush(callback) {
+        if (receivedBytes !== ticket.size) {
+          callback(new Error("MEDIA_UPLOAD_SIZE_MISMATCH"));
+          return;
+        }
+        callback();
+      }
+    });
+    input.on("error", (error) => boundedStream.destroy(error));
+    input.pipe(boundedStream);
+
+    try {
+      await client.send(new PutObjectCommand({
+        Bucket: bucket,
+        Key: ticket.key,
+        Body: boundedStream,
+        ContentLength: ticket.size,
+        ContentType: ticket.contentType
+      }));
+      return reply.code(201).send({ success: true, key: ticket.key, size: receivedBytes });
+    } catch (error) {
+      input.unpipe(boundedStream);
+      input.destroy();
+      boundedStream.destroy();
+
+      const details = error && typeof error === "object" ? error as {
+        name?: unknown;
+        $metadata?: { httpStatusCode?: unknown; requestId?: unknown };
+      } : {};
+      const storageStatus = typeof details.$metadata?.httpStatusCode === "number"
+        ? details.$metadata.httpStatusCode
+        : null;
+      const storageCode = typeof details.name === "string" ? details.name : "STORAGE_WRITE_ERROR";
+      if (storageStatus == null && error instanceof Error && error.message.startsWith("MEDIA_UPLOAD_SIZE_")) {
+        const tooLarge = receivedBytes > ticket.size || receivedBytes > 100 * 1024 * 1024;
+        return reply.code(tooLarge ? 413 : 400).send({
+          error: tooLarge ? "UPLOAD_TOO_LARGE" : "UPLOAD_SIZE_MISMATCH",
+          message: tooLarge ? "文件超过 100MB 限制。" : "文件传输不完整，请重新上传。"
+        });
+      }
+      request.log.warn({
+        userId,
+        size: ticket.size,
+        contentType: ticket.contentType,
+        storageStatus,
+        storageCode,
+        storageRequestId: typeof details.$metadata?.requestId === "string" ? details.$metadata.requestId : undefined
+      }, "Media proxy upload to object storage failed");
+      const message = storageStatus === 403
+        ? "存储服务拒绝服务器写入（上游 HTTP 403），需要检查存储桶写入权限或凭据。"
+        : "服务器暂时无法保存文件，请稍后重试。";
+      return reply.code(502).send({
+        error: "MEDIA_STORAGE_WRITE_FAILED",
+        message,
+        storageStatus,
+        storageCode
+      });
+    }
+  }
+);
 
 app.get("/v1/media/download", async (request, reply) => {
   const userId = await authenticate(request, reply);
