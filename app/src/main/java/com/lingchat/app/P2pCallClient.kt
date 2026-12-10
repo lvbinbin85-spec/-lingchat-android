@@ -1157,6 +1157,14 @@ private fun WebRtcVideoSurface(
         modifier = modifier
     )
 
+    // Dispose the track binding before releasing its renderer.
+    DisposableEffect(renderer) {
+        val currentRenderer = renderer
+        onDispose {
+            currentRenderer?.release()
+        }
+    }
+
     DisposableEffect(track, renderer) {
         val currentTrack = track
         val currentRenderer = renderer
@@ -1168,13 +1176,6 @@ private fun WebRtcVideoSurface(
             if (currentTrack != null && currentRenderer != null) {
                 currentTrack.removeSink(currentRenderer)
             }
-        }
-    }
-
-    DisposableEffect(renderer) {
-        val currentRenderer = renderer
-        onDispose {
-            currentRenderer?.release()
         }
     }
 }
