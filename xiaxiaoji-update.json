@@ -1,12 +1,11 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.21",
-  "versionCode": 40,
+  "versionName": "0.9.22",
+  "versionCode": 41,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T14:20:10Z",
-  "notes": "- 聊天列表长按菜单改为微信式四项：标为未读、置顶/取消置顶、不显示该聊天、删除该聊天。\n- 标为未读保存到当前账号的云端会话成员状态，进入聊天后自动清除，不回退其他成员的已读回执。\n- 不显示该聊天只隐藏当前账号的会话列表，不退出群聊、不删除好友或消息；收到新消息或重新打开会话后恢复显示。\n- 删除该聊天继续使用已有服务器成员移除接口，与隐藏会话分开处理。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.21-40/xiaxiaoji-release.apk",
-  "sha256": "3b2148299ba4cce8a18044a7e39071fa3bb1856dbbe4f5aec73e43fd7b67999c",
+  "releasedAt": "2026-12-10T14:50:37Z",
+  "notes": "- 删除聊天改为服务器成员关系的幂等删除；另一台设备已删除或重复请求时，本机也能完成清理。\n- 删除前锁定会话并安全移除当前账号成员；群聊退出保留其他成员及历史消息，最后一名成员离开才清理群会话。\n- 删除成功后实时通知同账号的其他设备，并清除对应聊天列表、本机消息缓存和置顶/免打扰状态。\n- 云端会话列表成为最终依据；会话被重新邀请或重新创建时，自动解除旧的本机删除标记。\n- 删除确认增加处理中状态；服务器失败时保留确认窗口，允许重试。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.22-41/xiaxiaoji-release.apk",
+  "sha256": "cd7e005cf4fa2960e59ab3061c14209f83b77dc479c1fab870d4dff73f9c0f3e",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
-
