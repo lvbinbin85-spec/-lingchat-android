@@ -2,6 +2,7 @@ package com.lingchat.app
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -80,6 +81,7 @@ import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 private val CallBg = Color(0xFF111418)
@@ -126,6 +128,8 @@ internal class P2pCallClient(
     private var monitoredRemoteVideo: VideoTrack? = null
     private val localCameraFrames = AtomicLong(0)
     private val remoteVideoFrames = AtomicLong(0)
+    private val localRendererDisplayed = AtomicBoolean(false)
+    private val remoteRendererDisplayed = AtomicBoolean(false)
     private val localFrameMonitor = object : VideoSink {
         override fun onFrame(frame: VideoFrame) {
             val count = localCameraFrames.incrementAndGet()
@@ -674,8 +678,13 @@ internal class P2pCallClient(
                                 inboundFrames == 0L ->
                                     "视频诊断：已收到对方视频数据，但解码器尚未输出画面"
                                 remoteVideoFrames.get() == 0L ->
-                                    "视频诊断：对方视频已解码，但画面渲染器没有显示首帧"
-                                else -> "视频诊断：本机和对方媒体帧已到达，仍需确认渲染器实际显示画面"
+                                    "视频诊断：对方视频已解码，但渲染器尚未收到可显示帧"
+                                !remoteRendererDisplayed.get() ->
+                                    "视频诊断：对方媒体帧已到达，但远端 TextureView 显示表面尚未刷新"
+                                !localRendererDisplayed.get() ->
+                                    "视频诊断：对方画面已显示，但本机预览显示表面尚未刷新"
+                                else ->
+                                    "视频诊断：本机和对方画面均已实际刷新到显示表面"
                             }
                             onState(diagnostic)
                         }
@@ -693,6 +702,23 @@ internal class P2pCallClient(
         videoStatsDiagnosticReported = false
         mainHandler.removeCallbacks(videoStatsPoll)
         mainHandler.postDelayed(videoStatsPoll, 3_000L)
+    }
+
+    /**
+     * Called only after TextureView reports that its SurfaceTexture has been updated.
+     * This is a stronger display confirmation than merely receiving a decoded VideoFrame.
+     */
+    fun markRendererDisplayed(isLocal: Boolean) {
+        if (closed) return
+        val displayed = if (isLocal) localRendererDisplayed else remoteRendererDisplayed
+        if (!displayed.compareAndSet(false, true)) return
+        val message = when {
+            localRendererDisplayed.get() && remoteRendererDisplayed.get() ->
+                "本机和对方视频画面均已刷新到显示表面"
+            isLocal -> "本机预览已刷新到显示表面，正在等待对方画面"
+            else -> "对方画面已刷新到显示表面，正在等待本机预览"
+        }
+        publishState(message)
     }
 
     private fun publishState(message: String) {
@@ -923,10 +949,12 @@ internal fun P2pCallScreen(
                                     track = remoteTrack,
                                     eglContext = activeClient.eglContext,
                                     mirror = false,
+                                    isLocal = false,
                                     modifier = Modifier.fillMaxSize(),
                                     onRendererState = { remoteRendererState = it },
+                                    onFrameActuallyDisplayed = { activeClient.markRendererDisplayed(isLocal = false) },
                                     onFirstFrameRendered = {
-                                        connectionState = "对方视频画面已显示"
+                                        connectionState = "对方视频首帧已完成 EGL 绘制，正在确认显示表面"
                                     }
                                 )
                             } else {
@@ -938,13 +966,15 @@ internal fun P2pCallScreen(
                             if (local != null) {
                                 Box(Modifier.align(Alignment.TopEnd).size(width = 112.dp, height = 156.dp).background(Color(0xFF252B31), RoundedCornerShape(14.dp))) {
                                     WebRtcVideoSurface(
-                                        local,
-                                        activeClient.eglContext,
+                                        track = local,
+                                        eglContext = activeClient.eglContext,
                                         mirror = true,
+                                        isLocal = true,
                                         modifier = Modifier.fillMaxSize(),
                                         onRendererState = { localRendererState = it },
+                                        onFrameActuallyDisplayed = { activeClient.markRendererDisplayed(isLocal = true) },
                                         onFirstFrameRendered = {
-                                            connectionState = "本机视频画面已显示"
+                                            connectionState = "本机摄像头首帧已完成 EGL 绘制，正在确认显示表面"
                                         }
                                     )
                                 }
@@ -993,32 +1023,67 @@ private fun WebRtcVideoSurface(
     track: VideoTrack?,
     eglContext: EglBase.Context,
     mirror: Boolean,
+    isLocal: Boolean,
     modifier: Modifier = Modifier,
     onFirstFrameRendered: (() -> Unit)? = null,
-    onRendererState: ((String) -> Unit)? = null
+    onRendererState: ((String) -> Unit)? = null,
+    onFrameActuallyDisplayed: (() -> Unit)? = null
 ) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val latestFirstFrameCallback = rememberUpdatedState(onFirstFrameRendered)
     val latestRendererStateCallback = rememberUpdatedState(onRendererState)
+    val latestFrameDisplayedCallback = rememberUpdatedState(onFrameActuallyDisplayed)
     var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
     val scalingType = if (mirror) RendererCommon.ScalingType.SCALE_ASPECT_FIT
         else RendererCommon.ScalingType.SCALE_ASPECT_FILL
 
     AndroidView(
         factory = { viewContext ->
-            TextureViewRenderer(viewContext).apply {
-                isOpaque = false
+            val surfaceFrameReported = AtomicBoolean(false)
+            object : TextureViewRenderer(viewContext) {
+                override fun onSurfaceTextureAvailable(
+                    surface: SurfaceTexture,
+                    width: Int,
+                    height: Int
+                ) {
+                    super.onSurfaceTextureAvailable(surface, width, height)
+                    mainHandler.post {
+                        latestRendererStateCallback.value?.invoke(
+                            "显示表面已就绪 ${width}×${height}"
+                        )
+                    }
+                }
+
+                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                    super.onSurfaceTextureUpdated(surface)
+                    if (surfaceFrameReported.compareAndSet(false, true)) {
+                        mainHandler.post {
+                            latestRendererStateCallback.value?.invoke(
+                                "画面已刷新到 TextureView 显示表面"
+                            )
+                            latestFrameDisplayedCallback.value?.invoke()
+                        }
+                    }
+                }
+            }.apply {
+                // Video frames are fully opaque. Keep the TextureView opaque so Android
+                // does not alpha-compose the camera frame as a translucent overlay.
+                isOpaque = true
                 init(eglContext, object : RendererCommon.RendererEvents {
                     override fun onFirstFrameRendered() {
                         mainHandler.post {
-                            latestRendererStateCallback.value?.invoke("首帧已显示")
+                            latestRendererStateCallback.value?.invoke(
+                                "EGL 已绘制首帧，等待显示表面刷新"
+                            )
                             latestFirstFrameCallback.value?.invoke()
                         }
                     }
 
                     override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
                         mainHandler.post {
-                            latestRendererStateCallback.value?.invoke("已接收 ${videoWidth}×${videoHeight} 视频帧")
+                            latestRendererStateCallback.value?.invoke(
+                                "收到 ${videoWidth}×${videoHeight} 帧，正在渲染"
+                            )
                         }
                     }
                 })
@@ -1028,6 +1093,7 @@ private fun WebRtcVideoSurface(
             }
         },
         update = { view ->
+            view.isOpaque = true
             view.setMirror(mirror)
             view.setScalingType(scalingType)
         },
@@ -1038,6 +1104,7 @@ private fun WebRtcVideoSurface(
         val currentTrack = track
         val currentRenderer = renderer
         if (currentTrack != null && currentRenderer != null) {
+            currentTrack.setEnabled(true)
             currentTrack.addSink(currentRenderer)
             latestRendererStateCallback.value?.invoke("渲染器已连接视频轨道")
         }
