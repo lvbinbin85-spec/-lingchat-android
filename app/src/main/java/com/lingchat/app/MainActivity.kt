@@ -7638,7 +7638,7 @@ private fun BottomNavigationBar(selected: MainTab, onSelect: (MainTab) -> Unit) 
 }
 
 private object AvatarBitmapCache {
-    private const val MAX_DISK_CACHE_BYTES = 48L * 1024L * 1024L
+    private const val MAX_DISK_CACHE_BYTES = 64L * 1024L * 1024L
 
     private val maxCacheKb = ((Runtime.getRuntime().maxMemory() / 1024L) / 12L)
         .coerceIn(4L * 1024L, 24L * 1024L)
