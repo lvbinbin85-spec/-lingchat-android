@@ -402,6 +402,7 @@ internal class AppUpdateDownloadWorker(
         if (completed.isFile) {
             try {
                 AppUpdateManager.verify(applicationContext, completed, release)
+                partial.delete()
                 return@withContext Result.success(workDataOf(KEY_APK_PATH to completed.absolutePath))
             } catch (_: Exception) {
                 completed.delete()
@@ -422,7 +423,12 @@ internal class AppUpdateDownloadWorker(
                     ?.substringAfterLast('/')
                     ?.toLongOrNull()
                 if (existingBytes > 0L && expectedTotal == existingBytes) {
-                    AppUpdateManager.verify(applicationContext, partial, release)
+                    try {
+                        AppUpdateManager.verify(applicationContext, partial, release)
+                    } catch (error: Exception) {
+                        partial.delete()
+                        throw error
+                    }
                     if (completed.exists()) completed.delete()
                     if (!partial.renameTo(completed)) throw IOException("无法保存下载完成的安装包")
                     return@withContext Result.success(workDataOf(KEY_APK_PATH to completed.absolutePath))
@@ -448,7 +454,7 @@ internal class AppUpdateDownloadWorker(
                 ?.substringAfter("bytes ", "")
                 ?.substringBefore('-')
                 ?.toLongOrNull()
-            if (append && rangeStart != existingBytes) {
+            if (response.code == 206 && rangeStart != offset) {
                 partial.delete()
                 return@withContext Result.retry()
             }
@@ -614,6 +620,9 @@ internal class AppUpdateInstallStatusReceiver : BroadcastReceiver() {
         }
         prefs.edit().putString(KEY_LAST_INSTALL_RESULT, result).apply()
         if (status == PackageInstaller.STATUS_SUCCESS) {
+            File(context.filesDir, "app-updates").listFiles()
+                ?.filter { it.name.startsWith("xiaxiaoji-") && (it.name.endsWith(".apk") || it.name.endsWith(".apk.part")) }
+                ?.forEach { it.delete() }
             File(context.filesDir, "app-updates/xiaxiaoji-update.apk").delete()
             File(context.filesDir, "app-updates/xiaxiaoji-update.apk.part").delete()
         }
