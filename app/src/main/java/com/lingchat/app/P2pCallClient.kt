@@ -63,7 +63,7 @@ import livekit.org.webrtc.StatsObserver
 import livekit.org.webrtc.StatsReport
 import livekit.org.webrtc.SdpObserver
 import livekit.org.webrtc.SessionDescription
-import io.livekit.android.renderer.SurfaceViewRenderer
+import io.livekit.android.renderer.TextureViewRenderer
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.SurfaceTextureHelper
 import livekit.org.webrtc.VideoFrame
@@ -1000,13 +1000,14 @@ private fun WebRtcVideoSurface(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val latestFirstFrameCallback = rememberUpdatedState(onFirstFrameRendered)
     val latestRendererStateCallback = rememberUpdatedState(onRendererState)
-    var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
     val scalingType = if (mirror) RendererCommon.ScalingType.SCALE_ASPECT_FIT
         else RendererCommon.ScalingType.SCALE_ASPECT_FILL
 
     AndroidView(
         factory = { viewContext ->
-            SurfaceViewRenderer(viewContext).apply {
+            TextureViewRenderer(viewContext).apply {
+                isOpaque = false
                 init(eglContext, object : RendererCommon.RendererEvents {
                     override fun onFirstFrameRendered() {
                         mainHandler.post {
@@ -1021,15 +1022,12 @@ private fun WebRtcVideoSurface(
                         }
                     }
                 })
-                setEnableHardwareScaler(true)
-                setZOrderMediaOverlay(mirror)
                 setMirror(mirror)
                 setScalingType(scalingType)
                 renderer = this
             }
         },
         update = { view ->
-            view.setZOrderMediaOverlay(mirror)
             view.setMirror(mirror)
             view.setScalingType(scalingType)
         },

@@ -14,6 +14,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
+        android:hardwareAccelerated="true"
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
         android:label="夏小集"
@@ -36,6 +37,7 @@
             android:foregroundServiceType="microphone|camera" />
         <activity
             android:name=".MainActivity"
+            android:hardwareAccelerated="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
