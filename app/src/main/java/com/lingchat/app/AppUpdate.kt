@@ -803,7 +803,7 @@ internal fun AppUpdateSettingsSection() {
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val workManager = remember { WorkManager.getInstance(context) }
-    val installed = remember { AppUpdateManager.installedVersion(context) }
+    var installed by remember { mutableStateOf(AppUpdateManager.installedVersion(context)) }
     var release by remember { mutableStateOf<AppRelease?>(null) }
     var checking by remember { mutableStateOf(false) }
     var workInfo by remember { mutableStateOf<WorkInfo?>(null) }
@@ -818,26 +818,48 @@ internal fun AppUpdateSettingsSection() {
     }
 
     fun check() {
+        if (checking) return
         scope.launch {
             checking = true
             notice = "正在检查夏小集公开版本…"
             try {
+                // Always read PackageManager instead of trusting a value captured
+                // when this Compose section was first created. The installer may
+                // replace the APK while the current task and composition survive.
+                val installedBeforeCheck = withContext(Dispatchers.IO) {
+                    AppUpdateManager.installedVersion(context)
+                }
+                installed = installedBeforeCheck
+
                 val latest = withTimeout(6_000L) { AppUpdateManager.checkLatest(context) }
+
+                // Re-read after the network request as well: installation may have
+                // completed while the manifest was being fetched.
+                val actualInstalled = withContext(Dispatchers.IO) {
+                    AppUpdateManager.installedVersion(context)
+                }
+                installed = actualInstalled
                 release = latest
-                downloadedFile = latest?.let { candidate ->
+
+                val hasNewerRelease = latest != null &&
+                    AppUpdatePolicy.isNewer(actualInstalled.versionCode, latest.versionCode)
+                downloadedFile = if (hasNewerRelease && latest != null) {
                     withContext(Dispatchers.IO) {
-                        val file = AppUpdateManager.completedFile(context, candidate)
+                        val file = AppUpdateManager.completedFile(context, latest)
                         file.takeIf {
                             it.isFile && runCatching {
-                                AppUpdateManager.verify(context, it, candidate)
+                                AppUpdateManager.verify(context, it, latest)
                             }.isSuccess
                         }
                     }
+                } else {
+                    null
                 }
+
                 notice = when {
                     latest == null -> "暂未找到可安装的公开正式版"
-                    !AppUpdatePolicy.isNewer(installed.versionCode, latest.versionCode) -> "当前设备已是官方最新版"
-                    AppUpdatePolicy.requiresMandatoryUpdate(installed.versionCode, latest.minSupportedVersionCode) -> "当前版本已停止支持，必须更新"
+                    !hasNewerRelease -> "当前设备已是官方最新版"
+                    AppUpdatePolicy.requiresMandatoryUpdate(actualInstalled.versionCode, latest.minSupportedVersionCode) -> "当前版本已停止支持，必须更新"
                     else -> "发现官方新版本，可直接在夏小集内下载和安装"
                 }
             } catch (error: TimeoutCancellationException) {
@@ -914,7 +936,25 @@ internal fun AppUpdateSettingsSection() {
                 installAllowed = AppUpdateManager.hasInstallPermission(context)
                 lastInstallResult = context.getSharedPreferences(AppUpdateInstallStatusActivity.PREFS, Context.MODE_PRIVATE)
                     .getString(AppUpdateInstallStatusActivity.KEY_LAST_INSTALL_RESULT, null)
-                if (lastInstallResult == "安装成功") downloadedFile = null
+
+                val actualInstalled = runCatching {
+                    AppUpdateManager.installedVersion(context)
+                }.getOrNull()
+                val installedVersionChanged = actualInstalled != null &&
+                    actualInstalled.versionCode != installed.versionCode
+                if (actualInstalled != null) installed = actualInstalled
+
+                // Returning from PackageInstaller (or Settings) must not leave the
+                // previous version's release/download state on screen.
+                if (installedVersionChanged || lastInstallResult == "安装成功") {
+                    release = null
+                    downloadedFile = null
+                    workInfo = null
+                }
+
+                // Re-check on every foreground return so this device catches the
+                // newest public manifest without requiring a sign-out or reinstall.
+                check()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
