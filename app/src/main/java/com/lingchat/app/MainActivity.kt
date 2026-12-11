@@ -578,6 +578,8 @@ private fun XiaXiaoJiApp() {
     }
     var showGroupSettings by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
+    var novelSelectedBookId by remember { mutableStateOf<String?>(null) }
+    var novelSelectedChapterNumber by remember { mutableStateOf(1) }
     var returnToProfileAfterQr by remember { mutableStateOf(false) }
     var startupUpdate by remember { mutableStateOf<AppRelease?>(null) }
     val signedIn = activeAccount
@@ -1345,6 +1347,9 @@ private fun XiaXiaoJiApp() {
                 activeAccount = updated
             }
         )
+        detailTitle == "小说" -> NovelHomeScreen(session = signedIn, onBack = { detailTitle = null }, onOpenBook = { bookId -> novelSelectedBookId = bookId; detailTitle = "小说详情" })
+        detailTitle == "小说详情" && novelSelectedBookId != null -> NovelDetailScreen(session = signedIn, bookId = novelSelectedBookId!!, onBack = { detailTitle = "小说" }, onRead = { n -> novelSelectedChapterNumber = n; detailTitle = "小说阅读" })
+        detailTitle == "小说阅读" && novelSelectedBookId != null -> NovelReaderScreen(session = signedIn, bookId = novelSelectedBookId!!, chapterNumber = novelSelectedChapterNumber, onBack = { detailTitle = "小说详情" }, onChapterChange = { novelSelectedChapterNumber = it })
         detailTitle == "AI助手" -> AssistantScreen(session = signedIn, initialPrompt = aiPrefill, onPromptConsumed = { aiPrefill = "" })
         detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, session = signedIn, onBack = { detailTitle = null })
@@ -7689,6 +7694,128 @@ private fun QrScanScreen(session: CloudSession, onBack: () -> Unit) {
 }
 
 @Composable
+
+private data class NovelBookCard(val id: String, val title: String, val author: String, val description: String, val category: String, val chapterCount: Int)
+
+@Composable
+private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBook: (String) -> Unit) {
+    var books by remember { mutableStateOf<List<NovelBookCard>>(emptyList()) }
+    var query by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    suspend fun load() {
+        loading = true
+        try {
+            val path = "/v1/novels?limit=40" +
+                (if (query.isBlank()) "" else "&q=" + java.net.URLEncoder.encode(query.trim(), "UTF-8")) +
+                (if (category.isBlank()) "" else "&category=" + java.net.URLEncoder.encode(category, "UTF-8"))
+            val response = cloudRequest(path, session.accessToken)
+            val array = response.optJSONArray("books") ?: JSONArray()
+            books = buildList {
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    add(NovelBookCard(item.optString("id"), item.optString("title"), item.optString("author"), item.optString("description"), item.optString("category"), item.optInt("chapterCount")))
+                }
+            }
+            notice = if (books.isEmpty()) "正版内容合作正在洽谈，原创书库也在筹备中。签约和内容审核完成后，这里会展示真实作品。" else null
+        } catch (e: Exception) { notice = e.message ?: "小说书库加载失败" }
+        finally { loading = false }
+    }
+    LaunchedEffect(session.userId) { load() }
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar("小说", showBack = true, onBack = onBack)
+        OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), placeholder = { Text("搜索书名或作者") }, singleLine = true, trailingIcon = {
+            TextButton(onClick = { scope.launch { load() } }) { Text("搜索") }
+        })
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("全部", "玄幻", "仙侠", "都市", "言情", "悬疑", "科幻").forEach { label ->
+                FilterChip(selected = (if (label == "全部") category.isBlank() else category == label), onClick = {
+                    category = if (label == "全部") "" else label; scope.launch { load() }
+                }, label = { Text(label) })
+            }
+        }
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+        if (notice != null) Text(notice!!, color = Sub, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(24.dp))
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(books, key = { it.id }) { book ->
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(White).clickable { onOpenBook(book.id) }.padding(14.dp)) {
+                    Text(book.title, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text(book.author + " · " + book.category + " · " + book.chapterCount + "章", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                    if (book.description.isNotBlank()) Text(book.description, color = Sub, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NovelDetailScreen(session: CloudSession, bookId: String, onBack: () -> Unit, onRead: (Int) -> Unit) {
+    var title by remember { mutableStateOf("小说详情") }
+    var author by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var chapters by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(bookId) {
+        try {
+            val detail = cloudRequest("/v1/novels/" + bookId, session.accessToken).getJSONObject("book")
+            title = detail.optString("title"); author = detail.optString("author"); description = detail.optString("description")
+            val list = cloudRequest("/v1/novels/" + bookId + "/chapters", session.accessToken).optJSONArray("chapters") ?: JSONArray()
+            chapters = buildList { for (i in 0 until list.length()) { val c = list.optJSONObject(i) ?: continue; add(c.optInt("chapterNumber") to c.optString("title")) } }
+        } catch (e: Exception) { notice = e.message ?: "加载小说详情失败" } finally { loading = false }
+    }
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        TopBar(title, showBack = true, onBack = onBack)
+        Column(Modifier.fillMaxWidth().background(White).padding(18.dp)) {
+            Text(title, color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(author, color = Sub, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            Text(description, color = Ink, fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
+            Button(onClick = { scope.launch { runCatching { cloudRequest("/v1/novels/" + bookId + "/shelf", session.accessToken, "POST", JSONObject()) }.onSuccess { notice = "已加入书架" }.onFailure { notice = it.message } } }) { Text("加入书架") }
+        }
+        Text("目录", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(16.dp))
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (notice != null) Text(notice!!, color = Sub, modifier = Modifier.padding(horizontal = 16.dp))
+        LazyColumn { items(chapters) { chapter ->
+            Row(Modifier.fillMaxWidth().clickable { onRead(chapter.first) }.padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("第" + chapter.first + "章  " + chapter.second, color = Ink, modifier = Modifier.weight(1f)); Text("›", color = Sub)
+            }; HorizontalDivider(color = Line)
+        } }
+    }
+}
+
+@Composable
+private fun NovelReaderScreen(session: CloudSession, bookId: String, chapterNumber: Int, onBack: () -> Unit, onChapterChange: (Int) -> Unit) {
+    var title by remember(chapterNumber) { mutableStateOf("正在加载章节…") }
+    var content by remember(chapterNumber) { mutableStateOf("") }
+    var error by remember(chapterNumber) { mutableStateOf<String?>(null) }
+    LaunchedEffect(bookId, chapterNumber) {
+        try {
+            val chapter = cloudRequest("/v1/novels/" + bookId + "/chapters/" + chapterNumber, session.accessToken).getJSONObject("chapter")
+            title = chapter.optString("title"); content = chapter.optString("content")
+            cloudRequest("/v1/novels/" + bookId + "/progress", session.accessToken, "PUT", JSONObject().put("chapterId", chapter.optString("id")).put("chapterNumber", chapterNumber).put("paragraphIndex", 0))
+        } catch (e: Exception) { error = e.message ?: "章节加载失败" }
+    }
+    Column(Modifier.fillMaxSize().background(Color(0xFFF4F0E8))) {
+        Row(Modifier.fillMaxWidth().background(Color(0xFFEAE4D8)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("‹ 返回", color = Color(0xFF34312C), modifier = Modifier.clickable { onBack() })
+            Text(title, color = Color(0xFF34312C), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+            Text("目录", color = Color(0xFF34312C), modifier = Modifier.clickable { onBack() })
+        }
+        if (error != null) Text(error!!, color = Color.Red, modifier = Modifier.padding(20.dp))
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 22.dp)) {
+            Text(title, color = Color(0xFF28251F), fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 20.dp))
+            Text(content, color = Color(0xFF302D27), fontSize = 18.sp, lineHeight = 32.sp)
+        }
+        Row(Modifier.fillMaxWidth().background(Color(0xFFEAE4D8)).padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = { if (chapterNumber > 1) onChapterChange(chapterNumber - 1) }) { Text("上一章") }
+            TextButton(onClick = { onChapterChange(chapterNumber + 1) }) { Text("下一章") }
+        }
+    }
+}
+
 private fun SimpleDetailScreen(title: String, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(AppBg)) {
         TopBar(title, showBack = true, onBack = onBack)
