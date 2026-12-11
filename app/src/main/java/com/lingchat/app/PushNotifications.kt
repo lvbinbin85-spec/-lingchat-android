@@ -160,9 +160,8 @@ object PushNotifications {
 
     fun areMessageNotificationsEnabled(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
-        // Account preferences are partitioned by the stable server user ID.
-        // Reading the identifier here selected a different key than SettingsScreen.
-        val userId = prefs.getString("cloud_user_id", null) ?: return true
+        // Session identity is encrypted at rest; use the shared Keystore-backed reader.
+        val userId = CloudSessionVault.readUserId(context) ?: return true
         return runCatching {
             val digest = MessageDigest.getInstance("SHA-256").digest(userId.toByteArray(Charsets.UTF_8))
             val prefix = "account_" + digest.take(8).joinToString("") { "%02x".format(it) }
@@ -179,7 +178,7 @@ object PushNotifications {
     fun onNewToken(context: Context, token: String) {
         val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
         prefs.edit().putString(PUSH_TOKEN_KEY, token).apply()
-        val accessToken = prefs.getString("cloud_access_token", null) ?: return
+        val accessToken = CloudSessionVault.readAccessToken(context) ?: return
         sendDeviceRequest(context, accessToken, token, "POST", null)
     }
 
@@ -264,8 +263,7 @@ object PushNotifications {
     ) {
         deviceRegistrationExecutor.execute {
             if (method == "POST") {
-                val currentAccessToken = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
-                    .getString("cloud_access_token", null)
+                val currentAccessToken = CloudSessionVault.readAccessToken(context)
                 if (currentAccessToken != accessToken) {
                     onResult?.let { callback ->
                         Handler(Looper.getMainLooper()).post {
@@ -390,8 +388,7 @@ class XiaXiaoJiMessagingService : FirebaseMessagingService() {
     // FCM payloads are only wake-up hints. Confirm the invitation against the
     // authenticated API before showing caller-supplied details to the user.
     private fun fetchValidatedIncomingCall(callId: String, conversationId: String): JSONObject? {
-        val accessToken = getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
-            .getString("cloud_access_token", null) ?: return null
+        val accessToken = CloudSessionVault.readAccessToken(this) ?: return null
         return runCatching {
             val connection = (URL("$PUSH_API_BASE/v1/calls/incoming").openConnection() as HttpURLConnection)
             try {
