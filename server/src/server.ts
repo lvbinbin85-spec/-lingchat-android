@@ -3263,6 +3263,10 @@ const licensedNovelInputSchema = z.object({
   rightsTerritory: z.string().trim().min(2).max(8).default("CN"),
   rightsStartAt: z.string().datetime(),
   rightsEndAt: z.string().datetime().optional().nullable()
+}).superRefine((value, context) => {
+  if (value.rightsEndAt && new Date(value.rightsEndAt) <= new Date(value.rightsStartAt)) {
+    context.addIssue({ code: "custom", path: ["rightsEndAt"], message: "授权结束时间必须晚于开始时间。" });
+  }
 });
 const novelChapterInputSchema = z.object({
   chapterNumber: z.number().int().positive(),
@@ -3293,7 +3297,7 @@ app.get("/v1/novels", async (request, reply) => {
   const query = z.object({
     q: z.string().trim().max(100).optional(),
     category: z.string().trim().max(40).optional(),
-    shelf: z.coerce.boolean().optional(),
+    shelf: z.enum(["true", "false"]).optional().transform((value) => value === "true"),
     limit: z.coerce.number().int().min(1).max(50).default(30),
     cursor: z.string().cuid().optional()
   }).safeParse(request.query);
@@ -3311,7 +3315,7 @@ app.get("/v1/novels", async (request, reply) => {
     orderBy: [{ sortWeight: "desc" }, { updatedAt: "desc" }],
     include: { _count: { select: { chapters: { where: { isPublished: true } } } },
       shelfItems: { where: { userId }, select: { id: true } },
-      readingProgress: { where: { userId }, select: { chapterNumber: true, updatedAt: true }, take: 1 } }
+      readingProgress: { where: { userId }, orderBy: { updatedAt: "desc" }, select: { chapterNumber: true, updatedAt: true }, take: 1 } }
   });
   const hasMore = books.length > limit;
   const items = books.slice(0, limit).map(({ shelfItems, readingProgress, _count, ...book }) => ({
@@ -3366,7 +3370,7 @@ app.post("/v1/novels/:bookId/shelf", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const { bookId } = request.params as { bookId: string };
-  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true }, select: { id: true } });
+  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true, ...activeNovelRightsFilter() }, select: { id: true } });
   if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND" });
   const item = await prisma.novelShelfItem.upsert({ where: { userId_bookId: { userId, bookId } }, create: { userId, bookId }, update: {} });
   return reply.code(201).send({ item });
@@ -3386,7 +3390,7 @@ app.put("/v1/novels/:bookId/progress", async (request, reply) => {
   const { bookId } = request.params as { bookId: string };
   const parsed = novelProgressSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_PROGRESS" });
-  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true }, select: { id: true } });
+  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true, ...activeNovelRightsFilter() }, select: { id: true } });
   if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND" });
   if (parsed.data.chapterId) {
     const chapter = await prisma.novelChapter.findFirst({ where: { id: parsed.data.chapterId, bookId, isPublished: true }, select: { id: true } });
@@ -3470,8 +3474,11 @@ app.post("/v1/admin/novels/:bookId/publish", async (request, reply) => {
     return reply.code(403).send({ error: "NOVEL_ADMIN_FORBIDDEN" });
   }
   const { bookId } = request.params as { bookId: string };
-  const book = await prisma.novelBook.findUnique({ where: { id: bookId }, select: { id: true } });
-  if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND" });
+  const book = await prisma.novelBook.findFirst({
+    where: { id: bookId, ...activeNovelRightsFilter() },
+    select: { id: true }
+  });
+  if (!book) return reply.code(409).send({ error: "NOVEL_RIGHTS_NOT_ACTIVE", message: "版权归属或授权期限未通过核验，暂不能上架。" });
   const publishedCount = await prisma.novelChapter.count({ where: { bookId, isPublished: true } });
   if (publishedCount === 0) return reply.code(409).send({ error: "NO_PUBLISHED_CHAPTERS", message: "至少发布一个章节后才能上架。" });
   const updated = await prisma.novelBook.update({ where: { id: bookId }, data: { isPublished: true } });
