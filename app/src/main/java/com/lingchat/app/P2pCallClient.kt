@@ -1118,7 +1118,9 @@ private fun P2pVideoCallSurface(
                     val frameHeight = frame.buffer.height
                     mainHandler.post {
                         stateCallback.value(
-                            "$label 渲染器已收到首帧 " + frameWidth + "×" + frameHeight + "；SurfaceTexture=" + isAvailable + "；视图=" + this.width + "×" + this.height + "；可见=" + isShown
+                            "$label 渲染器已收到首帧 " + frameWidth + "×" + frameHeight +
+                                "；SurfaceTexture=" + isAvailable + "；视图=" + this.width + "×" + this.height +
+                                "；可见=" + isShown + "；透明度=" + alpha
                         )
                     }
                 }
@@ -1188,10 +1190,12 @@ private fun P2pVideoCallSurface(
                 val remote = createRenderer(viewContext, isLocal = false)
                 val local = createRenderer(viewContext, isLocal = true).apply {
                     elevation = 4f * density
-                    // Keep the TextureView attached and its EGL surface alive before
-                    // the camera track arrives; alpha hides the empty preview only.
+                    // Keep the preview surface visible and composited from creation.
+                    // A fully transparent TextureView can receive camera frames while
+                    // its texture is not presented by some Android GPU pipelines.
                     visibility = View.VISIBLE
-                    alpha = 0f
+                    alpha = 1f
+                    setFpsReduction(Float.POSITIVE_INFINITY)
                 }
 
                 // Both TextureViewRenderers now live in the same native ViewGroup.
@@ -1231,7 +1235,10 @@ private fun P2pVideoCallSurface(
                 previousLocalTrack?.removeSink(local)
                 if (localTrack != null) {
                     localTrack.addSink(local)
-                    latestLocalState.value("本机摄像头轨道已同步绑定到预览渲染器")
+                    local.setFpsReduction(Float.POSITIVE_INFINITY)
+                    local.requestLayout()
+                    local.invalidate()
+                    latestLocalState.value("本机摄像头轨道已同步绑定到预览渲染器；已请求刷新 EGL 预览表面")
                 }
                 local.tag = localTrack
             }
@@ -1246,11 +1253,13 @@ private fun P2pVideoCallSurface(
                 // Never use GONE for this TextureView: its SurfaceTexture must
                 // be available before the local camera frames start arriving.
                 visibility = View.VISIBLE
-                alpha = if (localTrack != null) 1f else 0f
+                alpha = 1f
                 isOpaque = true
                 setMirror(true)
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
-                setFpsReduction(Float.POSITIVE_INFINITY)
+                disableFpsReduction()
+                requestLayout()
+                invalidate()
             }
             local?.bringToFront()
         },
