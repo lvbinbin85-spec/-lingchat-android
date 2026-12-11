@@ -1613,7 +1613,7 @@ private const val API_BASE_URL = "https://xiaxiaoji-api-difc.onrender.com"
  * stored by Android Keystore. The encrypted value can be backed up as ordinary
  * app data, but it cannot be decrypted without the original device key.
  */
-private object CloudSessionVault {
+internal object CloudSessionVault {
     private const val PREF_KEY = "cloud_session_encrypted_v1"
     private const val KEY_ALIAS = "com.lingchat.app.cloud-session.v1"
     private const val LEGACY_TOKEN_KEY = "cloud_access_token"
@@ -1679,6 +1679,18 @@ private object CloudSessionVault {
 
     fun preferenceKey(): String = PREF_KEY
     fun legacyPreferenceKeys(): List<String> = legacyKeys
+
+    private fun readSession(context: Context): CloudSession? {
+        val prefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
+        val encrypted = prefs.getString(PREF_KEY, null) ?: return null
+        return decrypt(encrypted)?.let(::parseCloudSession)
+    }
+
+    fun readAccessToken(context: Context): String? =
+        readSession(context)?.accessToken
+
+    fun readUserId(context: Context): String? =
+        readSession(context)?.userId
 }
 
 private fun cloudSessionJson(session: CloudSession): String =
@@ -1718,12 +1730,9 @@ private fun loadCloudSession(prefs: android.content.SharedPreferences): CloudSes
         if (session != null) return session
         // If the hardware-backed key is unavailable or the payload is damaged,
         // fail closed instead of silently keeping an unusable bearer token.
-        prefs.edit()
-            .remove(CloudSessionVault.preferenceKey())
-            .apply {
-                CloudSessionVault.legacyPreferenceKeys().forEach(::remove)
-            }
-            .commit()
+        val editor = prefs.edit().remove(CloudSessionVault.preferenceKey())
+        CloudSessionVault.legacyPreferenceKeys().forEach { editor.remove(it) }
+        editor.commit()
         return null
     }
 
