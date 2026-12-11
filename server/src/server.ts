@@ -3496,8 +3496,16 @@ app.post("/v1/admin/novels/:bookId/publish", async (request, reply) => {
     return reply.code(403).send({ error: "NOVEL_ADMIN_FORBIDDEN" });
   }
   const { bookId } = request.params as { bookId: string };
+  // Admin publishing may publish owned/original works or currently licensed works.
+  // Public catalog exposure remains restricted by activeNovelRightsFilter() below.
   const book = await prisma.novelBook.findFirst({
-    where: { id: bookId, ...activeNovelRightsFilter() },
+    where: {
+      id: bookId,
+      OR: [
+        { rightsStatus: "OWNED" },
+        activeNovelRightsFilter()
+      ]
+    },
     select: { id: true }
   });
   if (!book) return reply.code(409).send({ error: "NOVEL_RIGHTS_NOT_ACTIVE", message: "版权归属或授权期限未通过核验，暂不能上架。" });
