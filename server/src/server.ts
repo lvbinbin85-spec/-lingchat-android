@@ -3300,7 +3300,7 @@ app.get("/v1/novel-sources", async (request, reply) => {
     { id: "fanqie", name: "番茄小说", order: 2 },
     { id: "qidian", name: "起点读书", order: 3 },
     { id: "baidu", name: "百度阅读", order: 4 },
-    { id: "盐言故事", name: "盐言故事", order: 5 }
+    { id: "yanyan", name: "盐言故事", order: 5 }
   ];
   return {
     readingMode: "IN_APP_ONLY",
