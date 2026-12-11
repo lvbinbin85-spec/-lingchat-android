@@ -7694,8 +7694,6 @@ private fun QrScanScreen(session: CloudSession, onBack: () -> Unit) {
     }
 }
 
-@Composable
-
 private data class NovelBookCard(val id: String, val title: String, val author: String, val description: String, val category: String, val chapterCount: Int)
 
 @Composable
@@ -7817,6 +7815,7 @@ private fun NovelReaderScreen(session: CloudSession, bookId: String, chapterNumb
     }
 }
 
+@Composable
 private fun SimpleDetailScreen(title: String, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(AppBg)) {
         TopBar(title, showBack = true, onBack = onBack)
