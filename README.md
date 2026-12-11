@@ -1,36 +1,56 @@
 # 夏小集（Xia Xiao Ji）
 
-夏小集是一款面向 Android 的社交通讯应用，方向为成熟即时通讯体验、丰富社交空间与 AI 助手融合。
+夏小集是 Android 社交通讯应用，定位为即时通讯、社交空间与 AI 助手融合。品牌口号：**不求满世界相识，只愿一颗真心相知。**
 
-## 当前工程状态
+## 当前发布状态
 
-- Android 原生客户端：Kotlin + Jetpack Compose + Material 3。
-- 本机交互版：会话、文字聊天、朋友圈发布/点赞/评论、本机账号注册登录和本机数据保存。
-- 独立云端服务：Node.js 22 + Fastify + PostgreSQL + Prisma + JWT + WebSocket。
-- 服务端已通过 GitHub Actions 的 PostgreSQL 数据库迁移、双用户注册、好友申请、会话创建、REST 消息收发、WebSocket 双客户端实时投递和 Docker 镜像构建测试。
-- Render Blueprint 已放入仓库，但服务尚未部署到公网；Android 客户端也尚未接入线上 API。
+- 当前公开 Android 正式版：**0.9.53（versionCode 72）**。
+- 包名：com.lingchat.app；最低系统版本以 app/build.gradle.kts 为准。
+- 正式 APK 和更新清单通过 GitHub Release 发布；正式发布流水线会校验 APK 签名、SHA-256、包名、版本码及 Firebase Android 配置。
+- Android 源码当前工作分支：feature/one-to-one-only。
+- 生产 API：Render 服务 xiaxiaoji-api-difc，地址 https://xiaxiaoji-api-difc.onrender.com。
+- 数据库：Neon PostgreSQL 项目 xiaxiaoji-db，AWS Singapore 区域。
+- 最近一次已核实的 Render 部署为 eccb309175ed233db24b494f5f9ee4446a8a9a94；其后端 server/src/server.ts 与当前分支相同。Render 当前为 Free 单实例，不提供高可用承诺。
 
-## 产品目标
+## 已实现的主要能力
 
-- 通讯：账号、好友、单聊、群聊、文字/图片/语音/文件消息、通知。
-- 社交：动态/空间、兴趣内容、个人主页与个性化。
-- AI：独立 AI 助手及聊天辅助能力。
-- 服务：钱包、收付款等真实资金能力须由合规支付合作方提供，并完成地区审核。
-- 通话（当前优先且唯一开发范围）：两个已互加好友之间的一对一语音/视频通话；好友数量不限，每次通话严格两人。当前不开发三人或多人通话。普通群聊消息功能不受影响。
+- 云端账号注册/登录、个人资料、用户搜索、好友申请与好友管理。
+- 单聊和群聊、消息历史、文字/图片/视频/语音/文件消息、消息搜索、已读状态、撤回和个人删除。
+- WebSocket 实时消息同步与断线重连；FCM 消息和来电推送的客户端/服务端代码已接入。
+- 动态、点赞、评论、个人收藏和个人主页。
+- 一对一语音/视频通话代码、持久化通话记录、P2P WebRTC 信令、ICE 配置和可选的 Cloudflare TURN/SFU 路径。
+- 私有 S3 兼容媒体存储、受鉴权的上传/下载接口。
+- AI 问答、总结/翻译/智能回复、AI 图片生成和可选 AI 视频任务接口。
+- 小说书架、阅读进度及站内阅读页面；目前七猫入口打开七猫中文网官方免费筛选网页，不等于七猫免费小说 App 的完整书库。
 
-## 一对一通话开发原则
+## 明确尚未完成或有限制的能力
 
-- 从每个好友的单独聊天窗口发起独立语音或视频通话。
-- 先完成呼叫/接听/拒绝/取消/挂断、跨网络连接、TURN 中继、断线恢复和后台来电。
-- 中国移动、中国联通、中国电信、中国广电及 Wi-Fi 纳入真实设备验收；未实测不宣称可用。
-- 详细实施和验收要求见 `docs/ONE_TO_ONE_CALL_PLAN.md`。
+- **账号验证**：注册支持账号标识和密码，但目前没有短信验证码、邮箱验证码或手机号/邮箱所有权验证；账号标识不能视为已核验身份。
+- **端到端加密**：目前没有端到端加密协议；服务端为实现消息同步而处理消息内容。不要把普通 TLS/数据库安全称为端到端加密。
+- **支付/钱包**：真实钱包、转账、收付款和支付渠道未接入；旧钱包表已按迁移移除。
+- **群组通话/屏幕共享**：产品页面中部分入口仍为占位或未接入完整服务；当前通话开发范围是好友之间的一对一语音/视频通话。
+- **跨网通话**：P2P 可使用 STUN；Cloudflare TURN 依赖运行时密钥和最近一次健康的流量监控，监控不健康时会安全回退到 STUN。受限网络仍可能无法直连。不能只凭 APK 编译通过宣称所有运营商网络可用。
+- **推送送达**：每台 Android 设备必须在自己的安装实例中登录并成功登记 FCM token。数据库审计时只看到 1 个已登记 Android token；这不是两台手机均已验收的证据。
+- **小说版权**：数据库没有可公开展示的授权书目；不抓取、不破解、不解锁 VIP。七猫中文网免费网页与七猫免费小说 App 不是同一书库。
+- **运营可靠性**：Render Free 单实例可能冷启动/重启；当前 WebSocket 连接和部分通话活动状态包含进程内状态，不是多实例高可用架构。
+- **真机验收**：编译、单元测试、Lint 和签名成功不等于完成双手机摄像头/麦克风、后台推送、相册保存或各运营商实测。
 
-## 构建与部署
+## 技术栈
 
-- Android APK：向 main 分支提交代码后，GitHub Actions 自动构建 Debug APK。
-- Backend CI：检查 Prisma schema、生成客户端、TypeScript 编译、PostgreSQL 迁移、REST/WebSocket 冒烟测试和 Docker 构建。
-- 部署步骤见 docs/DEPLOYMENT.md；API 接口约定见 docs/API_CONTRACT.md。
+- Android：Kotlin、Jetpack Compose、Material 3、AndroidX、WebRTC/LiveKit、Firebase Messaging。
+- Backend：Node.js 22、Fastify、TypeScript、JWT、bcryptjs、Zod、WebSocket。
+- Data：PostgreSQL 16、Prisma 7、Neon。
+- Media：S3 兼容私有对象存储。
+- AI：当前服务端实现调用 Agnes API；Neon AI Gateway 已在项目侧启用，但当前代码不通过它发送模型请求。
 
-## 真实性说明
+## 构建、验证与部署
 
-当前 Android 登录仍是本机体验账号，手机之间尚未通过公网服务互通。后端代码已在 CI 临时数据库中测试通过，但尚未托管上线。手机号短信验证、邮箱验证、AI 模型、推送、媒体存储、语音视频、支付及正式商用安全审计仍未完成。
+- Android CI：.github/workflows/android.yml，执行编译、更新策略单元测试和 Lint；条件满足时执行发布/运行时检查。
+- 正式 APK 发布：.github/workflows/publish-app-update.yml，需要正式签名密钥和匹配的 Firebase Android 配置。
+- Backend CI：.github/workflows/backend.yml 与 .github/workflows/backend-push-validation.yml。
+- 部署说明：docs/DEPLOYMENT.md。
+- 外部服务和配置：docs/EXTERNAL_SERVICES.md。
+- API 约定：docs/API_CONTRACT.md。
+- 本轮全项目质量审计：docs/QUALITY_AUDIT_2026-12.md。
+
+**安全提示：**不要将 Render、Neon、Firebase、Agnes、S3、TURN 或发布签名的密钥写入源码、APK、Issue 或聊天记录。
