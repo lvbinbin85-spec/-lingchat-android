@@ -3251,6 +3251,19 @@ const novelBookInputSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(24)).max(12).default([]),
   isCompleted: z.boolean().default(false)
 });
+const licensedNovelInputSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  author: z.string().trim().min(1).max(80),
+  description: z.string().max(8000).default(""),
+  coverUrl: z.string().url().max(2048).optional().nullable(),
+  category: z.string().trim().min(1).max(40).default("其他"),
+  tags: z.array(z.string().trim().min(1).max(24)).max(12).default([]),
+  provider: z.string().trim().min(2).max(80),
+  providerBookId: z.string().trim().min(1).max(180),
+  rightsTerritory: z.string().trim().min(2).max(8).default("CN"),
+  rightsStartAt: z.string().datetime(),
+  rightsEndAt: z.string().datetime().optional().nullable()
+});
 const novelChapterInputSchema = z.object({
   chapterNumber: z.number().int().positive(),
   title: z.string().trim().min(1).max(200),
@@ -3262,6 +3275,17 @@ const novelProgressSchema = z.object({
   chapterNumber: z.number().int().positive(),
   paragraphIndex: z.number().int().min(0).default(0)
 });
+
+function activeNovelRightsFilter(): Prisma.NovelBookWhereInput {
+  const now = new Date();
+  return {
+    rightsStatus: { in: ["OWNED", "LICENSED"] },
+    AND: [
+      { OR: [{ rightsStartAt: null }, { rightsStartAt: { lte: now } }] },
+      { OR: [{ rightsEndAt: null }, { rightsEndAt: { gt: now } }] }
+    ]
+  };
+}
 
 app.get("/v1/novels", async (request, reply) => {
   const userId = await authenticate(request, reply);
@@ -3277,6 +3301,7 @@ app.get("/v1/novels", async (request, reply) => {
   const { q, category, shelf, limit, cursor } = query.data;
   const where: Prisma.NovelBookWhereInput = {
     isPublished: true,
+    ...activeNovelRightsFilter(),
     ...(q ? { OR: [{ title: { contains: q, mode: "insensitive" } }, { author: { contains: q, mode: "insensitive" } }] } : {}),
     ...(category ? { category } : {}),
     ...(shelf ? { shelfItems: { some: { userId } } } : {})
@@ -3301,7 +3326,7 @@ app.get("/v1/novels/:bookId", async (request, reply) => {
   if (!userId) return;
   const { bookId } = request.params as { bookId: string };
   const book = await prisma.novelBook.findFirst({
-    where: { id: bookId, isPublished: true },
+    where: { id: bookId, isPublished: true, ...activeNovelRightsFilter() },
     include: { _count: { select: { chapters: { where: { isPublished: true } } } },
       shelfItems: { where: { userId }, select: { id: true } },
       readingProgress: { where: { userId }, take: 1 } }
@@ -3315,7 +3340,7 @@ app.get("/v1/novels/:bookId/chapters", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const { bookId } = request.params as { bookId: string };
-  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true }, select: { id: true } });
+  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true, ...activeNovelRightsFilter() }, select: { id: true } });
   if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND" });
   const chapters = await prisma.novelChapter.findMany({
     where: { bookId, isPublished: true }, orderBy: { chapterNumber: "asc" },
@@ -3330,7 +3355,7 @@ app.get("/v1/novels/:bookId/chapters/:chapterNumber", async (request, reply) => 
   const params = z.object({ bookId: z.string().cuid(), chapterNumber: z.coerce.number().int().positive() }).safeParse(request.params);
   if (!params.success) return reply.code(400).send({ error: "INVALID_CHAPTER" });
   const chapter = await prisma.novelChapter.findFirst({
-    where: { bookId: params.data.bookId, chapterNumber: params.data.chapterNumber, isPublished: true, book: { isPublished: true } },
+    where: { bookId: params.data.bookId, chapterNumber: params.data.chapterNumber, isPublished: true, book: { isPublished: true, ...activeNovelRightsFilter() } },
     select: { id: true, bookId: true, chapterNumber: true, title: true, content: true, wordCount: true }
   });
   if (!chapter) return reply.code(404).send({ error: "CHAPTER_NOT_FOUND", message: "章节不存在或尚未发布。" });
@@ -3386,6 +3411,35 @@ app.post("/v1/admin/novels", async (request, reply) => {
     data: { ...parsed.data, sourceType: "ORIGINAL", rightsStatus: "OWNED", isPublished: false }
   });
   return reply.code(201).send({ book });
+});
+
+app.post("/v1/admin/novels/licensed", async (request, reply) => {
+  const adminToken = process.env.NOVEL_ADMIN_TOKEN?.trim();
+  if (!adminToken || request.headers.authorization !== `Bearer ${adminToken}`) {
+    return reply.code(403).send({ error: "NOVEL_ADMIN_FORBIDDEN" });
+  }
+  const parsed = licensedNovelInputSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_LICENSED_BOOK", details: parsed.error.flatten() });
+  const input = parsed.data;
+  const book = await prisma.novelBook.upsert({
+    where: { provider_providerBookId: { provider: input.provider, providerBookId: input.providerBookId } },
+    create: {
+      title: input.title, author: input.author, description: input.description,
+      coverUrl: input.coverUrl ?? null, category: input.category, tags: input.tags,
+      sourceType: "LICENSED", provider: input.provider, providerBookId: input.providerBookId,
+      rightsStatus: "LICENSED", rightsTerritory: input.rightsTerritory,
+      rightsStartAt: new Date(input.rightsStartAt), rightsEndAt: input.rightsEndAt ? new Date(input.rightsEndAt) : null,
+      isPublished: false
+    },
+    update: {
+      title: input.title, author: input.author, description: input.description,
+      coverUrl: input.coverUrl ?? null, category: input.category, tags: input.tags,
+      rightsTerritory: input.rightsTerritory, rightsStartAt: new Date(input.rightsStartAt),
+      rightsEndAt: input.rightsEndAt ? new Date(input.rightsEndAt) : null,
+      rightsStatus: "LICENSED", isPublished: false
+    }
+  });
+  return { book, published: false, message: "正版授权书目已登记；同步章节并完成授权核验后才能上架。" };
 });
 
 app.post("/v1/admin/novels/:bookId/chapters", async (request, reply) => {
