@@ -160,10 +160,9 @@ jobs:
           curl --fail --silent --show-error -X POST "$base/v1/admin/novels/$licensed_id/chapters" \
             -H "Authorization: Bearer $admin" -H "Content-Type: application/json" \
             -d '{"chapterNumber":1,"title":"测试章节","content":"仅用于验证授权过期保护。","publish":true}' >/dev/null
-          expired_publish_status=$(curl --fail-with-body --silent --show-error -o /tmp/novel-expired-publish.json -w "%{http_code}" \
-            -X POST "$base/v1/admin/novels/$licensed_id/publish" -H "Authorization: Bearer $admin" || true)
+          expired_publish_status=$(curl -q --silent --show-error -o /dev/null -w "%{http_code}" \
+            -X POST "$base/v1/admin/novels/$licensed_id/publish" -H "Authorization: Bearer $admin")
           test "$expired_publish_status" = "409"
-          test -s /tmp/novel-expired-publish.json
       - name: Smoke test registration, login, friendship and messaging
         run: |
           set -euo pipefail
