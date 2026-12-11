@@ -14,6 +14,9 @@ import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.atomic.AtomicBoolean
 import android.net.Uri
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebResourceRequest
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.LocalActivity
@@ -1347,7 +1350,8 @@ private fun XiaXiaoJiApp() {
                 activeAccount = updated
             }
         )
-        detailTitle == "小说" -> NovelHomeScreen(session = signedIn, onBack = { detailTitle = null }, onOpenBook = { bookId -> novelSelectedBookId = bookId; detailTitle = "小说详情" })
+        detailTitle == "小说" -> NovelHomeScreen(session = signedIn, onBack = { detailTitle = null }, onOpenBook = { bookId -> novelSelectedBookId = bookId; detailTitle = "小说详情" }, onOpenQimaoFreeBooks = { detailTitle = "七猫免费书库" })
+        detailTitle == "七猫免费书库" -> QimaoFreeBooksScreen(onBack = { detailTitle = "小说" })
         detailTitle == "小说详情" && novelSelectedBookId != null -> NovelDetailScreen(session = signedIn, bookId = novelSelectedBookId!!, onBack = { detailTitle = "小说" }, onRead = { n -> novelSelectedChapterNumber = n; detailTitle = "小说阅读" })
         detailTitle == "小说阅读" && novelSelectedBookId != null -> NovelReaderScreen(session = signedIn, bookId = novelSelectedBookId!!, chapterNumber = novelSelectedChapterNumber, onBack = { detailTitle = "小说详情" }, onChapterChange = { novelSelectedChapterNumber = it })
         detailTitle == "AI助手" -> AssistantScreen(session = signedIn, initialPrompt = aiPrefill, onPromptConsumed = { aiPrefill = "" })
@@ -7696,7 +7700,7 @@ private fun QrScanScreen(session: CloudSession, onBack: () -> Unit) {
 private data class NovelBookCard(val id: String, val title: String, val author: String, val description: String, val category: String, val chapterCount: Int)
 
 @Composable
-private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBook: (String) -> Unit) {
+private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBook: (String) -> Unit, onOpenQimaoFreeBooks: () -> Unit) {
     var books by remember { mutableStateOf<List<NovelBookCard>>(emptyList()) }
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("") }
@@ -7724,6 +7728,23 @@ private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBoo
     LaunchedEffect(session.userId) { load() }
     Column(Modifier.fillMaxSize().background(AppBg)) {
         TopBar("小说", showBack = true, onBack = onBack)
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(14.dp)).background(White)
+                .clickable(onClick = onOpenQimaoFreeBooks).padding(15.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("七猫中文网 · 免费书库", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("官方免费作品筛选页，在夏小集内直接阅读", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                }
+                Text("打开免费书库  ›", color = Color(0xFF222222), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+        Text(
+            "仅浏览官方标记为免费的作品；付费章节不会解锁，也不会绕过平台限制。",
+            color = Sub, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
+        )
         OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), placeholder = { Text("搜索书名或作者") }, singleLine = true, trailingIcon = {
             TextButton(onClick = { scope.launch { load() } }) { Text("搜索") }
         })
@@ -7736,14 +7757,15 @@ private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBoo
         }
 
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-            Text("正版内容平台", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Text("仅在取得官方接口或站内阅读授权后开放正文阅读", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp, bottom = 8.dp))
+            Text("免费阅读来源", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("优先展示无需会员即可阅读的正版内容；广告支持的免费服务保留原平台规则。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp, bottom = 8.dp))
             listOf(
-                "七猫免费小说" to "第一优先 · 接入准备中",
-                "番茄小说" to "第二优先 · 等待接入",
-                "起点读书" to "第三优先 · 等待接入",
-                "百度阅读" to "第四优先 · 等待接入",
-                "盐言故事" to "第五优先 · 等待接入"
+                "七猫中文网免费区" to "已找到官方网页免费书库 · 可在夏小集内打开",
+                "七猫免费小说 App 书库" to "广告支持免费阅读 · 暂无完整官方网页阅读入口",
+                "番茄小说" to "网页有部分正文；全本免费阅读目前需官方 App",
+                "起点读书" to "仅免费区与限时免费作品；VIP章节不解锁",
+                "百度阅读" to "优先筛选官方免费书目 · 仍需逐项核验",
+                "盐言故事" to "仅可阅读官方开放的免费内容"
             ).forEachIndexed { index, item ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text((index + 1).toString(), color = Sub, fontSize = 12.sp, modifier = Modifier.width(24.dp))
@@ -7753,7 +7775,7 @@ private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBoo
                     }
                     Text("未授权", color = Sub, fontSize = 11.sp)
                 }
-                if (index < 4) HorizontalDivider(color = Line)
+                if (index < 5) HorizontalDivider(color = Line)
             }
         }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
@@ -7766,6 +7788,99 @@ private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBoo
                     if (book.description.isNotBlank()) Text(book.description, color = Sub, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun QimaoFreeBooksScreen(onBack: () -> Unit) {
+    val webViewState = remember { mutableStateOf<WebView?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var loadFailed by remember { mutableStateOf(false) }
+
+    BackHandler {
+        val current = webViewState.value
+        if (current != null && current.canGoBack()) current.goBack() else onBack()
+    }
+
+    Column(Modifier.fillMaxSize().background(AppBg)) {
+        Row(
+            Modifier.fillMaxWidth().background(White).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("‹ 返回", color = Ink, fontSize = 15.sp, modifier = Modifier.clickable {
+                val current = webViewState.value
+                if (current != null && current.canGoBack()) current.goBack() else onBack()
+            })
+            Text("七猫中文网 · 免费书库", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+            Text("官方来源", color = Sub, fontSize = 11.sp)
+        }
+        Text(
+            "这里打开的是七猫官方网页的免费作品筛选页。夏小集不复制或缓存正文，不屏蔽广告，不解锁 VIP 内容。",
+            color = Sub, fontSize = 11.sp,
+            modifier = Modifier.fillMaxWidth().background(White).padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+        )
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (loadFailed) {
+            Text("网页暂时无法加载。请检查网络后重试。", color = Sub, fontSize = 13.sp,
+                modifier = Modifier.fillMaxWidth().padding(16.dp))
+        }
+        AndroidView(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            factory = { context ->
+                WebView(context).apply {
+                    webViewState.value = this
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.loadsImagesAutomatically = true
+                    settings.javaScriptCanOpenWindowsAutomatically = false
+                    settings.setSupportMultipleWindows(false)
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    setBackgroundColor(android.graphics.Color.WHITE)
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val uri = request?.url ?: return true
+                            val host = uri.host.orEmpty().lowercase()
+                            return uri.scheme != "https" || !(host == "wtzw.com" || host.endsWith(".wtzw.com"))
+                        }
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                            loading = true
+                            loadFailed = false
+                        }
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            loading = false
+                        }
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: android.webkit.WebResourceError?
+                        ) {
+                            if (request?.isForMainFrame == true) {
+                                loading = false
+                                loadFailed = true
+                            }
+                        }
+                    }
+                    loadUrl("https://www.wtzw.com/shuku.html?is_vip=0")
+                }
+            },
+            update = { view ->
+                if (webViewState.value !== view) webViewState.value = view
+            }
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewState.value?.let { view ->
+                view.stopLoading()
+                view.webViewClient = WebViewClient()
+                view.destroy()
+            }
+            webViewState.value = null
         }
     }
 }
