@@ -1,12 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.50",
-  "versionCode": 69,
-  "apkSizeBytes": 171778321,
+  "versionName": "0.9.51",
+  "versionCode": 70,
+  "apkSizeBytes": 171794709,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-10T22:51:22Z",
-  "notes": "- 将本机预览刷新策略调整为 SDK 2.28 明确支持的无限帧率设置，确保本机预览渲染器可持续接收摄像头帧。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.50-69/xiaxiaoji-release.apk",
-  "sha256": "4fc81a455127e69c67c1e113ceaa8c689b306af695044e1f9b031a74df343a22",
+  "releasedAt": "2026-12-11T13:00:18Z",
+  "notes": "- 探索页小说入口接入真实后端书库、搜索、分类、作品详情、章节目录、正文阅读和个人书架。\n- 增加正版授权书目导入入口，并按版权状态及授权有效期限制展示和正文访问。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.51-70/xiaxiaoji-release.apk",
+  "sha256": "d9d937660412b210d431e9962f41d63e401df265dda45b853a37dac0187e6bb0",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
