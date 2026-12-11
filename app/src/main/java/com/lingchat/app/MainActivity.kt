@@ -6462,6 +6462,16 @@ private fun MessageBubble(
     var mediaRetry by remember(message.attachmentKey) { mutableIntStateOf(0) }
     var showMediaViewer by remember(message.attachmentKey) { mutableStateOf(false) }
     var mediaSaveStatus by remember(message.attachmentKey) { mutableStateOf("") }
+
+    // Release decoded preview bitmaps when a message leaves composition or is reloaded.
+    DisposableEffect(mediaPreviewBitmap) {
+        val bitmapToRelease = mediaPreviewBitmap
+        onDispose {
+            if (bitmapToRelease != null && !bitmapToRelease.isRecycled) {
+                bitmapToRelease.recycle()
+            }
+        }
+    }
     val mediaSaveScope = rememberCoroutineScope()
     val suggestedMediaName = message.text.substringAfter("：", message.text.substringAfter(":", "")).substringBefore(" · ").trim()
     fun saveDownloadedMedia(file: java.io.File) {
@@ -6562,15 +6572,34 @@ private fun MessageBubble(
                         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
                             throw IllegalStateException("图片格式无法识别")
                         }
+                        // Keep enough detail for modern phone screens while bounding memory use.
                         var sample = 1
-                        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1400) sample *= 2
+                        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
                         val options = android.graphics.BitmapFactory.Options().apply {
                             inSampleSize = sample
                             inPreferredConfig = Bitmap.Config.ARGB_8888
                         }
                         val bitmap = android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath, options)
                             ?: throw IllegalStateException("图片解码失败")
-                        Pair(bitmap, cacheFile)
+
+                        // Apply EXIF orientation before measuring or displaying the image.
+                        // Many gallery photos store rotation as metadata rather than rotated pixels.
+                        val exif = runCatching {
+                            androidx.exifinterface.media.ExifInterface(cacheFile.absolutePath)
+                        }.getOrNull()
+                        val rotation = exif?.rotationDegrees ?: 0
+                        val flipped = exif?.isFlipped ?: false
+                        val matrix = android.graphics.Matrix().apply {
+                            if (flipped) postScale(-1f, 1f)
+                            if (rotation != 0) postRotate(rotation.toFloat())
+                        }
+                        val orientedBitmap = if (flipped || rotation != 0) {
+                            runCatching {
+                                Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                            }.getOrNull() ?: bitmap
+                        } else bitmap
+                        if (orientedBitmap !== bitmap && !bitmap.isRecycled) bitmap.recycle()
+                        Pair(orientedBitmap, cacheFile)
                     } else {
                         val retriever = android.media.MediaMetadataRetriever()
                         try {
@@ -6831,6 +6860,13 @@ private fun MessageBubble(
         val playableFile = mediaPreviewFile
         var videoAspectRatio by remember(playableFile) { mutableFloatStateOf(16f / 9f) }
         val videoViewState = remember(playableFile) { mutableStateOf<android.widget.VideoView?>(null) }
+        var imageScale by remember(playableFile) { mutableFloatStateOf(1f) }
+        var imageOffset by remember(playableFile) { mutableStateOf(Offset.Zero) }
+        val imageTransformState = rememberTransformableState { zoomChange, panChange, _ ->
+            val nextScale = (imageScale * zoomChange).coerceIn(1f, 5f)
+            imageScale = nextScale
+            imageOffset = if (nextScale > 1.01f) imageOffset + panChange else Offset.Zero
+        }
         LaunchedEffect(playableFile, message.type) {
             if (message.type == "VIDEO" && playableFile != null && playableFile.exists()) {
                 val ratio = withContext(Dispatchers.IO) {
@@ -6881,6 +6917,26 @@ private fun MessageBubble(
                             contentDescription = "图片全屏预览",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 8.dp)
+                                .graphicsLayer {
+                                    scaleX = imageScale
+                                    scaleY = imageScale
+                                    translationX = imageOffset.x
+                                    translationY = imageOffset.y
+                                }
+                                .transformable(state = imageTransformState)
+                                .pointerInput(playableFile) {
+                                    detectTapGestures(
+                                        onDoubleTap = {
+                                            if (imageScale > 1.01f) {
+                                                imageScale = 1f
+                                                imageOffset = Offset.Zero
+                                            } else {
+                                                imageScale = 2f
+                                                imageOffset = Offset.Zero
+                                            }
+                                        }
+                                    )
+                                }
                         )
                     } else if (playableFile != null && playableFile.exists()) {
                         val availableRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 16f / 9f
