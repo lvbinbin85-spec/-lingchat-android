@@ -6219,11 +6219,34 @@ private fun saveChatMediaToGallery(
     val inferredMime = android.webkit.MimeTypeMap.getSingleton()
         .getMimeTypeFromExtension(extension)
         ?.takeIf { if (isVideo) it.startsWith("video/") else it.startsWith("image/") }
-    val mimeType = inferredMime ?: if (isVideo) "video/mp4" else "image/jpeg"
+    val contentMime = if (inferredMime == null && isVideo) {
+        runCatching {
+            android.media.MediaMetadataRetriever().let { retriever ->
+                try {
+                    retriever.setDataSource(sourceFile.absolutePath)
+                    retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+                } finally { retriever.release() }
+            }
+        }.getOrNull()
+    } else if (inferredMime == null) {
+        runCatching {
+            android.graphics.BitmapFactory.Options().let { options ->
+                options.inJustDecodeBounds = true
+                android.graphics.BitmapFactory.decodeFile(sourceFile.absolutePath, options)
+                options.outMimeType
+            }
+        }.getOrNull()
+    } else null
+    val mimeType = inferredMime ?: contentMime
+        ?.takeIf { if (isVideo) it.startsWith("video/") else it.startsWith("image/") }
+        ?: if (isVideo) "video/mp4" else "image/jpeg"
+    val extensionFromMime = android.webkit.MimeTypeMap.getSingleton()
+        .getExtensionFromMimeType(mimeType)
+        ?: if (isVideo) "mp4" else "jpg"
     val displayName = if (extension.isNotBlank() && inferredMime != null) {
         safeCandidate
     } else {
-        "xiaxiaoji_${if (isVideo) "video" else "image"}_${System.currentTimeMillis()}.${if (isVideo) "mp4" else "jpg"}"
+        "xiaxiaoji_${if (isVideo) "video" else "image"}_${System.currentTimeMillis()}.$extensionFromMime"
     }
 
     val collection = if (isVideo) {
@@ -6300,7 +6323,7 @@ private fun MessageBubble(
     var showMediaViewer by remember(message.attachmentKey) { mutableStateOf(false) }
     var mediaSaveStatus by remember(message.attachmentKey) { mutableStateOf("") }
     val mediaSaveScope = rememberCoroutineScope()
-    val suggestedMediaName = message.text.substringAfter("：", message.text.substringAfter(":", "")).trim()
+    val suggestedMediaName = message.text.substringAfter("：", message.text.substringAfter(":", "")).substringBefore(" · ").trim()
     fun saveDownloadedMedia(file: java.io.File) {
         mediaSaveStatus = "正在保存到相册…"
         mediaSaveScope.launch {
