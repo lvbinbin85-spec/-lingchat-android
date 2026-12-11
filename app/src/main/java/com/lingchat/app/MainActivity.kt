@@ -6196,6 +6196,71 @@ private fun ChatMenuCell(item: ChatMenuItem, onClick: () -> Unit, modifier: Modi
     }
 }
 
+private fun saveChatMediaToGallery(
+    context: Context,
+    sourceFile: java.io.File,
+    mediaType: String,
+    suggestedName: String
+): String {
+    val isVideo = mediaType == "VIDEO"
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+    ) {
+        throw SecurityException("需要存储权限才能保存到相册")
+    }
+
+    val candidate = suggestedName.substringAfterLast('/').substringAfterLast('\\').trim()
+    val safeCandidate = candidate
+        .replace(":", "_").replace("*", "_").replace("?", "_")
+        .replace("\\", "_").replace("/", "_")
+        .replace("\"", "_").replace("<", "_").replace(">", "_").replace("|", "_")
+        .take(120)
+    val extension = safeCandidate.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    val inferredMime = android.webkit.MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(extension)
+        ?.takeIf { if (isVideo) it.startsWith("video/") else it.startsWith("image/") }
+    val mimeType = inferredMime ?: if (isVideo) "video/mp4" else "image/jpeg"
+    val displayName = if (extension.isNotBlank() && inferredMime != null) {
+        safeCandidate
+    } else {
+        "xiaxiaoji_${if (isVideo) "video" else "image"}_${System.currentTimeMillis()}.${if (isVideo) "mp4" else "jpg"}"
+    }
+
+    val collection = if (isVideo) {
+        android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+    } else {
+        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    }
+    val values = android.content.ContentValues().apply {
+        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeType)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(
+                android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                if (isVideo) "Movies/XiaXiaoJi" else "Pictures/XiaXiaoJi"
+            )
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+    }
+    val resolver = context.contentResolver
+    val uri = resolver.insert(collection, values) ?: throw IllegalStateException("无法创建相册文件")
+    try {
+        resolver.openOutputStream(uri, "w")?.use { output ->
+            sourceFile.inputStream().use { input -> input.copyTo(output) }
+        } ?: throw IllegalStateException("无法写入相册文件")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val ready = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, ready, null, null)
+        }
+        return if (isVideo) "视频已保存到 Movies/XiaXiaoJi" else "图片已保存到 Pictures/XiaXiaoJi"
+    } catch (error: Exception) {
+        resolver.delete(uri, null, null)
+        throw error
+    }
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
@@ -6227,11 +6292,49 @@ private fun MessageBubble(
 ) {
     val mediaContext = LocalContext.current
     var mediaPreviewBitmap by remember(message.attachmentKey) { mutableStateOf<Bitmap?>(null) }
+    // Keep the original downloaded file for lossless saving; the Bitmap is only a display thumbnail.
     var mediaPreviewFile by remember(message.attachmentKey) { mutableStateOf<java.io.File?>(null) }
     var mediaLoading by remember(message.attachmentKey) { mutableStateOf(false) }
     var mediaLoadError by remember(message.attachmentKey) { mutableStateOf("") }
     var mediaRetry by remember(message.attachmentKey) { mutableIntStateOf(0) }
     var showMediaViewer by remember(message.attachmentKey) { mutableStateOf(false) }
+    var mediaSaveStatus by remember(message.attachmentKey) { mutableStateOf("") }
+    val mediaSaveScope = rememberCoroutineScope()
+    val suggestedMediaName = message.text.substringAfter("：", message.text.substringAfter(":", "")).trim()
+    fun saveDownloadedMedia(file: java.io.File) {
+        mediaSaveStatus = "正在保存到相册…"
+        mediaSaveScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    saveChatMediaToGallery(mediaContext, file, message.type, suggestedMediaName)
+                }
+                mediaSaveStatus = result
+            } catch (error: Exception) {
+                mediaSaveStatus = error.message ?: "保存到相册失败"
+            }
+        }
+    }
+    val saveMediaPermissionLauncher = rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val file = mediaPreviewFile
+        if (granted && file != null) saveDownloadedMedia(file)
+        else if (!granted) mediaSaveStatus = "未获得存储权限，无法保存"
+    }
+    fun requestSaveMedia() {
+        val file = mediaPreviewFile
+        if (file == null || !file.exists()) {
+            mediaSaveStatus = "媒体文件尚未准备完成，请稍后重试"
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(mediaContext, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            saveMediaPermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            saveDownloadedMedia(file)
+        }
+    }
     LaunchedEffect(message.attachmentKey, message.type, message.deliveryStatus, accessToken, mediaRetry) {
         val key = message.attachmentKey
         if (key.isNullOrBlank() || message.type !in setOf("IMAGE", "VIDEO") || message.deliveryStatus == "SENDING") {
@@ -6304,7 +6407,7 @@ private fun MessageBubble(
                         }
                         val bitmap = android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath, options)
                             ?: throw IllegalStateException("图片解码失败")
-                        Pair(bitmap, null as java.io.File?)
+                        Pair(bitmap, cacheFile)
                     } else {
                         val retriever = android.media.MediaMetadataRetriever()
                         try {
@@ -6446,11 +6549,16 @@ private fun MessageBubble(
                     }
                     message.type == "IMAGE" -> {
                         if (mediaPreviewBitmap != null) {
+                            val thumbnail = mediaPreviewBitmap!!
+                            val ratio = (thumbnail.width.toFloat() / thumbnail.height.coerceAtLeast(1)).coerceIn(0.15f, 8f)
+                            val thumbnailWidth = if (ratio >= 1f) 220.dp else 220.dp * ratio
+                            val thumbnailHeight = if (ratio >= 1f) 220.dp / ratio else 220.dp
                             Image(
-                                bitmap = mediaPreviewBitmap!!.asImageBitmap(),
+                                bitmap = thumbnail.asImageBitmap(),
                                 contentDescription = "聊天图片",
                                 contentScale = ContentScale.Fit,
-                                modifier = Modifier.padding(3.dp).width(220.dp).height(190.dp).clip(RoundedCornerShape(11.dp))
+                                modifier = Modifier.padding(3.dp).size(thumbnailWidth, thumbnailHeight)
+                                    .clip(RoundedCornerShape(11.dp))
                             )
                         } else {
                             Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -6464,16 +6572,22 @@ private fun MessageBubble(
                         }
                     }
                     message.type == "VIDEO" -> {
+                        val thumbnail = mediaPreviewBitmap
+                        val ratio = if (thumbnail != null) {
+                            (thumbnail.width.toFloat() / thumbnail.height.coerceAtLeast(1)).coerceIn(0.15f, 8f)
+                        } else 16f / 9f
+                        val thumbnailWidth = if (ratio >= 1f) 220.dp else 220.dp * ratio
+                        val thumbnailHeight = if (ratio >= 1f) 220.dp / ratio else 220.dp
                         Box(
-                            Modifier.padding(3.dp).width(220.dp).height(150.dp)
+                            Modifier.padding(3.dp).size(thumbnailWidth, thumbnailHeight)
                                 .clip(RoundedCornerShape(11.dp)).background(Color(0xFF151B20)),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (mediaPreviewBitmap != null) {
+                            if (thumbnail != null) {
                                 Image(
-                                    bitmap = mediaPreviewBitmap!!.asImageBitmap(),
+                                    bitmap = thumbnail.asImageBitmap(),
                                     contentDescription = "视频封面",
-                                    contentScale = ContentScale.Crop,
+                                    contentScale = ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
@@ -6551,37 +6665,97 @@ private fun MessageBubble(
         }
     }
     if (showMediaViewer) {
-        androidx.compose.ui.window.Dialog(onDismissRequest = { showMediaViewer = false }) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = Color(0xFF080B0E),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                if (message.type == "IMAGE" && mediaPreviewBitmap != null) {
-                    Image(
-                        bitmap = mediaPreviewBitmap!!.asImageBitmap(),
-                        contentDescription = "图片预览",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 650.dp).clickable { showMediaViewer = false }
+        val playableFile = mediaPreviewFile
+        var videoAspectRatio by remember(playableFile) { mutableFloatStateOf(16f / 9f) }
+        val videoViewState = remember(playableFile) { mutableStateOf<android.widget.VideoView?>(null) }
+        LaunchedEffect(playableFile, message.type) {
+            if (message.type == "VIDEO" && playableFile != null && playableFile.exists()) {
+                val ratio = withContext(Dispatchers.IO) {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(playableFile.absolutePath)
+                        val width = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toFloatOrNull() ?: 16f
+                        val height = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toFloatOrNull() ?: 9f
+                        val rotation = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                        val rawRatio = width / height.coerceAtLeast(1f)
+                        if (rotation == 90 || rotation == 270) 1f / rawRatio else rawRatio
+                    } finally {
+                        retriever.release()
+                    }
+                }
+                if (ratio.isFinite() && ratio > 0.05f) videoAspectRatio = ratio
+            }
+        }
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showMediaViewer = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            androidx.compose.runtime.DisposableEffect(playableFile) {
+                onDispose { videoViewState.value?.stopPlayback() }
+            }
+            Column(Modifier.fillMaxSize().background(Color.Black)) {
+                Row(
+                    Modifier.fillMaxWidth().background(Color(0xFF101317)).padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("×", color = Color.White, fontSize = 30.sp, modifier = Modifier.clickable { showMediaViewer = false })
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "保存",
+                        color = if (playableFile != null) Color.White else Sub,
+                        fontSize = 15.sp,
+                        modifier = Modifier.clickable(enabled = playableFile != null) { requestSaveMedia() }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     )
-                } else {
-                    val playableFile = mediaPreviewFile
-                    if (playableFile != null) {
+                }
+                BoxWithConstraints(
+                    Modifier.weight(1f).fillMaxWidth().background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (message.type == "IMAGE" && mediaPreviewBitmap != null) {
+                        Image(
+                            bitmap = mediaPreviewBitmap!!.asImageBitmap(),
+                            contentDescription = "图片全屏预览",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 8.dp)
+                        )
+                    } else if (playableFile != null && playableFile.exists()) {
+                        val availableRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 16f / 9f
+                        val videoWidth = if (videoAspectRatio >= availableRatio) maxWidth else maxHeight * videoAspectRatio
+                        val videoHeight = if (videoAspectRatio >= availableRatio) maxWidth / videoAspectRatio else maxHeight
                         AndroidView(
                             factory = { viewContext ->
                                 android.widget.VideoView(viewContext).apply {
+                                    videoViewState.value = this
                                     setVideoPath(playableFile.absolutePath)
-                                    setMediaController(android.widget.MediaController(viewContext))
-                                    setOnPreparedListener { player -> player.start() }
+                                    val controller = android.widget.MediaController(viewContext)
+                                    controller.setAnchorView(this)
+                                    setMediaController(controller)
+                                    setOnPreparedListener { player ->
+                                        player.isLooping = false
+                                        player.start()
+                                    }
+                                    setOnErrorListener { _, what, extra ->
+                                        mediaSaveStatus = "视频播放失败（$what/$extra）"
+                                        true
+                                    }
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth().height(320.dp)
+                            modifier = Modifier.size(videoWidth, videoHeight)
                         )
                     } else {
-                        Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
-                            Text("视频正在准备，请稍候", color = Color.White, fontSize = 13.sp)
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(if (mediaLoading) "媒体正在准备，请稍候…" else "媒体暂时无法播放，请点击重试", color = Color.White, fontSize = 13.sp)
                         }
                     }
+                }
+                if (mediaSaveStatus.isNotBlank()) {
+                    Text(
+                        mediaSaveStatus,
+                        color = if (mediaSaveStatus.contains("失败") || mediaSaveStatus.contains("未获得")) Color(0xFFFFA8A0) else Color(0xFFD7E2E8),
+                        fontSize = 12.sp,
+                        modifier = Modifier.fillMaxWidth().background(Color(0xFF101317)).padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
                 }
             }
         }
