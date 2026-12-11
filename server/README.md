@@ -96,3 +96,10 @@ npx prisma migrate deploy && node dist/server.js
 ## 测试
 
 GitHub Actions 的 `.github/workflows/backend.yml` 会运行依赖审计、Prisma 校验与生成、TypeScript 构建、全量迁移、API 健康检查、账号/好友/消息/WebSocket/动态/收藏/撤回烟测、钱包接口移除检查、未配置 AI/媒体时的 fail-closed 检查，以及 Docker 镜像构建。
+
+
+## 小说模块（正版合作 + 原创书库）
+
+小说 API 已提供登录用户书库查询、详情、章节目录/正文、书架收藏和跨设备阅读进度接口。原创内容管理接口使用 Render 环境变量 `NOVEL_ADMIN_TOKEN` 单独保护：创建作品、上传章节、发布作品。默认所有作品均不公开，必须明确发布后才会出现在客户端。
+
+正版供应商接入采用适配器边界：每家供应商签约后配置独立 provider adapter，保存 providerBookId、授权地域/期限/权利状态。当前没有任何供应商 API 凭据或内容授权，因此不会伪造主流平台书籍、抓取其他 App 的正文，也不会把第三方平台名称冒充为已接通。

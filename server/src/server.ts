@@ -3241,6 +3241,189 @@ app.post("/v1/moments/:momentId/comments", async (request, reply) => {
   return reply.code(201).send({ comment });
 });
 
+
+const novelBookInputSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  author: z.string().trim().min(1).max(80),
+  description: z.string().max(8000).default(""),
+  coverUrl: z.string().url().max(2048).optional().nullable(),
+  category: z.string().trim().min(1).max(40).default("其他"),
+  tags: z.array(z.string().trim().min(1).max(24)).max(12).default([]),
+  isCompleted: z.boolean().default(false)
+});
+const novelChapterInputSchema = z.object({
+  chapterNumber: z.number().int().positive(),
+  title: z.string().trim().min(1).max(200),
+  content: z.string().min(1).max(200000),
+  publish: z.boolean().default(false)
+});
+const novelProgressSchema = z.object({
+  chapterId: z.string().cuid().nullable().optional(),
+  chapterNumber: z.number().int().positive(),
+  paragraphIndex: z.number().int().min(0).default(0)
+});
+
+app.get("/v1/novels", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const query = z.object({
+    q: z.string().trim().max(100).optional(),
+    category: z.string().trim().max(40).optional(),
+    shelf: z.coerce.boolean().optional(),
+    limit: z.coerce.number().int().min(1).max(50).default(30),
+    cursor: z.string().cuid().optional()
+  }).safeParse(request.query);
+  if (!query.success) return reply.code(400).send({ error: "INVALID_QUERY" });
+  const { q, category, shelf, limit, cursor } = query.data;
+  const where: Prisma.NovelBookWhereInput = {
+    isPublished: true,
+    ...(q ? { OR: [{ title: { contains: q, mode: "insensitive" } }, { author: { contains: q, mode: "insensitive" } }] } : {}),
+    ...(category ? { category } : {}),
+    ...(shelf ? { shelfItems: { some: { userId } } } : {})
+  };
+  const books = await prisma.novelBook.findMany({
+    where, take: limit + 1, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    orderBy: [{ sortWeight: "desc" }, { updatedAt: "desc" }],
+    include: { _count: { select: { chapters: { where: { isPublished: true } } } },
+      shelfItems: { where: { userId }, select: { id: true } },
+      readingProgress: { where: { userId }, select: { chapterNumber: true, updatedAt: true }, take: 1 } }
+  });
+  const hasMore = books.length > limit;
+  const items = books.slice(0, limit).map(({ shelfItems, readingProgress, _count, ...book }) => ({
+    ...book, chapterCount: _count.chapters, inShelf: shelfItems.length > 0,
+    lastReadChapter: readingProgress[0]?.chapterNumber ?? null
+  }));
+  return { books: items, nextCursor: hasMore ? items[items.length - 1]?.id ?? null : null };
+});
+
+app.get("/v1/novels/:bookId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const { bookId } = request.params as { bookId: string };
+  const book = await prisma.novelBook.findFirst({
+    where: { id: bookId, isPublished: true },
+    include: { _count: { select: { chapters: { where: { isPublished: true } } } },
+      shelfItems: { where: { userId }, select: { id: true } },
+      readingProgress: { where: { userId }, take: 1 } }
+  });
+  if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND", message: "小说不存在或暂未上架。" });
+  const { _count, shelfItems, readingProgress, ...data } = book;
+  return { book: { ...data, chapterCount: _count.chapters, inShelf: shelfItems.length > 0, progress: readingProgress[0] ?? null } };
+});
+
+app.get("/v1/novels/:bookId/chapters", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const { bookId } = request.params as { bookId: string };
+  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true }, select: { id: true } });
+  if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND" });
+  const chapters = await prisma.novelChapter.findMany({
+    where: { bookId, isPublished: true }, orderBy: { chapterNumber: "asc" },
+    select: { id: true, chapterNumber: true, title: true, wordCount: true, publishedAt: true }
+  });
+  return { chapters };
+});
+
+app.get("/v1/novels/:bookId/chapters/:chapterNumber", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const params = z.object({ bookId: z.string().cuid(), chapterNumber: z.coerce.number().int().positive() }).safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ error: "INVALID_CHAPTER" });
+  const chapter = await prisma.novelChapter.findFirst({
+    where: { bookId: params.data.bookId, chapterNumber: params.data.chapterNumber, isPublished: true, book: { isPublished: true } },
+    select: { id: true, bookId: true, chapterNumber: true, title: true, content: true, wordCount: true }
+  });
+  if (!chapter) return reply.code(404).send({ error: "CHAPTER_NOT_FOUND", message: "章节不存在或尚未发布。" });
+  return { chapter };
+});
+
+app.post("/v1/novels/:bookId/shelf", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const { bookId } = request.params as { bookId: string };
+  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true }, select: { id: true } });
+  if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND" });
+  const item = await prisma.novelShelfItem.upsert({ where: { userId_bookId: { userId, bookId } }, create: { userId, bookId }, update: {} });
+  return reply.code(201).send({ item });
+});
+
+app.delete("/v1/novels/:bookId/shelf", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const { bookId } = request.params as { bookId: string };
+  await prisma.novelShelfItem.deleteMany({ where: { userId, bookId } });
+  return { success: true };
+});
+
+app.put("/v1/novels/:bookId/progress", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const { bookId } = request.params as { bookId: string };
+  const parsed = novelProgressSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_PROGRESS" });
+  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true }, select: { id: true } });
+  if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND" });
+  if (parsed.data.chapterId) {
+    const chapter = await prisma.novelChapter.findFirst({ where: { id: parsed.data.chapterId, bookId, isPublished: true }, select: { id: true } });
+    if (!chapter) return reply.code(400).send({ error: "INVALID_CHAPTER" });
+  }
+  const progress = await prisma.novelReadingProgress.upsert({
+    where: { userId_bookId: { userId, bookId } },
+    create: { userId, bookId, ...parsed.data },
+    update: { ...parsed.data }
+  });
+  return { progress };
+});
+
+app.post("/v1/admin/novels", async (request, reply) => {
+  const adminToken = process.env.NOVEL_ADMIN_TOKEN?.trim();
+  if (!adminToken || request.headers.authorization !== `Bearer ${adminToken}`) {
+    return reply.code(403).send({ error: "NOVEL_ADMIN_FORBIDDEN" });
+  }
+  const parsed = novelBookInputSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_BOOK" });
+  const book = await prisma.novelBook.create({
+    data: { ...parsed.data, sourceType: "ORIGINAL", rightsStatus: "OWNED", isPublished: false }
+  });
+  return reply.code(201).send({ book });
+});
+
+app.post("/v1/admin/novels/:bookId/chapters", async (request, reply) => {
+  const adminToken = process.env.NOVEL_ADMIN_TOKEN?.trim();
+  if (!adminToken || request.headers.authorization !== `Bearer ${adminToken}`) {
+    return reply.code(403).send({ error: "NOVEL_ADMIN_FORBIDDEN" });
+  }
+  const { bookId } = request.params as { bookId: string };
+  const parsed = novelChapterInputSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_CHAPTER" });
+  const book = await prisma.novelBook.findUnique({ where: { id: bookId }, select: { id: true } });
+  if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND" });
+  const chapter = await prisma.novelChapter.upsert({
+    where: { bookId_chapterNumber: { bookId, chapterNumber: parsed.data.chapterNumber } },
+    create: { bookId, chapterNumber: parsed.data.chapterNumber, title: parsed.data.title,
+      content: parsed.data.content, wordCount: [...parsed.data.content].length,
+      isPublished: parsed.data.publish, publishedAt: parsed.data.publish ? new Date() : null },
+    update: { title: parsed.data.title, content: parsed.data.content,
+      wordCount: [...parsed.data.content].length, isPublished: parsed.data.publish,
+      publishedAt: parsed.data.publish ? new Date() : null }
+  });
+  return reply.code(201).send({ chapter });
+});
+
+app.post("/v1/admin/novels/:bookId/publish", async (request, reply) => {
+  const adminToken = process.env.NOVEL_ADMIN_TOKEN?.trim();
+  if (!adminToken || request.headers.authorization !== `Bearer ${adminToken}`) {
+    return reply.code(403).send({ error: "NOVEL_ADMIN_FORBIDDEN" });
+  }
+  const { bookId } = request.params as { bookId: string };
+  const book = await prisma.novelBook.findUnique({ where: { id: bookId }, select: { id: true } });
+  if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND" });
+  const publishedCount = await prisma.novelChapter.count({ where: { bookId, isPublished: true } });
+  if (publishedCount === 0) return reply.code(409).send({ error: "NO_PUBLISHED_CHAPTERS", message: "至少发布一个章节后才能上架。" });
+  const updated = await prisma.novelBook.update({ where: { id: bookId }, data: { isPublished: true } });
+  return { book: updated };
+});
+
 app.get("/v1/favorites", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
