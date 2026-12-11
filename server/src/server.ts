@@ -3283,13 +3283,35 @@ const novelProgressSchema = z.object({
 function activeNovelRightsFilter(): Prisma.NovelBookWhereInput {
   const now = new Date();
   return {
-    rightsStatus: { in: ["OWNED", "LICENSED"] },
+    rightsStatus: "LICENSED",
     AND: [
       { OR: [{ rightsStartAt: null }, { rightsStartAt: { lte: now } }] },
       { OR: [{ rightsEndAt: null }, { rightsEndAt: { gt: now } }] }
     ]
   };
 }
+
+
+app.get("/v1/novel-sources", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const providers = [
+    { id: "qimao", name: "七猫免费小说", order: 1 },
+    { id: "fanqie", name: "番茄小说", order: 2 },
+    { id: "qidian", name: "起点读书", order: 3 },
+    { id: "baidu", name: "百度阅读", order: 4 },
+    { id: "盐言故事", name: "盐言故事", order: 5 }
+  ];
+  return {
+    readingMode: "IN_APP_ONLY",
+    providers: providers.map((provider) => ({
+      ...provider,
+      status: "NOT_CONNECTED",
+      accessMode: "OFFICIAL_API_OR_LICENSED_WEB_READER",
+      message: "尚未取得该平台的正式接口或站内阅读授权"
+    }))
+  };
+});
 
 app.get("/v1/novels", async (request, reply) => {
   const userId = await authenticate(request, reply);
