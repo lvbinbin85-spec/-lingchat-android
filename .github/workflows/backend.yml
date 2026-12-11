@@ -160,9 +160,20 @@ jobs:
           curl --fail --silent --show-error -X POST "$base/v1/admin/novels/$licensed_id/chapters" \
             -H "Authorization: Bearer $admin" -H "Content-Type: application/json" \
             -d '{"chapterNumber":1,"title":"测试章节","content":"仅用于验证授权过期保护。","publish":true}' >/dev/null
-          expired_publish_status=$(curl -q --silent --show-error -o /dev/null -w "%{http_code}" \
-            -X POST "$base/v1/admin/novels/$licensed_id/publish" -H "Authorization: Bearer $admin" || true)
-          test "$expired_publish_status" = "409"
+          node --input-type=module - "$base" "$licensed_id" "$admin" <<'NODE'
+          const [base, bookId, adminToken] = process.argv.slice(2);
+          const response = await fetch(`${base}/v1/admin/novels/${bookId}/publish`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${adminToken}` }
+          });
+          let body = {};
+          try { body = await response.json(); } catch {}
+          if (response.status !== 409 || body.error !== "NOVEL_RIGHTS_NOT_ACTIVE") {
+            console.error("Unexpected expired-rights response:", response.status, body);
+            process.exit(1);
+          }
+          console.log("Expired novel rights correctly rejected with HTTP 409.");
+          NODE
       - name: Smoke test registration, login, friendship and messaging
         run: |
           set -euo pipefail
