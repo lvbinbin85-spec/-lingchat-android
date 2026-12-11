@@ -1,68 +1,88 @@
-# 夏小集外部服务与密钥配置
+# 夏小集外部服务与运行配置
 
-本文以当前 `server/src/server.ts` 的实际实现为准。密钥只放在 Render 环境变量中，不要提交到 GitHub，也不要写入 Android 客户端。
+最后核对：2026-12-12。本文只记录源码和服务配置的结构事实，不记录任何秘密值。
 
-## 当前后端实际接入
+## 当前使用的服务
 
-- **Render**：托管 Fastify API。
-- **Neon PostgreSQL**：账号、好友、会话、消息、动态、收藏及视频任务等数据。
-- **S3 兼容对象存储**：聊天媒体和 AI 生成媒体；当前后端通过 AWS SDK 访问配置的 S3 endpoint。
-- **Agnes AI**：当前代码中的聊天、图片生成和视频任务供应商。后端请求 Agnes API，不是 Neon AI Gateway，也不是 OpenAI API。
+- Render：Fastify API 托管，Singapore Free 单实例。
+- Neon PostgreSQL：账号、好友、消息、会话、动态、收藏、通话记录和小说进度。
+- S3 兼容对象存储：聊天与 AI 媒体私有存储；服务端用 AWS SDK 访问。
+- Firebase Cloud Messaging：Android 设备 token 注册、消息与来电推送代码已实现；Android 客户端工程包含 Google Services 配置。
+- Agnes AI：当前服务端 AI Chat、图片生成和可选视频任务供应商。
+- Cloudflare TURN：服务端有按用户生成短期 ICE/TURN 凭据的实现，并由数据库 egress 监控门控。
+- Cloudflare Realtime/SFU：代码已实现可选路径，但需独立开关、应用凭据与费用/使用量监控确认。
 
 ## Render 必需配置
 
-- `DATABASE_URL`：Neon PostgreSQL 连接串，必须保密。
-- `JWT_SECRET`：至少 32 个字符的随机密钥。
-- `CORS_ORIGIN`：仅在浏览器 Web 客户端跨域访问时配置，填写逗号分隔的精确来源域名；当前 Render 服务未配置此变量。原生 Android 客户端不受浏览器 CORS 限制。
+- DATABASE_URL：Neon 连接串。
+- JWT_SECRET：至少 32 个字符随机密钥。
+- PORT、HOST：可选，默认由应用代码决定。
+- CORS_ORIGIN：浏览器 Web 客户端跨域时才配置精确来源；Android 原生 HTTP 客户端不受浏览器 CORS 限制。
 
-## AI 对话与图片生成（Agnes）
+完整密钥只保存在 Render Environment 中。只读审计可列出环境变量名称，但不应在代码、日志或聊天内容中回显值。
 
-- `AGNES_API_KEY`：Agnes API 密钥。
-- `AGNES_BASE_URL`：可选，默认 `https://apihub.agnes-ai.com`。
-- `AGNES_CHAT_MODEL`：可选，默认 `agnes-3.0-flash`。
-- `AGNES_IMAGE_MODEL`：可选，默认 `agnes-image-2.5-flash`。
+## Firebase / FCM
 
-后端的聊天接口调用 Agnes Chat Completions；图片接口调用 Agnes Images API，并把生成结果转存到配置的私有对象存储。模型权限、账号额度和供应商价格应在 Agnes 控制台核实。
+Android 客户端 app/google-services.json 核对到：
+- Firebase project ID：xxji-c710e。
+- Android package：com.lingchat.app。
+- Firebase Android App ID：1:562324370208:android:e9bdde894c0c15d0a2dd45。
 
-## AI 视频生成（Agnes，可选且默认关闭）
+Render 服务的服务端配置项名称包括：
+- FIREBASE_SERVICE_ACCOUNT_JSON
+- FIREBASE_ANDROID_PROJECT_ID
 
-- `AGNES_VIDEO_ENABLED`：只有明确确认价格、额度和开通状态后，才允许设置为字符串 `true`；默认保持关闭。
-- `AGNES_VIDEO_MODEL`：可选，默认 `agnes-video-2.5-flash`。
-- 视频生成依赖 `AGNES_API_KEY` 和对象存储配置。创建任务和轮询结果会调用 Agnes 服务，可能产生费用。
+后端会在 /healthz 与启动日志中报告服务端 Firebase 账号是否配置、Android project 是否配置及二者是否匹配。当前审计确认变量名存在、Android 配置包名与 app package 匹配；由于无法从本次会话成功读取线上 /healthz，不能把运行时 projectsMatch 标记为已验收。
 
-不得为了测试而擅自打开视频开关。
+FCM 能否真正送达还取决于每台设备的 Firebase token 是否成功登记、系统通知权限、系统后台限制和 Google Play 服务状态。每台设备必须分别登录并登记；一台设备登记成功不代表其他设备已登记。
 
-## 对象存储（S3 兼容）
+## P2P 通话与 Cloudflare TURN
 
-- `AWS_ENDPOINT_URL_S3`：S3 兼容服务的 endpoint。
-- `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`：存储访问凭据。
-- `AWS_REGION`：可选，默认 `ap-southeast-1`。
-- `XIA_XIAOJI_STORAGE_BUCKET`：存储桶名称。
+服务端变量名包括：
+- RTC_SIGNALING_URL
+- RTC_SIGNALING_JWT_SECRET
+- 可选 RTC_ICE_SERVERS_JSON
 
-当前后端使用 S3 PutObject/GetObject 和预签名下载 URL。存储桶应设为私有，并按最小权限原则发放凭据。
+若没有自定义 ICE JSON，服务端默认使用 Cloudflare STUN。若同时配置 CLOUDFLARE_TURN_KEY_ID 和 CLOUDFLARE_TURN_KEY_SECRET，服务端可以申请短期 TURN 凭证；但必须先确认数据库中的 cloudflare_usage_guard 监控记录：
+- monitor_ok = true
+- blocked = false
+- last_checked_at 距当前时间不超过 10 分钟。
 
-## 其他运行配置
+审计读取时（2026-12-11 20:03:43 UTC），本月监控记录为健康且未阻断。代码每 5 分钟轮询 Cloudflare Analytics；监控不健康/过期则 fail closed 并回退 STUN。代码阈值默认约为 700 GB warning、800 GB restrict、900 GB stop、950 GB emergency；应用端保护不是供应商账单硬上限，Cloudflare 实际计量仍是最终权威。
 
-- `PORT`：可选，默认 8080；Render 通常会注入。
-- `HOST`：可选，默认 `0.0.0.0`。
-- `TENCENTCLOUD_SECRET_ID`、`TENCENTCLOUD_SECRET_KEY`、`TENCENTCLOUD_REGION`：当前源代码未引用，不应仅因旧文档提及就配置或轮换。
+Cloudflare SFU 路径需同时满足 CLOUDFLARE_REALTIME_ENABLED=true、CLOUDFLARE_SFU_USAGE_MONITOR_CONFIRMED=true、CLOUDFLARE_REALTIME_APP_ID 和 CLOUDFLARE_REALTIME_APP_SECRET。变量名存在不等于开关实际启用；需要读不含秘密的健康状态或发起测试会话核验。
 
-## Neon AI Gateway 与 OpenAI
+## Agnes AI
 
-Neon AI Gateway 已在 Neon 项目侧启用，但当前服务端代码没有通过它发送模型请求。当前代码也没有读取 `OPENAI_API_KEY`。因此，现阶段不需要为了现有 AI 功能创建 OpenAI API Key，也不能把“Neon AI Gateway 已启用”描述为“夏小集 AI 已经经由 Gateway 调用”。
+- AGNES_API_KEY。
+- AGNES_BASE_URL（默认 https://apihub.agnes-ai.com）。
+- AGNES_CHAT_MODEL、AGNES_IMAGE_MODEL。
+- AGNES_VIDEO_ENABLED、AGNES_VIDEO_MODEL。
 
-若未来决定迁移到 Neon AI Gateway 或 OpenAI，应先实现并测试明确的供应商适配层，再更新密钥、成本控制、错误处理和文档；不得在没有代码调用的情况下宣称已接通。
+当前代码直接访问 Agnes API。AI 视频生成可能消耗额度或产生费用，必须以供应商账户实际授权和价格为准；不要为了诊断擅自开启收费任务。
 
-## 尚未接入的外部能力
+## S3 兼容对象存储
 
-- **远程推送**：需要 Firebase/FCM 项目、应用标识匹配和服务端凭据；当前本机通知设置不等于远程推送。FCM 本身免消息费，但送达受 Android 系统后台策略和厂商限制。
-- **语音/视频通话**：一对一 P2P 信令直接由现有 Render Fastify API 的 `/ws/<callId>` WebSocket 端点承载，不再依赖 Cloudflare Worker、Durable Objects 或 Cloudflare-GitHub OAuth。Render 需设置 `RTC_SIGNALING_URL`（API 的 HTTPS 根地址，不带 `/ws`）和 `RTC_SIGNALING_JWT_SECRET`（至少 32 位随机密钥；仅保存在 Render 服务端）。后端签发短期 HS256 信令票据，并验证用户、通话 ID、好友双方身份和有效期，只在两位通话成员之间转发 Offer/Answer/ICE。当前 Android WebRTC 仍使用 STUN，尚无 TURN 中继，因此部分对称 NAT、企业网络或运营商网络可能无法直连；后台 FCM 来电仍需 Firebase 项目凭据才能实际送达。通话记录保存在 PostgreSQL，但活动 WebSocket 和短暂待发送信令存在单个 Render 进程内；服务重启会断开连接，客户端可重连并重新协商，但这不是多实例高可用方案。
-- **短信/邮箱验证**：需要供应商账号、签名/模板和合规配置；当前账号标识不代表手机号或邮箱已验证。
-- **真实支付**：需要合规支付服务商、商户开通、证书和回调验签；当前钱包旧数据与支付能力必须分开处理。未完成前不开放真实资金操作。
+- AWS_ENDPOINT_URL_S3
+- AWS_ACCESS_KEY_ID
+- AWS_SECRET_ACCESS_KEY
+- AWS_REGION
+- XIA_XIAOJI_STORAGE_BUCKET
 
-## 安全原则
+桶应设为私有，凭据遵循最小权限原则。上传票据有时效并绑定用户、对象 key 和内容长度；客户端下载仍须鉴权。
 
-1. 不在聊天、日志、提交记录或客户端中暴露密钥和数据库连接串。
-2. 不擅自开启可能收费的模型、视频或存储套餐。
-3. 生产迁移前创建并核验可恢复的数据库备份。
-4. 对外发布前验证鉴权、访问控制、速率限制、媒体私有权限和错误日志脱敏。
+## 未接入或未完成
+
+- SMS/email OTP、手机号/邮箱所有权验证。
+- 真实支付/钱包、转账和收款。
+- 端到端加密。
+- 没有取得授权的第三方小说全库 API/正文。
+- Cloudflare SFU/TURN 是否可用须按上述运行时门控核验；不能只看变量名。
+- 当前代码未通过 Neon AI Gateway 或 OpenAI API 发模型请求。Neon AI Gateway 在 Neon 项目侧启用，不代表 app 的请求已经路由到 Gateway。
+
+## 密钥安全
+
+1. 不在 Android APK 内放服务端凭据。
+2. 不在聊天、GitHub 源码、Issue 或日志中暴露连接串和私钥。
+3. 只有在明确授权且先检查当前环境变量名称后才可更改运行配置。
+4. 生产数据库迁移前，先有可恢复备份并独立分支验证。
