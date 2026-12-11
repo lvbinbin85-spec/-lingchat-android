@@ -1,12 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.52",
-  "versionCode": 71,
-  "apkSizeBytes": 171811093,
+  "versionName": "0.9.53",
+  "versionCode": 72,
+  "apkSizeBytes": 171811121,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-11T19:30:11Z",
-  "notes": "- 小说首页增加七猫中文网官方免费书库入口，在夏小集内部 WebView 打开平台免费作品筛选页。\n- 阅读页面限制在七猫官方 HTTPS 域名内，不抓取、复制或缓存正文，不绕过广告、登录或 VIP 付费规则。\n- 明确区分平台免费区与需要会员/付费的章节，避免将试读章节标记为免费全本。\n- 修复原创/自有小说的管理员上架校验；公共书库仍仅展示版权状态与授权期限通过核验的正版授权作品。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.52-71/xiaxiaoji-release.apk",
-  "sha256": "5ea62ea598d234c6bf44d4781a45ee044364ac553732e0853ef51866781ed808",
+  "releasedAt": "2026-12-11T19:50:02Z",
+  "notes": "- 修复点对点视频通话本机预览 TextureView 可能未参与最终画面合成的问题：保持本机预览层持续可见，绑定摄像头轨道后主动请求刷新并补充 Surface/EGL 诊断。\n- 聊天图片与视频缩略图按原始媒体宽高比自适应显示，不再使用固定比例拉伸或裁切视频封面。\n- 图片和视频点击后使用全屏查看器；图片完整适配屏幕，视频按媒体宽高与旋转信息适配画面。\n- 增加保存原始图片/视频到系统相册功能，使用原始下载文件，不保存压缩后的聊天缩略图。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.53-72/xiaxiaoji-release.apk",
+  "sha256": "693cac212b055ebbcc62a871535c0fba9e8f38c0c1f50bf9962911d211e9f7e0",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
