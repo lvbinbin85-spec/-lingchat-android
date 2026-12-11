@@ -1,55 +1,73 @@
-# 夏小集部署与当前线上状态
+# 夏小集部署与生产状态
 
-## 当前部署
+最后核对日期：2026-12-12。
 
-- API：Render Web Service `xiaxiaoji-api-difc`，Singapore，Free 实例。
-- 服务地址：`https://xiaxiaoji-api-difc.onrender.com`。
-- 健康检查路径：`/healthz`。
-- 数据库：Neon 项目 `xiaxiaoji-db`，主分支位于 AWS Singapore。
-- GitHub 仓库：`lvbinbin85-spec/-lingchat-android`，Render 跟踪 `main` 分支并启用自动部署。
+## 当前生产部署
 
-**版本说明：** Android 当前代码版本是 `0.8.0`（versionCode 9），不是 `8.0.0`。本次文档更新时，Render 最近一次成功部署仍对应旧的 `0.6.0` 提交；不要据此宣称 0.8.0 后端已经在线。
+- Render Web Service：xiaxiaoji-api-difc。
+- Service ID：srv-dcaj0ee8bjmc73aaemf0。
+- URL：https://xiaxiaoji-api-difc.onrender.com。
+- Region：Singapore；Plan：Free；当前 1 个实例。
+- 部署分支：feature/one-to-one-only，启用 push 自动部署。
+- 最近一次已核实的 live deploy commit：eccb309175ed233db24b494f5f9ee4446a8a9a94；生产 server/src/server.ts 与该分支当前文件 blob 一致。
+- Neon 项目：xiaxiaoji-db（project royal-mud-77932084），PostgreSQL 16，AWS Singapore，默认分支 main。
+- Render Free 服务不提供 SLA；空闲休眠、启动延迟和实例重启可能影响首次请求及长连接。
 
-## 数据库迁移保护
+Render 日志查询接口在本次审计时返回 Loki 503，因此未能完成基于近期日志的零错误确认。不得把“部署状态 live”写成“所有业务已经实机验收”。
 
-当前仓库包含迁移 `20261207000000_remove_wallet`，SQL 为 `DROP TABLE IF EXISTS`，用于删除 `WalletTransaction` 和 `WalletAccount` 两张旧表。
+## 数据库迁移状态
 
-**本次生产变更已执行：** 已先创建手动快照 `xiaxiaoji-pre-0.8.0-upgrade-backup`，并在独立 Neon 分支验证迁移，再按用户授权删除生产库两张旧表。复核时两张表均不存在。生产 `_prisma_migrations` 尚未登记 `20261207000000_remove_wallet`；下一次服务部署会运行 Docker 启动命令中的 `npx prisma migrate deploy`，以幂等 SQL 补记迁移。部署后必须确认 Render 日志无迁移错误，并检查 `_prisma_migrations` 中该迁移已完成。
+生产 Neon 的 _prisma_migrations 有 13 条记录；本次审计读取的所有记录均有 finished_at 且 rolled_back_at 为空，最新为 20261211010000_novel_platform。生产 schema 与当前仓库 server/prisma/schema.prisma 对应。
 
-今后任何新的破坏性迁移，仍须先创建可恢复备份、隔离分支验证和检查应用兼容性。
+最近核验的主要表数据量（仅供容量观察，非业务 SLA）：User 2、Conversation 1、Message 36、PushDevice 1、RtcCall 53（状态均为 ENDED）、NovelBook 0。不得在公开文档写入用户 ID、消息内容、设备 token 或其他个人数据。
 
-## Render 运行配置
+任何破坏性迁移仍须先创建可恢复备份、在独立 Neon 分支测试、验证回滚策略，再按变更审批流程应用到生产库。
 
-后端至少需要：
-- `DATABASE_URL`
-- `JWT_SECRET`（至少 32 个字符）
-- `RTC_SIGNALING_URL`（P2P 信令使用的 API HTTPS 根地址）
-- `RTC_SIGNALING_JWT_SECRET`（至少 32 个字符的随机信令密钥）
-- 视功能而定的 `AGNES_API_KEY`、Agnes 模型配置和 S3 兼容对象存储配置
+## 服务端环境变量
 
-完整变量名与说明见 `docs/EXTERNAL_SERVICES.md`。密钥值不得写入仓库或聊天记录。视频功能默认关闭，未经费用确认不得开启。
+变量名称可通过 Render Dashboard / Render MCP 的只读环境变量列表核对；本文件不包含任何秘密值。
 
-Docker 容器启动时会先执行 `npx prisma migrate deploy`，再启动 Node 服务。因此，触发部署前必须先审查待执行迁移。
+基本运行项：
+- DATABASE_URL、DATABASE_URL_UNPOOLED
+- JWT_SECRET
+- PORT、HOST、NODE_ENV
+- NOVEL_ADMIN_TOKEN
 
-## 发布验收步骤
+按功能配置：
+- Firebase：FIREBASE_SERVICE_ACCOUNT_JSON、FIREBASE_ANDROID_PROJECT_ID。
+- P2P：RTC_SIGNALING_URL、RTC_SIGNALING_JWT_SECRET，可选 RTC_ICE_SERVERS_JSON。
+- Cloudflare TURN/SFU：CLOUDFLARE_TURN_KEY_ID、CLOUDFLARE_TURN_KEY_SECRET，以及 SFU 相关开关/应用凭据和流量监控凭据。
+- S3：AWS_ENDPOINT_URL_S3、AWS_ACCESS_KEY_ID、AWS_SECRET_ACCESS_KEY、AWS_REGION、XIA_XIAOJI_STORAGE_BUCKET。
+- Agnes：AGNES_API_KEY 及模型/视频开关。
 
-1. 对生产 Neon 分支创建手动快照，并确认快照可用于恢复。
-2. 在独立 Neon 分支执行待发布迁移，核对迁移结果和数据结构。
-3. 在 GitHub 确认后端 CI、类型检查和 Docker 构建通过。
-4. 核对 Render 环境变量名称与功能依赖；不回显密钥值。
-5. 确认生产数据迁移方案后再触发 Render 部署。
-6. 等待 Render 部署状态为 `live`，检查启动日志无迁移或数据库错误。
-7. 请求 `/healthz`，必须返回 `status: ok` 和 `database: connected`。
-8. 使用测试账号验证注册/登录、鉴权、好友、双客户端实时消息、消息历史、媒体上传/下载和 AI 功能；不得使用真实用户账号做破坏性测试。
-9. 记录部署 commit、迁移结果、回滚点和验收结果。
+仅检查变量“名称存在”不代表变量值正确；Firebase 配对要由 /healthz 的 pushConfig.projectsMatch 或服务端启动日志确认，第三方服务凭据要通过真实的无敏感信息诊断确认。不要在聊天或 GitHub 写入密钥值。
 
-## 免费实例限制
+## Android 发布
 
-Render Free 服务可能因空闲而休眠并在请求时唤醒，也可能重启；不应作为高可用或正式商用 SLA 承诺。Neon 和对象存储同样受套餐配额、网络流量和供应商价格影响。上线前应核实当前账户套餐及额度，避免未经批准产生费用。
+- 正式版本：0.9.53 / versionCode 72。
+- 正式包名：com.lingchat.app。
+- 当前公开 Release tag：xiaxiaoji-v0.9.53-72。
+- APK 文件：xiaxiaoji-release.apk；更新清单：xiaxiaoji-update.json。
+- 正式发布需有长期签名密钥、有效 Firebase Android 配置、Android 编译/单测/Lint 以及签名校验。
+- 自动发布工作流：.github/workflows/publish-app-update.yml；Android 验证：.github/workflows/android.yml。
 
-## 已知架构限制与后续工作
+更新版本时，必须同时增加 versionCode、更新 versionName 和 CHANGELOG.md；不得复用已发布版本码。确认签名证书与上一正式版一致后，再发布更新清单。
 
-- 当前 WebSocket 连接表保存在单个 Node 进程内；多实例部署前需 Redis Pub/Sub 或同等分布式事件总线。
-- 账号注册/登录当前不等于手机号/邮箱所有权验证。
-- 远程推送、RTC 通话、端到端加密、真实支付仍需独立设计、接入与安全审核。
-- API 契约见 `docs/API_CONTRACT.md`；技术概览见 `docs/TECH_SPEC.md`。
+## 建议的发布验收清单
+
+1. GitHub Android 验证、Backend 验证全部结束且成功。
+2. Prisma schema 与生产迁移一致；在生产操作前另行确认备份可恢复。
+3. Render deploy 状态为 live，部署 commit 与计划发布代码相符。
+4. 通过健康检查验证 database 和 Firebase 配对状态；如果 endpoint 不可访问，不得记为通过。
+5. 测试账号验证注册/登录、好友、REST/WebSocket 消息、已读、媒体上传/下载、推送登记。
+6. 两台真实 Android 设备分别登录并验证 FCM token 注册；分别在前台、后台、锁屏和进程终止时测试消息/来电推送。
+7. 两台真实设备实际测试视频摄像头、对方视频解码、EGL/TextureView 渲染、麦克风/扬声器、Wi-Fi/移动网络切换。
+8. 验证图片/视频全屏显示、原始比例、旋转方向和 MediaStore 保存。
+9. 记录 build run、commit、APK 哈希、签名指纹和真机验收结果。
+
+## 已知限制
+
+- Render Free 单实例可能休眠，不提供高可用 SLA。
+- WebSocket 活动连接和部分通话状态仍有进程内状态，多实例前需共享事件总线和原子状态管理。
+- P2P 依赖 ICE/STUN/TURN 实际可达，运营商网络不保证全覆盖。
+- 不支持真实钱包/支付；短信/邮箱验证、端到端加密尚未完成。
