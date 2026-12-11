@@ -161,7 +161,7 @@ jobs:
             -H "Authorization: Bearer $admin" -H "Content-Type: application/json" \
             -d '{"chapterNumber":1,"title":"测试章节","content":"仅用于验证授权过期保护。","publish":true}' >/dev/null
           expired_publish_status=$(curl --silent --show-error -o /tmp/novel-expired-publish.json -w "%{http_code}" \
-            -X POST "$base/v1/admin/novels/$licensed_id/publish" -H "Authorization: Bearer $admin")
+            -X POST "$base/v1/admin/novels/$licensed_id/publish" -H "Authorization: Bearer $admin" || true)
           test "$expired_publish_status" = "409"
           jq -e '.error == "NOVEL_RIGHTS_NOT_ACTIVE"' /tmp/novel-expired-publish.json >/dev/null
       - name: Smoke test registration, login, friendship and messaging
