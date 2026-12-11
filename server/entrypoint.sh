@@ -7,7 +7,7 @@ set -eu
 attempt=1
 max_attempts=6
 while [ "$attempt" -le "$max_attempts" ]; do
-  if npx prisma migrate deploy; then
+  if DATABASE_URL="${DATABASE_URL_UNPOOLED:-$DATABASE_URL}" npx prisma migrate deploy; then
     echo "Database migrations are ready."
     break
   fi
