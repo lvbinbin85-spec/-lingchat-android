@@ -1,40 +1,35 @@
-# 夏小集推送链路审计记录
+# 夏小集推送链路审计
 
-审计分支：`feature/one-to-one-only`
+最后核对：2026-12-12。
 
-## 结论
+## 当前实现
 
-未发现按手机号、固定用户 ID、特定好友或测试账号放行消息推送的白名单。服务端以会话成员的 `userId` 为收件人，并将消息/来电推送发送到该用户在 `PushDevice` 中登记的全部设备 token。
+- Android 工程包含 Firebase Google Services 配置；项目 ID 为 xxji-c710e，包名 com.lingchat.app。
+- Server 通过 Firebase Admin HTTP v1（服务账号 JWT/OAuth）向用户在 PushDevice 表中登记的设备 token 发送数据消息。
+- Android 的 PushNotifications 实现 token 获取、有限重试、设备注册/注销/核验、通知渠道和 token 轮换后的重新登记。
+- 消息推送会尊重账号设置中的新消息通知开关，并在应用处于前台且当前会话正在打开时抑制系统通知。
+- 来电 FCM 只是唤醒提示；客户端收到后会请求认证的 /v1/calls/incoming API 核实 callId 和 conversationId，再显示来电提醒。
+- 由于 FCM 的后台投递受 Android 通知权限、厂商后台策略、Google Play 服务和网络影响，服务端接受消息不等于用户屏幕一定显示。
 
-因此，“某台手机可以收到、另一台手机收不到”的直接判定点是：**未成功登记到服务器的手机不会出现在接收设备列表中**。生产日志曾记录目标账号为 0 台登记设备时，来电推送被正常跳过。另一台手机的截图显示 FCM token 获取异常 `SERVICE_NOT_AVAILABLE`。
+## 生产观察
 
-## 已修复的代码问题
+Neon 生产库在本次审计读取时只有 1 个 ANDROID PushDevice token。生产库有 2 个用户，但这两个计数不能证明第二台手机一定缺少登记，因为设备 token 与账号不是一一对应关系；若一台设备切换账号，同一个 token 会被关联到当前账号。
 
-1. Android 获取 FCM token 增加有限次数、退避重试；设备登记 HTTP 请求对网络错误、408、429 和 5xx 有限重试。
-2. 设备登记与注销请求使用单线程队列，避免同一安装在退出/重登时出现 POST/DELETE 竞态；排队执行 POST 前再次核对当前登录 token，阻止旧账号的迟到回调重新绑定设备。
-3. 设置页改为服务端核验“当前手机的 FCM token 是否属于当前账号”，并同时显示账号登记设备总数，不再只凭账号总数推断当前手机已登记。
-4. REST 消息发送与 WebSocket `message.send` 现在共用同一条 FCM fan-out 路径。之前 WebSocket 的 `createMessage()` 只做实时 socket 广播，未触发离线 FCM。
-5. FCM 发送增加网络/超时/限流/服务端临时错误重试，遇到 401 刷新 OAuth token 后重试。
-6. 只有 FCM 明确返回 `UNREGISTERED` 才删除失效 token；不再把所有 HTTP 404 都当作设备 token 失效。
-7. 新消息 FCM 通知现在遵循账号级“新消息通知”开关。
-8. 正式 APK 发布流程将 Firebase Android 客户端配置设为硬性门槛；缺少配置时可以生成私有验证包，但不能发布到正式更新源。
+**要求：**每台要接收推送的实体手机必须分别登录目标账号，并在设置页执行“重新登记本机推送设备”，直到显示“当前手机已登记”。然后在另一台设备发送消息/呼叫，测试本机前台、后台、锁屏和进程终止状态。
 
-## 自动化验收
+## 安全存储修复（当前分支）
 
-Backend push validation 使用独立 PostgreSQL、临时 RSA 服务账号和模拟 FCM 端点，不读取或修改生产用户数据。测试建立三个测试账号、两个好友关系，并登记 sender 一台设备、friend A 两台设备、friend B 一台设备，验证：
+- 当前分支把会话访问令牌和会话资料保存在 Android Keystore AES-GCM 加密的 SharedPreferences 记录中。
+- FCM token 刷新、设备登记 stale-session 检查、通知偏好和来电验证必须使用相同 Keystore 解密入口；不得再从旧的明文 cloud_access_token、cloud_user_id 键读取。
+- 首次启动会从旧版明文偏好迁移到加密记录并删除旧键；若 Keystore 解密失败则 fail closed，需要重新登录。
+- 应用设置 allowBackup=false，避免把应用私有数据备份到其他设备后出现原设备 Keystore key 缺失。
 
-- 当前手机登记核验与账号设备总数相互独立；
-- REST 消息推送给 friend A 的两台设备，且不发送给 sender 或 friend B；
-- WebSocket 消息也触发 FCM，并只发给正确好友；
-- 来电推送发给被叫账号的所有已登记设备，不发送给其他账号；
-- 多账号和多设备间的 token 关系互不串号。
+上述加密会话修复仍需由后续正式 APK 编译和真机迁移测试确认，不能因为已提交代码就宣称已在用户手机生效。
 
-已通过的 GitHub Actions 后端推送专项测试日志输出：`PUSH_VALIDATION_PASSED`。Android 编译和更新策略单元测试已通过；最后一轮 Android Lint 检查仍在运行，需以该轮流水线最终结果为准。
+## 关键故障定位
 
-## 尚未解除的正式发布阻断项
-
-在 0.9.13 和 0.9.14 的正式构建日志中，`FIREBASE_GOOGLE_SERVICES_JSON` 缺失，Android APK 因此未包含该 Firebase 项目的客户端配置。服务端 Firebase Admin 凭据与 Android 客户端配置是两份不同配置：仅有服务器端服务账号不能让 Android 手机获取 FCM 注册 token。
-
-需要恢复与 Render 后端 Firebase Admin 服务账号**同一个 Firebase 项目**的 Android 配置文件 `google-services.json`，并确认其中 Android package 为 `com.lingchat.app`。正式发布工作流现已阻止缺少该配置的 APK 进入公开更新源。
-
-自动化模拟只能证明服务端分发逻辑和账号隔离；不能替代真实手机在 Google Play 服务、通知权限、后台省电策略和实际移动网络上的验收。
+1. 设置页“服务器核验”显示当前手机未登记：检查 FCM token 获取、系统 Google Play 服务、网络、Firebase Android project 和服务端 service account project 是否匹配。
+2. token 获取失败 SERVICE_NOT_AVAILABLE：Android 有限退避重试；若持续失败，检查网络、日期时间、Google Play 服务和 Firebase 项目状态。
+3. Server healthz 的 pushConfig.projectsMatch 必须为 true 才能证明 Firebase server account 与 Android project 配对。
+4. 服务端登记设备数量只代表 token 行数；要判断某台设备，必须发送 token 核验请求。
+5. Android 系统通知关闭或 Android 13+ 没有 POST_NOTIFICATIONS 授权时，推送可能收到但不显示。
