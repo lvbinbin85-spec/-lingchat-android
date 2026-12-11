@@ -161,7 +161,7 @@ object PushNotifications {
     fun areMessageNotificationsEnabled(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
         // Session identity is encrypted at rest; use the shared Keystore-backed reader.
-        val userId = CloudSessionVault.readUserId(context) ?: return true
+        val userId = CloudSessionVault.readUserId(context) ?: return false
         return runCatching {
             val digest = MessageDigest.getInstance("SHA-256").digest(userId.toByteArray(Charsets.UTF_8))
             val prefix = "account_" + digest.take(8).joinToString("") { "%02x".format(it) }
