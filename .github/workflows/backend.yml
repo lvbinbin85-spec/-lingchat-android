@@ -85,6 +85,7 @@ jobs:
           JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
           PORT: "8080"
           HOST: 0.0.0.0
+          NOVEL_ADMIN_TOKEN: ci-only-novel-admin-token
       - name: Start isolated upload-proxy API with mock storage
         run: |
           npm start > /tmp/xiaxiaoji-upload-api.log 2>&1 &
@@ -119,6 +120,50 @@ jobs:
             (.sha256 | test("^[a-fA-F0-9]{64}$")) and
             (.signerSha256 | test("^[a-fA-F0-9]{64}$"))
           ' >/dev/null
+      - name: Smoke test novel copyright and publishing protections
+        run: |
+          set -euo pipefail
+          base="http://127.0.0.1:8080"
+          admin="ci-only-novel-admin-token"
+
+          # Admin write APIs must reject requests without the separate admin token.
+          unauth_status=$(curl --silent --show-error -o /tmp/novel-admin-denied.json -w "%{http_code}" \
+            -X POST "$base/v1/admin/novels" -H "Content-Type: application/json" \
+            -d '{"title":"未授权测试","author":"CI"}')
+          test "$unauth_status" = "403"
+
+          # A licensed record with an invalid rights window must be rejected at input validation.
+          invalid_rights_status=$(curl --silent --show-error -o /tmp/novel-rights-invalid.json -w "%{http_code}" \
+            -X POST "$base/v1/admin/novels/licensed" -H "Authorization: Bearer $admin" \
+            -H "Content-Type: application/json" \
+            -d '{"title":"授权日期错误测试","author":"CI","provider":"CI Partner","providerBookId":"invalid-window","rightsTerritory":"CN","rightsStartAt":"2026-12-20T00:00:00.000Z","rightsEndAt":"2026-12-19T00:00:00.000Z"}')
+          test "$invalid_rights_status" = "400"
+
+          # An original title is created unpublished, receives a chapter, then can be published.
+          original=$(curl --fail --silent --show-error -X POST "$base/v1/admin/novels" \
+            -H "Authorization: Bearer $admin" -H "Content-Type: application/json" \
+            -d '{"title":"CI原创作品测试","author":"夏小集原创测试","description":"自动化测试数据，不作为正式书目展示。","category":"测试"}')
+          book_id=$(printf '%s' "$original" | jq -r '.book.id')
+          test -n "$book_id" -a "$book_id" != "null"
+          printf '%s' "$original" | jq -e '.book.isPublished == false and .book.sourceType == "ORIGINAL" and .book.rightsStatus == "OWNED"' >/dev/null
+          curl --fail --silent --show-error -X POST "$base/v1/admin/novels/$book_id/chapters" \
+            -H "Authorization: Bearer $admin" -H "Content-Type: application/json" \
+            -d '{"chapterNumber":1,"title":"第一章","content":"这是仅用于 CI 的章节内容。","publish":true}' | jq -e '.chapter.isPublished == true' >/dev/null
+          curl --fail --silent --show-error -X POST "$base/v1/admin/novels/$book_id/publish" \
+            -H "Authorization: Bearer $admin" | jq -e '.book.isPublished == true' >/dev/null
+
+          # Even with a published chapter, an expired licensed title cannot be put on shelf/catalog.
+          licensed=$(curl --fail --silent --show-error -X POST "$base/v1/admin/novels/licensed" \
+            -H "Authorization: Bearer $admin" -H "Content-Type: application/json" \
+            -d '{"title":"已过期授权测试","author":"CI","provider":"CI Partner","providerBookId":"expired-rights","rightsTerritory":"CN","rightsStartAt":"2020-01-01T00:00:00.000Z","rightsEndAt":"2021-01-01T00:00:00.000Z"}')
+          licensed_id=$(printf '%s' "$licensed" | jq -r '.book.id')
+          curl --fail --silent --show-error -X POST "$base/v1/admin/novels/$licensed_id/chapters" \
+            -H "Authorization: Bearer $admin" -H "Content-Type: application/json" \
+            -d '{"chapterNumber":1,"title":"测试章节","content":"仅用于验证授权过期保护。","publish":true}' >/dev/null
+          expired_publish_status=$(curl --silent --show-error -o /tmp/novel-expired-publish.json -w "%{http_code}" \
+            -X POST "$base/v1/admin/novels/$licensed_id/publish" -H "Authorization: Bearer $admin")
+          test "$expired_publish_status" = "409"
+          jq -e '.error == "NOVEL_RIGHTS_NOT_ACTIVE"' /tmp/novel-expired-publish.json >/dev/null
       - name: Smoke test registration, login, friendship and messaging
         run: |
           set -euo pipefail
