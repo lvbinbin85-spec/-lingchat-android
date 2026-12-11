@@ -7717,7 +7717,7 @@ private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBoo
                     add(NovelBookCard(item.optString("id"), item.optString("title"), item.optString("author"), item.optString("description"), item.optString("category"), item.optInt("chapterCount")))
                 }
             }
-            notice = if (books.isEmpty()) "正版内容合作正在洽谈，原创书库也在筹备中。签约和内容审核完成后，这里会展示真实作品。" else null
+            notice = if (books.isEmpty()) "目前还没有可在夏小集内阅读的已授权小说。平台接入状态请查看下方列表。" else null
         } catch (e: Exception) { notice = e.message ?: "小说书库加载失败" }
         finally { loading = false }
     }
@@ -7732,6 +7732,28 @@ private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBoo
                 FilterChip(selected = (if (label == "全部") category.isBlank() else category == label), onClick = {
                     category = if (label == "全部") "" else label; scope.launch { load() }
                 }, label = { Text(label) })
+            }
+        }
+
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Text("正版内容平台", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("仅在取得官方接口或站内阅读授权后开放正文阅读", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp, bottom = 8.dp))
+            listOf(
+                "七猫免费小说" to "第一优先 · 接入准备中",
+                "番茄小说" to "第二优先 · 等待接入",
+                "起点读书" to "第三优先 · 等待接入",
+                "百度阅读" to "第四优先 · 等待接入",
+                "盐言故事" to "第五优先 · 等待接入"
+            ).forEachIndexed { index, item ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text((index + 1).toString(), color = Sub, fontSize = 12.sp, modifier = Modifier.width(24.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(item.first, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(item.second, color = Sub, fontSize = 11.sp)
+                    }
+                    Text("未授权", color = Sub, fontSize = 11.sp)
+                }
+                if (index < 4) HorizontalDivider(color = Line)
             }
         }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
