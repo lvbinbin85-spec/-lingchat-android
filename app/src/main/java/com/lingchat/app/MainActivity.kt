@@ -1608,36 +1608,162 @@ private data class CloudSession(
 
 private const val API_BASE_URL = "https://xiaxiaoji-api-difc.onrender.com"
 
+/**
+ * Encrypts the bearer token and session metadata with a non-exportable AES key
+ * stored by Android Keystore. The encrypted value can be backed up as ordinary
+ * app data, but it cannot be decrypted without the original device key.
+ */
+private object CloudSessionVault {
+    private const val PREF_KEY = "cloud_session_encrypted_v1"
+    private const val KEY_ALIAS = "com.lingchat.app.cloud-session.v1"
+    private const val LEGACY_TOKEN_KEY = "cloud_access_token"
+    private val legacyKeys = listOf(
+        LEGACY_TOKEN_KEY,
+        "cloud_user_id",
+        "cloud_identifier",
+        "cloud_display_name",
+        "cloud_bio",
+        "cloud_avatar_url"
+    )
+
+    private fun keyStore(): java.security.KeyStore =
+        java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun secretKey(): javax.crypto.SecretKey {
+        val store = keyStore()
+        (store.getKey(KEY_ALIAS, null) as? javax.crypto.SecretKey)?.let { return it }
+        val generator = javax.crypto.KeyGenerator.getInstance(
+            android.security.keystore.KeyProperties.KEY_ALGORITHM_AES,
+            "AndroidKeyStore"
+        )
+        val spec = android.security.keystore.KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
+                android.security.keystore.KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    fun encrypt(plainText: String): String {
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, secretKey())
+        val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val iv = cipher.iv
+        require(iv.size == 12) { "Unexpected AES-GCM IV length" }
+        val packed = ByteArray(1 + iv.size + encrypted.size)
+        packed[0] = 1
+        System.arraycopy(iv, 0, packed, 1, iv.size)
+        System.arraycopy(encrypted, 0, packed, 1 + iv.size, encrypted.size)
+        return android.util.Base64.encodeToString(packed, android.util.Base64.NO_WRAP)
+    }
+
+    fun decrypt(encoded: String): String? = runCatching {
+        val packed = android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP)
+        require(packed.size > 1 + 12 + 16 && packed[0].toInt() == 1) { "Invalid encrypted session envelope" }
+        val iv = packed.copyOfRange(1, 13)
+        val cipherText = packed.copyOfRange(13, packed.size)
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            javax.crypto.Cipher.DECRYPT_MODE,
+            secretKey(),
+            javax.crypto.spec.GCMParameterSpec(128, iv)
+        )
+        String(cipher.doFinal(cipherText), Charsets.UTF_8)
+    }.getOrNull()
+
+    fun preferenceKey(): String = PREF_KEY
+    fun legacyPreferenceKeys(): List<String> = legacyKeys
+}
+
+private fun cloudSessionJson(session: CloudSession): String =
+    JSONObject()
+        .put("userId", session.userId)
+        .put("identifier", session.identifier)
+        .put("displayName", session.displayName)
+        .put("accessToken", session.accessToken)
+        .put("bio", session.bio)
+        .put("avatarUrl", session.avatarUrl)
+        .toString()
+
+private fun parseCloudSession(raw: String): CloudSession? = runCatching {
+    val value = JSONObject(raw)
+    val token = value.optString("accessToken")
+    val userId = value.optString("userId")
+    val identifier = value.optString("identifier")
+    val displayName = value.optString("displayName")
+    if (token.isBlank() || userId.isBlank() || identifier.isBlank() || displayName.isBlank()) {
+        return@runCatching null
+    }
+    CloudSession(
+        userId = userId,
+        identifier = identifier,
+        displayName = displayName,
+        accessToken = token,
+        bio = value.optString("bio"),
+        avatarUrl = value.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
+    )
+}.getOrNull()
+
 private fun loadCloudSession(prefs: android.content.SharedPreferences): CloudSession? {
-    val token = prefs.getString("cloud_access_token", null) ?: return null
-    val userId = prefs.getString("cloud_user_id", null) ?: return null
-    val identifier = prefs.getString("cloud_identifier", null) ?: return null
-    val displayName = prefs.getString("cloud_display_name", null) ?: return null
-    val bio = prefs.getString("cloud_bio", "").orEmpty()
-    val avatarUrl = prefs.getString("cloud_avatar_url", null)
-    return CloudSession(userId, identifier, displayName, token, bio, avatarUrl)
+    val encrypted = prefs.getString(CloudSessionVault.preferenceKey(), null)
+    if (!encrypted.isNullOrBlank()) {
+        val decrypted = CloudSessionVault.decrypt(encrypted)
+        val session = decrypted?.let(::parseCloudSession)
+        if (session != null) return session
+        // If the hardware-backed key is unavailable or the payload is damaged,
+        // fail closed instead of silently keeping an unusable bearer token.
+        prefs.edit()
+            .remove(CloudSessionVault.preferenceKey())
+            .apply {
+                CloudSessionVault.legacyPreferenceKeys().forEach(::remove)
+            }
+            .commit()
+        return null
+    }
+
+    // One-time migration from the previous plaintext SharedPreferences format.
+    val legacyToken = prefs.getString("cloud_access_token", null) ?: return null
+    val legacySession = CloudSession(
+        userId = prefs.getString("cloud_user_id", null).orEmpty(),
+        identifier = prefs.getString("cloud_identifier", null).orEmpty(),
+        displayName = prefs.getString("cloud_display_name", null).orEmpty(),
+        accessToken = legacyToken,
+        bio = prefs.getString("cloud_bio", "").orEmpty(),
+        avatarUrl = prefs.getString("cloud_avatar_url", null)
+    )
+    if (legacySession.userId.isBlank() || legacySession.identifier.isBlank() || legacySession.displayName.isBlank()) {
+        clearCloudSession(prefs)
+        return null
+    }
+    return runCatching {
+        val encryptedValue = CloudSessionVault.encrypt(cloudSessionJson(legacySession))
+        val editor = prefs.edit().putString(CloudSessionVault.preferenceKey(), encryptedValue)
+        CloudSessionVault.legacyPreferenceKeys().forEach(editor::remove)
+        check(editor.commit()) { "无法保存加密登录状态" }
+        legacySession
+    }.getOrElse {
+        clearCloudSession(prefs)
+        null
+    }
 }
 
 private fun saveCloudSession(prefs: android.content.SharedPreferences, session: CloudSession) {
-    prefs.edit()
-        .putString("cloud_access_token", session.accessToken)
-        .putString("cloud_user_id", session.userId)
-        .putString("cloud_identifier", session.identifier)
-        .putString("cloud_display_name", session.displayName)
-        .putString("cloud_bio", session.bio)
-        .putString("cloud_avatar_url", session.avatarUrl)
-        .apply()
+    val encrypted = CloudSessionVault.encrypt(cloudSessionJson(session))
+    val editor = prefs.edit().putString(CloudSessionVault.preferenceKey(), encrypted)
+    CloudSessionVault.legacyPreferenceKeys().forEach(editor::remove)
+    check(editor.commit()) { "无法安全保存登录状态，请重新登录后重试。" }
 }
 
 private fun clearCloudSession(prefs: android.content.SharedPreferences) {
-    prefs.edit()
-        .remove("cloud_access_token")
-        .remove("cloud_user_id")
-        .remove("cloud_identifier")
-        .remove("cloud_display_name")
-        .remove("cloud_bio")
-        .remove("cloud_avatar_url")
-        .apply()
+    val editor = prefs.edit().remove(CloudSessionVault.preferenceKey())
+    CloudSessionVault.legacyPreferenceKeys().forEach(editor::remove)
+    editor.commit()
 }
 
 private suspend fun cloudRequest(
