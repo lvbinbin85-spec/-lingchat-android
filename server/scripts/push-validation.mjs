@@ -1,11 +1,28 @@
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
+import { createHmac, randomUUID } from "node:crypto";
 
 const apiBase = process.env.XIA_XIAOJI_TEST_API ?? "http://127.0.0.1:8080";
 const fcmMockBase = process.env.XIA_XIAOJI_TEST_FCM_MOCK ?? "http://127.0.0.1:9090";
 
 function assert(condition, message) {
   if (!condition) throw new Error("PUSH_VALIDATION_FAILED: " + message);
+}
+
+function createInstallationSession(userId) {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) throw new Error("JWT_SECRET is required for simulated device sessions");
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({
+    sub: userId,
+    jti: randomUUID(),
+    iat: issuedAt,
+    exp: issuedAt + 7 * 24 * 60 * 60
+  })).toString("base64url");
+  const unsigned = header + "." + payload;
+  const signature = createHmac("sha256", secret).update(unsigned).digest("base64url");
+  return unsigned + "." + signature;
 }
 
 async function request(path, { token, method = "GET", body } = {}) {
@@ -136,16 +153,33 @@ async function main() {
   const conversationB = await createConversation(sender, recipientB);
 
   const senderDevice = "ci-device-sender-abcdefghijklmnopqrstuvwxyz";
-  const recipientADevice1 = "ci-device-friend-a-one-abcdefghijklmnopqrstuvwxyz";
-  const recipientADevice2 = "ci-device-friend-a-two-abcdefghijklmnopqrstuvwxyz";
+  const recipientADeviceCount = 100;
+  const recipientADevices = Array.from(
+    { length: recipientADeviceCount },
+    (_, index) => "ci-device-friend-a-" + String(index + 1).padStart(3, "0") + "-abcdefghijklmnopqrstuvwxyz"
+  );
   const recipientBDevice1 = "ci-device-friend-b-one-abcdefghijklmnopqrstuvwxyz";
 
   const senderStatus = await registerDevice(sender, senderDevice);
   assert(senderStatus.deviceCount === 1, "sender should have one device");
-  const aStatus1 = await registerDevice(recipientA, recipientADevice1);
-  assert(aStatus1.deviceCount === 1, "friend A first device count should be one");
-  const aStatus2 = await registerDevice(recipientA, recipientADevice2);
-  assert(aStatus2.deviceCount === 2, "friend A should support two devices under one account");
+
+  // Simulate 100 independently signed-in installations belonging to the same
+  // account. Each installation has a unique JWT session and FCM token, just as
+  // separate real app installs do. No two-device assumption is built into CI.
+  let recipientAStatus;
+  for (let index = 0; index < recipientADevices.length; index++) {
+    const installation = {
+      ...recipientA,
+      accessToken: createInstallationSession(recipientA.user.id)
+    };
+    recipientAStatus = await registerDevice(installation, recipientADevices[index]);
+    assert(
+      recipientAStatus.deviceCount === index + 1,
+      "friend A registered-device count should increase without a fixed device cap"
+    );
+  }
+  assert(recipientAStatus?.deviceCount === recipientADeviceCount, "friend A should support 100 installations under one account");
+
   const bStatus = await registerDevice(recipientB, recipientBDevice1);
   assert(bStatus.deviceCount === 1, "friend B should have one device");
 
@@ -154,8 +188,8 @@ async function main() {
     method: "POST",
     body: { token: "ci-device-not-registered-abcdefghijklmnopqrstuvwxyz", platform: "ANDROID" }
   });
-  assert(notRegistered.body?.currentDeviceRegistered === false, "verify endpoint must distinguish an unregistered current phone");
-  assert(notRegistered.body?.deviceCount === 2, "verify endpoint must keep account-wide device count separate");
+  assert(notRegistered.body?.currentDeviceRegistered === false, "verify endpoint must distinguish an unregistered installation");
+  assert(notRegistered.body?.deviceCount === recipientADeviceCount, "verify endpoint must report the full account-wide installation count");
 
   const restMessage = await request("/v1/conversations/" + conversationA + "/messages", {
     token: sender.accessToken,
@@ -166,11 +200,11 @@ async function main() {
   assert(restMessageId, "REST message id missing");
   const restPushes = await waitForMessages(
     (entry) => entry.data?.type === "message.new" && entry.data?.messageId === restMessageId,
-    2,
-    "REST multi-device message push"
+    recipientADeviceCount,
+    "REST 100-installation message push",
   );
   const restTokens = new Set(restPushes.map((entry) => entry.token));
-  assert(restTokens.has(recipientADevice1) && restTokens.has(recipientADevice2), "REST message must reach every registered device for friend A");
+  assert(recipientADevices.every((token) => restTokens.has(token)), "REST message must reach all 100 registered installations for friend A");
   assert(!restTokens.has(senderDevice) && !restTokens.has(recipientBDevice1), "REST message must not leak to unrelated accounts");
 
   const wsContent = "WebSocket push fanout check";
@@ -192,14 +226,14 @@ async function main() {
   assert(callId, "incoming call did not return a call id");
   const callPushes = await waitForMessages(
     (entry) => entry.data?.type === "call.invite" && entry.data?.callId === callId,
-    2,
-    "incoming call multi-device push"
+    recipientADeviceCount,
+    "incoming call 100-installation push"
   );
   const callTokens = new Set(callPushes.map((entry) => entry.token));
-  assert(callTokens.has(recipientADevice1) && callTokens.has(recipientADevice2), "incoming call must ring every registered phone for the callee");
+  assert(recipientADevices.every((token) => callTokens.has(token)), "incoming call must reach all 100 registered installations for the callee");
   assert(!callTokens.has(senderDevice) && !callTokens.has(recipientBDevice1), "incoming call must not be sent to other accounts");
 
-  process.stdout.write("PUSH_VALIDATION_PASSED: device verification, account isolation, multi-device REST, WebSocket, and incoming-call FCM fanout.\n");
+  process.stdout.write("PUSH_VALIDATION_PASSED: device verification, account isolation, 100-installation REST/call fanout, and WebSocket push.\n");
 }
 
 main().catch((error) => {
