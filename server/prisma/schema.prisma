@@ -31,6 +31,7 @@ model User {
   gender                 String          @default("")
   region                 String          @default("")
   avatarUrl              String?
+  profilePublic          Boolean         @default(true)
   presenceStatus         String          @default("在线")
   customPresenceText     String          @default("")
   presenceSymbol         String          @default("●")
