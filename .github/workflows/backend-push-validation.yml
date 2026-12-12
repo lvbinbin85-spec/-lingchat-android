@@ -5,7 +5,15 @@ on:
     branches:
       - feature/three-person-cloudflare-sfu
       - feature/one-to-one-only
+      - feature/automatic-device-sessions
       - fix/push-device-status-verification
+    paths:
+      - "server/**"
+      - "workers/rtc-signal/**"
+      - ".github/workflows/backend-push-validation.yml"
+  pull_request:
+    branches:
+      - feature/one-to-one-only
     paths:
       - "server/**"
       - "workers/rtc-signal/**"
