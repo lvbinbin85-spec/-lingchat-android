@@ -204,6 +204,76 @@ async function main() {
   assert.ok(momentsFromSecondInstall.moments.some((item) => item.id === moment.moment.id && item.content === momentContent),
     "Moments published from one install must appear on another install");
 
+  const aiUserMessageId = `ai-user-${suffix}`;
+  const aiAssistantMessageId = `ai-assistant-${suffix}`;
+  const aiUserMessage = `AI question from first install ${suffix}`;
+  const aiAssistantMessage = `AI answer from second install ${suffix}`;
+  await api("/v1/ai/history", {
+    method: "POST",
+    token: firstInstall.accessToken,
+    body: {
+      messages: [{
+        id: aiUserMessageId,
+        text: aiUserMessage,
+        fromMe: true,
+        time: "现在",
+        type: "TEXT"
+      }]
+    },
+    expected: [200]
+  });
+  const aiHistoryFromSecondInstall = await api("/v1/ai/history", { token: secondInstall.accessToken });
+  assert.ok(aiHistoryFromSecondInstall.messages.some((item) => item.id === aiUserMessageId && item.text === aiUserMessage),
+    "AI assistant history written by one install must appear on another install");
+
+  await api("/v1/ai/history", {
+    method: "POST",
+    token: secondInstall.accessToken,
+    body: {
+      messages: [{
+        id: aiAssistantMessageId,
+        text: aiAssistantMessage,
+        fromMe: false,
+        time: "现在",
+        type: "TEXT"
+      }]
+    },
+    expected: [200]
+  });
+  const aiHistoryFromFirstInstall = await api("/v1/ai/history", { token: firstInstall.accessToken });
+  assert.ok(aiHistoryFromFirstInstall.messages.some((item) => item.id === aiAssistantMessageId && item.text === aiAssistantMessage),
+    "AI assistant history updates must sync in both directions");
+  const aiHistoryOfFriend = await api("/v1/ai/history", { token: friend.accessToken });
+  assert.equal(aiHistoryOfFriend.messages.length, 0, "AI assistant transcripts must remain account-private");
+
+  await api("/v1/ai/history", {
+    method: "DELETE",
+    token: secondInstall.accessToken,
+    expected: [200]
+  });
+  const clearedAiHistory = await api("/v1/ai/history", { token: firstInstall.accessToken });
+  assert.equal(clearedAiHistory.messages.length, 0, "Clearing AI history on one install must clear it for every install");
+  assert.ok(clearedAiHistory.clearedAt, "Cloud history reset must expose a cleared-at marker to prevent stale local cache resurrection");
+
+  const postResetAiId = `ai-after-reset-${suffix}`;
+  await api("/v1/ai/history", {
+    method: "POST",
+    token: firstInstall.accessToken,
+    body: {
+      messages: [{
+        id: postResetAiId,
+        text: `New AI conversation after reset ${suffix}`,
+        fromMe: true,
+        time: "现在",
+        type: "TEXT"
+      }]
+    },
+    expected: [200]
+  });
+  const aiHistoryAfterReset = await api("/v1/ai/history", { token: secondInstall.accessToken });
+  assert.ok(aiHistoryAfterReset.messages.some((item) => item.id === postResetAiId));
+  assert.equal(aiHistoryAfterReset.clearedAt, null, "A new conversation must clear the previous reset marker");
+
   if (adminToken) {
     const book = await api("/v1/admin/novels", {
       method: "POST",
@@ -250,7 +320,7 @@ async function main() {
   }
 
   process.stdout.write(
-    "MULTI_INSTALL_DATA_VALIDATION_PASSED: independent sessions, profile, push devices, friends, friend settings, messages, read/unread/hide state, favorites, moments" +
+    "MULTI_INSTALL_DATA_VALIDATION_PASSED: independent sessions, profile, push devices, friends, friend settings, messages, read/unread/hide state, favorites, moments, private AI history and reset" +
     (adminToken ? ", novel shelf and reading progress" : "") +
     ".\n"
   );
