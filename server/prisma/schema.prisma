@@ -207,6 +207,7 @@ model Favorite {
 model PushDevice {
   id         String   @id @default(cuid())
   userId     String
+  deviceId   String?
   token      String   @unique
   platform   String   @default("ANDROID")
   createdAt  DateTime @default(now())
@@ -214,7 +215,11 @@ model PushDevice {
   lastSeenAt DateTime @default(now())
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  // A single current FCM token per account installation. NULL remains valid for
+  // legacy clients until they upgrade and automatically re-register.
+  @@unique([userId, deviceId])
   @@index([userId, lastSeenAt])
+  @@index([deviceId])
 }
 
 model AuthSession {
