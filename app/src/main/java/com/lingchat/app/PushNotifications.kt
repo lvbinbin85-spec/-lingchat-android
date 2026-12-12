@@ -15,6 +15,14 @@ import android.media.RingtoneManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
@@ -24,10 +32,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 private const val PUSH_API_BASE = "https://xiaxiaoji-api-difc.onrender.com"
 private const val PUSH_PREFS = "xia_xiao_ji_local"
 private const val PUSH_TOKEN_KEY = "fcm_device_token"
+private const val PUSH_DEVICE_REGISTRATION_WORK = "xiaxiaoji-push-device-registration"
 private const val CALL_CHANNEL_ID = "incoming_calls"
 private const val MESSAGE_CHANNEL_ID = "chat_messages"
 private const val DEVICE_CONNECT_TIMEOUT_MS = 30000
@@ -92,28 +102,52 @@ object PushNotifications {
     const val PREF_APP_FOREGROUND = "push_app_foreground"
     const val PREF_ACTIVE_CONVERSATION = "push_active_conversation_id"
     const val PREF_OPEN_CONVERSATION = "push_open_conversation_id"
-    const val PREF_DEVICE_REGISTRATION_STATUS = "push_device_registration_status"
-    fun registrationStatusKey(userId: String): String = "${PREF_DEVICE_REGISTRATION_STATUS}_$userId"
-
     private const val TOKEN_MAX_ATTEMPTS = 4
     private const val REQUEST_MAX_ATTEMPTS = 4
 
+    /**
+     * Register this installation automatically after sign-in/app resume.
+     * The immediate request gives fast feedback; WorkManager guarantees a
+     * network-constrained retry after transient failures, even if the app exits.
+     */
     fun registerCurrentToken(
         context: Context,
         accessToken: String,
         onResult: ((Boolean, String?) -> Unit)? = null
     ) {
         fun report(success: Boolean, detail: String?) {
+            if (!success) scheduleAutomaticRegistration(context)
             onResult?.let { callback -> Handler(Looper.getMainLooper()).post { callback(success, detail) } }
         }
         fetchCurrentToken(context, attempt = 0) { token, detail ->
             if (token.isNullOrBlank()) {
+                scheduleAutomaticRegistration(context)
                 report(false, detail ?: "无法获取 FCM 设备令牌")
                 return@fetchCurrentToken
             }
             context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
                 .edit().putString(PUSH_TOKEN_KEY, token).apply()
             sendDeviceRequest(context, accessToken, token, "POST", ::report)
+        }
+    }
+
+    /**
+     * Durable retry for every installation. No device-count cap is applied:
+     * each Firebase installation token is independently upserted server-side.
+     */
+    fun scheduleAutomaticRegistration(context: Context, replacePending: Boolean = false) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = OneTimeWorkRequestBuilder<PushDeviceRegistrationWorker>()
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .addTag(PUSH_DEVICE_REGISTRATION_WORK)
+            .build()
+        val policy = if (replacePending) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+        runCatching {
+            WorkManager.getInstance(context.applicationContext)
+                .enqueueUniqueWork(PUSH_DEVICE_REGISTRATION_WORK, policy, request)
         }
     }
 
@@ -176,82 +210,11 @@ object PushNotifications {
     }
 
     fun onNewToken(context: Context, token: String) {
-        val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
-        prefs.edit().putString(PUSH_TOKEN_KEY, token).apply()
-        val accessToken = CloudSessionVault.readAccessToken(context) ?: return
-        sendDeviceRequest(context, accessToken, token, "POST", null)
-    }
-
-    fun verifyCurrentDevice(
-        context: Context,
-        accessToken: String,
-        onResult: (Boolean?, Int?, String?) -> Unit
-    ) {
-        fetchCurrentToken(context, attempt = 0) { token, tokenError ->
-            if (token.isNullOrBlank()) {
-                Handler(Looper.getMainLooper()).post { onResult(null, null, tokenError ?: "无法获取本机 Firebase 令牌") }
-                return@fetchCurrentToken
-            }
-            sendDeviceVerificationRequest(accessToken, token, onResult)
-        }
-    }
-
-    private fun sendDeviceVerificationRequest(
-        accessToken: String,
-        token: String,
-        onResult: (Boolean?, Int?, String?) -> Unit
-    ) {
-        Thread {
-            var registered: Boolean? = null
-            var deviceCount: Int? = null
-            var detail: String? = "服务器暂时无法核验本机登记状态"
-            for (attempt in 0 until REQUEST_MAX_ATTEMPTS) {
-                var retryable = false
-                var retryDelayMs = 1000L shl attempt
-                var connection: HttpURLConnection? = null
-                try {
-                    connection = URL("$PUSH_API_BASE/v1/push/devices/verify").openConnection() as HttpURLConnection
-                    connection.requestMethod = "POST"
-                    connection.connectTimeout = DEVICE_CONNECT_TIMEOUT_MS
-                    connection.readTimeout = DEVICE_READ_TIMEOUT_MS
-                    connection.setRequestProperty("Authorization", "Bearer $accessToken")
-                    connection.setRequestProperty("Content-Type", "application/json")
-                    connection.doOutput = true
-                    connection.outputStream.use {
-                        it.write(JSONObject().put("token", token).put("platform", "ANDROID").toString().toByteArray(Charsets.UTF_8))
-                    }
-                    val code = connection.responseCode
-                    if (code in 200..299) {
-                        val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                        val result = JSONObject(body)
-                        registered = result.optBoolean("currentDeviceRegistered")
-                        deviceCount = result.optInt("deviceCount", 0)
-                        detail = if (registered == true) "服务器已确认当前手机登记成功"
-                            else "此账号已有其他设备登记，但当前手机尚未登记"
-                        break
-                    }
-                    val responseBody = runCatching {
-                        (connection.errorStream ?: connection.inputStream).bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    }.getOrNull()?.take(240)
-                    retryable = code == 408 || code == 429 || code in 500..599
-                    retryDelayMs = deviceRetryDelayMs(connection, attempt, responseBody)
-                    detail = "服务器核验失败（HTTP $code）" + if (responseBody.isNullOrBlank()) "" else "：$responseBody"
-                } catch (error: Exception) {
-                    retryable = true
-                    detail = error.message ?: "连接推送登记服务失败"
-                } finally {
-                    connection?.disconnect()
-                }
-                if (!retryable || attempt + 1 >= REQUEST_MAX_ATTEMPTS) break
-                try {
-                    Thread.sleep(retryDelayMs)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    break
-                }
-            }
-            Handler(Looper.getMainLooper()).post { onResult(registered, deviceCount, detail) }
-        }.start()
+        context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+            .edit().putString(PUSH_TOKEN_KEY, token).apply()
+        // FCM may rotate tokens while the app is backgrounded. Replace a stale
+        // pending registration job; the worker reads the latest token at runtime.
+        scheduleAutomaticRegistration(context, replacePending = true)
     }
 
     private fun sendDeviceRequest(
@@ -322,6 +285,68 @@ object PushNotifications {
             onResult?.let { callback ->
                 Handler(Looper.getMainLooper()).post { callback(result.first, result.second) }
             }
+        }
+    }
+}
+
+/**
+ * Durable installation registration. It always reads the currently active
+ * Keystore-backed account session and the latest FCM token; no credentials or
+ * user identifiers are placed in WorkManager input data.
+ */
+class PushDeviceRegistrationWorker(
+    context: Context,
+    params: WorkerParameters
+) : Worker(context, params) {
+    override fun doWork(): Result {
+        val context = applicationContext
+        if (FirebaseApp.getApps(context).isEmpty()) return Result.failure()
+        val accessToken = CloudSessionVault.readAccessToken(context) ?: return Result.success()
+
+        val fcmToken = try {
+            com.google.android.gms.tasks.Tasks.await(
+                FirebaseMessaging.getInstance().token,
+                25,
+                TimeUnit.SECONDS
+            )?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            return Result.retry()
+        } ?: return Result.retry()
+
+        val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putString(PUSH_TOKEN_KEY, fcmToken).apply()
+
+        // Do not let a delayed job from a previous account register against that
+        // account after a sign-out or account switch.
+        if (CloudSessionVault.readAccessToken(context) != accessToken) return Result.success()
+
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL("$PUSH_API_BASE/v1/push/devices").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = DEVICE_CONNECT_TIMEOUT_MS
+                readTimeout = DEVICE_READ_TIMEOUT_MS
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Content-Type", "application/json")
+                doOutput = true
+            }
+            connection.outputStream.use {
+                it.write(
+                    JSONObject().put("token", fcmToken).put("platform", "ANDROID")
+                        .toString().toByteArray(Charsets.UTF_8)
+                )
+            }
+            when (val status = connection.responseCode) {
+                in 200..299 -> Result.success()
+                408, 429 -> Result.retry()
+                in 500..599 -> Result.retry()
+                401, 403 -> Result.failure()
+                else -> Result.failure()
+            }
+        } catch (_: Exception) {
+            Result.retry()
+        } finally {
+            connection?.disconnect()
         }
     }
 }
