@@ -209,6 +209,39 @@ async function validateLegacySessionUpgrade() {
   process.stdout.write("PASS: legacy clients can upgrade without immediate forced logout.\n");
 }
 
+async function validateRemoteDeviceRevocation() {
+  const account = await register("remote-revoke");
+  const sessionA = account;
+  const sessionB = await login(account, "remote revoke second installation");
+  const deviceA = await registerPushDevice(sessionA, "remote-revoke-a");
+  const deviceB = await registerPushDevice(sessionB, "remote-revoke-b");
+
+  const revoked = await expectOk("/v1/auth/sessions/" + sessionB.sessionId, {
+    token: sessionA.accessToken,
+    method: "DELETE"
+  });
+  assert.equal(revoked.body?.success, true, "remote session revocation must succeed");
+  assert.equal(revoked.body?.revoked, true, "the selected active session must be revoked");
+  await assertCanAccess(sessionA, "unselected installation after remote revocation");
+  await assertCannotAccess(sessionB, "selected installation after remote revocation");
+
+  const status = await expectOk("/v1/push/devices/status", { token: sessionA.accessToken });
+  assert.equal(status.body?.deviceCount, 1, "remote revocation must remove only the selected device token");
+  const survivor = await expectOk("/v1/push/devices/verify", {
+    token: sessionA.accessToken,
+    method: "POST",
+    body: { token: deviceA, platform: "ANDROID" }
+  });
+  assert.equal(survivor.body?.currentDeviceRegistered, true, "unselected device token must survive remote revocation");
+  const removed = await expectOk("/v1/push/devices/verify", {
+    token: sessionA.accessToken,
+    method: "POST",
+    body: { token: deviceB, platform: "ANDROID" }
+  });
+  assert.equal(removed.body?.currentDeviceRegistered, false, "revoked device token must no longer be registered");
+  process.stdout.write("PASS: remote single-device revocation preserves every other installation.\\n");
+}
+
 async function validateAbsoluteExpiryAndSessionListing() {
   const account = await register("absolute-expiry");
   assert.ok(process.env.DATABASE_URL, "DATABASE_URL is required for expiry integration test");
@@ -239,6 +272,7 @@ async function main() {
   await validateRefreshRotationAndSingleLogout();
   await validateAccountWideLogout();
   await validateLegacySessionUpgrade();
+  await validateRemoteDeviceRevocation();
   await validateAbsoluteExpiryAndSessionListing();
   process.stdout.write("AUTH_SESSION_VALIDATION_PASSED: database-backed API lifecycle checks completed.\n");
 }
