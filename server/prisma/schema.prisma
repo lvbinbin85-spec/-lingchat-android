@@ -32,6 +32,7 @@ model User {
   region                 String          @default("")
   avatarUrl              String?
   profilePublic          Boolean         @default(true)
+  profilePrivacyMigratedAt DateTime?
   presenceStatus         String          @default("在线")
   customPresenceText     String          @default("")
   presenceSymbol         String          @default("●")
