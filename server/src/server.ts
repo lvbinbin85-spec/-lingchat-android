@@ -4615,7 +4615,7 @@ app.get("/v1/ai/history", async (request, reply) => {
     take: query.data.limit,
     select: { id: true, role: true, mode: true, content: true, type: true, attachmentKey: true, createdAt: true }
   });
-  return { initialized: user?.aiHistoryInitializedAt !== null, messages };
+  return { initialized: Boolean(user?.aiHistoryInitializedAt), messages };
 });
 
 app.post("/v1/ai/history/import", async (request, reply) => {
