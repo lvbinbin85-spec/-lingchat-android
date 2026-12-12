@@ -1838,11 +1838,31 @@ internal object CloudSessionVault {
 
     fun revokeSession(context: Context, session: CloudSession) {
         synchronized(refreshLock) {
-            if (session.refreshToken.isBlank() || session.sessionId.isBlank() || session.deviceId.isBlank()) return
             val prefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
             val fcmToken = prefs.getString("fcm_device_token", null)
             var connection: java.net.HttpURLConnection? = null
             try {
+                if (session.refreshToken.isBlank() || session.sessionId.isBlank() || session.deviceId.isBlank()) {
+                    // A user upgrading from the previous 7-day-token app may sign
+                    // out before the one-time session upgrade succeeds. Remove only
+                    // this installation's FCM token while the legacy access token
+                    // is still valid; its JWT cannot be revoked server-side.
+                    if (fcmToken.isNullOrBlank()) return
+                    connection = (java.net.URL("$API_BASE_URL/v1/push/devices").openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "DELETE"
+                        connectTimeout = 8000
+                        readTimeout = 8000
+                        doOutput = true
+                        setRequestProperty("Authorization", "Bearer ${session.accessToken}")
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    connection.outputStream.use {
+                        it.write(JSONObject().put("token", fcmToken).toString().toByteArray(Charsets.UTF_8))
+                    }
+                    connection.responseCode
+                    return
+                }
+
                 connection = (java.net.URL("$API_BASE_URL/v1/auth/logout").openConnection() as java.net.HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 8000
