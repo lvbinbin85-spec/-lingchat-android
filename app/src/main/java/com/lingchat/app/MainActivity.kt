@@ -641,14 +641,6 @@ private fun XiaXiaoJiApp() {
         }
     }
 
-    LaunchedEffect(signedIn.userId) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, "android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch("android.permission.POST_NOTIFICATIONS")
-        }
-    }
-
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val storagePrefix = remember(signedIn.userId) { accountStoragePrefix(signedIn.userId) }
     // Warm the contacts snapshot immediately after login/app launch. The Contacts tab can
@@ -7764,12 +7756,6 @@ private fun SettingsScreen(
                 .background(White, RoundedCornerShape(18.dp)).padding(15.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("设备消息通知", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(
-                "设备登录后会自动接入消息和来电推送，不需要手动登记。每台设备的推送通道由夏小集自动维护。",
-                color = Sub,
-                fontSize = 12.sp
-            )
             if (!systemNotificationsEnabled) {
                 Text(
                     notificationPermissionMessage.ifBlank { "系统通知权限尚未开启，允许后才能在后台显示消息和来电提醒。" },
