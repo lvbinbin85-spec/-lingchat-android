@@ -378,7 +378,7 @@ async function sendNewMessagePush(
   }
 
   const devices = await prisma.pushDevice.findMany({
-    where: { userId: recipientId },
+    where: activePushDeviceWhere(recipientId),
     select: { token: true }
   });
   if (devices.length === 0) {
@@ -1690,7 +1690,7 @@ app.post("/v1/push/devices/verify", async (request, reply) => {
       where: { token: parsed.data.token },
       select: { userId: true, authSessionId: true, lastSeenAt: true }
     }),
-    prisma.pushDevice.count({ where: { userId } })
+    prisma.pushDevice.count({ where: activePushDeviceWhere(userId) })
   ]);
   const currentSessionId =
     (request as FastifyRequest & { authSessionId?: string }).authSessionId ?? null;
