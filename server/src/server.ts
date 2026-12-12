@@ -1878,10 +1878,47 @@ app.get("/v1/conversations", async (request, reply) => {
     return {
       ...conversation,
       messages: visibleMessages,
+      isPinned: currentMember?.isPinned ?? false,
+      isMuted: currentMember?.isMuted ?? false,
       unreadCount: currentMember?.isMarkedUnread ? Math.max(unreadCount, 1) : unreadCount
     };
   });
   return { conversations: withUnreadCounts };
+});
+
+const conversationPreferencesSchema = z.object({
+  isPinned: z.boolean().optional(),
+  isMuted: z.boolean().optional()
+}).refine((value) => value.isPinned !== undefined || value.isMuted !== undefined);
+
+app.patch("/v1/conversations/:conversationId/preferences", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const conversationId = (request.params as { conversationId: string }).conversationId;
+  const parsed = conversationPreferencesSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_CONVERSATION_PREFERENCES" });
+
+  const membership = await prisma.conversationMember.findUnique({
+    where: { conversationId_userId: { conversationId, userId } }
+  });
+  if (!membership) return reply.code(404).send({ error: "CONVERSATION_NOT_FOUND" });
+
+  const updated = await prisma.conversationMember.update({
+    where: { conversationId_userId: { conversationId, userId } },
+    data: {
+      ...(parsed.data.isPinned !== undefined ? { isPinned: parsed.data.isPinned } : {}),
+      ...(parsed.data.isMuted !== undefined ? { isMuted: parsed.data.isMuted } : {})
+    },
+    select: { isPinned: true, isMuted: true }
+  });
+  sendRealtimeEvent(userId, {
+    type: "conversation.preferences.updated",
+    conversationId,
+    userId,
+    isPinned: updated.isPinned,
+    isMuted: updated.isMuted
+  });
+  return { conversationId, ...updated };
 });
 
 app.post("/v1/conversations/:conversationId/unread", async (request, reply) => {
