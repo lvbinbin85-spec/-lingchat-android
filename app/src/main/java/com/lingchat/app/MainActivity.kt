@@ -1371,7 +1371,7 @@ private fun XiaXiaoJiApp() {
         detailTitle == "小说阅读" && novelSelectedBookId != null -> NovelReaderScreen(session = signedIn, bookId = novelSelectedBookId!!, chapterNumber = novelSelectedChapterNumber, onBack = { detailTitle = "小说详情" }, onChapterChange = { novelSelectedChapterNumber = it })
         detailTitle == "AI助手" -> AssistantScreen(session = signedIn, realtimeEvents = realtimeEvents, initialPrompt = aiPrefill, onPromptConsumed = { aiPrefill = "" })
         detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
-        detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, session = signedIn, onBack = { detailTitle = null })
+        detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, session = signedIn, realtimeEvents = realtimeEvents, onBack = { detailTitle = null })
         detailTitle == "扫一扫" -> QrScanScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle == "我的二维码" -> MyQrCodeScreen(
             session = signedIn,
@@ -7906,13 +7906,37 @@ private fun SettingsScreen(
     prefs: android.content.SharedPreferences,
     storagePrefix: String,
     session: CloudSession,
+    realtimeEvents: kotlinx.coroutines.flow.SharedFlow<String>,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var notifications by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_notifications", true)) }
     var sounds by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_message_sounds", true)) }
-    var privacy by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_profile_public", true)) }
+    var privacy by remember(session.userId) { mutableStateOf(prefs.getBoolean(storagePrefix + "_profile_public", true)) }
+    var settingsNotice by remember { mutableStateOf("") }
     var notificationPermissionMessage by remember { mutableStateOf("") }
+    LaunchedEffect(session.userId, session.accessToken) {
+        try {
+            val me = cloudRequest("/v1/me", session.accessToken).optJSONObject("user")
+            if (me != null) {
+                privacy = me.optBoolean("profilePublic", true)
+                prefs.edit().putBoolean(storagePrefix + "_profile_public", privacy).apply()
+            }
+        } catch (error: Exception) {
+            settingsNotice = error.message ?: "账号设置同步暂不可用，暂时显示本机缓存"
+        }
+    }
+    LaunchedEffect(realtimeEvents, session.userId) {
+        realtimeEvents.collect { raw ->
+            val event = runCatching { JSONObject(raw) }.getOrNull() ?: return@collect
+            if (event.optString("type") == "user.preferences.updated" && event.optString("userId") == session.userId) {
+                privacy = event.optBoolean("profilePublic", true)
+                prefs.edit().putBoolean(storagePrefix + "_profile_public", privacy).apply()
+                settingsNotice = "个人资料可见设置已从账号同步"
+            }
+        }
+    }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -7934,7 +7958,26 @@ private fun SettingsScreen(
             DividerLine()
             SettingToggleRow("消息提示音", "控制应用内消息提示音开关", sounds) { sounds = it; prefs.edit().putBoolean(storagePrefix + "_message_sounds", it).apply() }
             DividerLine()
-            SettingToggleRow("个人资料可见", "关闭后减少个人资料展示", privacy) { privacy = it; prefs.edit().putBoolean(storagePrefix + "_profile_public", it).apply() }
+            SettingToggleRow("个人资料可见", "账号级设置，同账号的其他设备同步生效", privacy) { enabled ->
+                scope.launch {
+                    try {
+                        val result = cloudRequest(
+                            "/v1/me",
+                            session.accessToken,
+                            "PATCH",
+                            JSONObject().put("profilePublic", enabled)
+                        )
+                        privacy = result.optJSONObject("user")?.optBoolean("profilePublic", enabled) ?: enabled
+                        prefs.edit().putBoolean(storagePrefix + "_profile_public", privacy).apply()
+                        settingsNotice = "个人资料可见设置已同步到账号"
+                    } catch (error: Exception) {
+                        settingsNotice = error.message ?: "个人资料设置同步失败，请重试"
+                    }
+                }
+            }
+        }
+        if (settingsNotice.isNotBlank()) {
+            Text(settingsNotice, color = Sub, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
