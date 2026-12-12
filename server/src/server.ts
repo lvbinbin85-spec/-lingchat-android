@@ -1205,6 +1205,7 @@ function publicUser(user: {
   gender: string;
   region: string;
   avatarUrl: string | null;
+  profilePublic?: boolean;
   presenceStatus?: string;
   customPresenceText?: string;
   presenceSymbol?: string;
@@ -1218,6 +1219,7 @@ function publicUser(user: {
     gender: user.gender,
     region: user.region,
     avatarUrl: user.avatarUrl,
+    profilePublic: user.profilePublic ?? true,
     presenceStatus: user.presenceStatus ?? "在线",
     customPresenceText: user.customPresenceText ?? "",
     presenceSymbol: user.presenceSymbol ?? "●",
@@ -1785,10 +1787,15 @@ app.get("/v1/users/:userId/avatar", async (request, reply) => {
   const viewerId = await authenticate(request, reply);
   if (!viewerId) return;
   const targetId = (request.params as { userId: string }).userId;
-  if (viewerId !== targetId) {
-    const friendship = await prisma.friendRequest.findFirst({
+  const user = await prisma.user.findUnique({
+    where: { id: targetId },
+    select: { avatarUrl: true, profilePublic: true }
+  });
+  if (!user?.avatarUrl) return reply.code(404).send({ error: "AVATAR_NOT_FOUND" });
+  if (viewerId !== targetId && !user.profilePublic) {
+    const acceptedFriendship = await prisma.friendRequest.findFirst({
       where: {
-        status: { in: ["ACCEPTED", "PENDING"] },
+        status: "ACCEPTED",
         OR: [
           { senderId: viewerId, receiverId: targetId },
           { senderId: targetId, receiverId: viewerId }
@@ -1796,13 +1803,8 @@ app.get("/v1/users/:userId/avatar", async (request, reply) => {
       },
       select: { id: true }
     });
-    if (!friendship) return reply.code(404).send({ error: "AVATAR_NOT_FOUND" });
+    if (!acceptedFriendship) return reply.code(404).send({ error: "AVATAR_NOT_FOUND" });
   }
-  const user = await prisma.user.findUnique({
-    where: { id: targetId },
-    select: { avatarUrl: true }
-  });
-  if (!user?.avatarUrl) return reply.code(404).send({ error: "AVATAR_NOT_FOUND" });
   let key: string | null = null;
   try {
     const storedUrl = new URL(user.avatarUrl);
@@ -1844,14 +1846,27 @@ app.get("/v1/users/search", async (request, reply) => {
     return reply.code(400).send({ error: "INVALID_QUERY", message: "搜索内容至少需要 2 个字符。" });
   }
 
-  // Exact account lookups (QR-code scans and pasted IDs) must resolve
-  // independently of pagination so a user is never hidden on a later page.
+  // Private accounts remain discoverable to accepted friends, but not to
+  // strangers or users with only a pending friend request.
+  const visibleToViewer = {
+    OR: [
+      { profilePublic: true },
+      { sentFriendRequests: { some: { receiverId: userId, status: "ACCEPTED" as const } } },
+      { receivedFriendRequests: { some: { senderId: userId, status: "ACCEPTED" as const } } }
+    ]
+  };
+
+  // Exact account lookups still bypass pagination, while enforcing the same
+  // visibility rules as ordinary search results.
   const exactAccount = await prisma.user.findFirst({
     where: {
       id: { not: userId },
-      identifier: { equals: normalizeIdentifier(query.data.q), mode: "insensitive" }
+      AND: [
+        visibleToViewer,
+        { identifier: { equals: normalizeIdentifier(query.data.q), mode: "insensitive" } }
+      ]
     },
-    select: { id: true, identifier: true, displayName: true, avatarUrl: true, createdAt: true }
+    select: { id: true, identifier: true, displayName: true, avatarUrl: true, profilePublic: true, createdAt: true }
   });
   if (exactAccount) return { users: [exactAccount], hasMore: false, nextCursor: null };
 
@@ -1859,15 +1874,20 @@ app.get("/v1/users/search", async (request, reply) => {
   const page = await prisma.user.findMany({
     where: {
       id: { not: userId },
-      OR: [
-        { identifier: { contains: query.data.q, mode: "insensitive" } },
-        { displayName: { contains: query.data.q, mode: "insensitive" } }
+      AND: [
+        visibleToViewer,
+        {
+          OR: [
+            { identifier: { contains: query.data.q, mode: "insensitive" } },
+            { displayName: { contains: query.data.q, mode: "insensitive" } }
+          ]
+        }
       ]
     },
     ...(query.data.cursor ? { cursor: { id: query.data.cursor }, skip: 1 } : {}),
     take: pageSize + 1,
     orderBy: [{ displayName: "asc" }, { id: "asc" }],
-    select: { id: true, identifier: true, displayName: true, avatarUrl: true, createdAt: true }
+    select: { id: true, identifier: true, displayName: true, avatarUrl: true, profilePublic: true, createdAt: true }
   });
   const hasMore = page.length > pageSize;
   const users = hasMore ? page.slice(0, pageSize) : page;
@@ -3496,7 +3516,8 @@ const profileUpdateSchema = z.object({
   bio: z.string().trim().max(300).optional(),
   gender: z.enum(["", "男", "女", "其他"]).optional(),
   region: z.string().trim().max(80).optional(),
-  avatarUrl: z.string().url().max(2048).nullable().optional()
+  avatarUrl: z.string().url().max(2048).nullable().optional(),
+  profilePublic: z.boolean().optional()
 }).refine((value) => Object.keys(value).length > 0);
 const friendProfileSchema = z.object({
   remark: z.string().trim().max(32).nullable().optional(),
@@ -3533,8 +3554,18 @@ app.patch("/v1/me", async (request, reply) => {
   const user = await prisma.user.update({
     where: { id: userId },
     data: parsed.data,
-    select: { id: true, identifier: true, displayName: true, bio: true, gender: true, region: true, avatarUrl: true, createdAt: true }
+    select: {
+      id: true, identifier: true, displayName: true, bio: true, gender: true,
+      region: true, avatarUrl: true, profilePublic: true, createdAt: true
+    }
   });
+  if (typeof parsed.data.profilePublic === "boolean") {
+    sendRealtimeEvent(userId, {
+      type: "profile.privacy.updated",
+      userId,
+      profilePublic: user.profilePublic
+    });
+  }
   return { user };
 });
 
