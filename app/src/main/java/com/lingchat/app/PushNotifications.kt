@@ -141,7 +141,11 @@ object PushNotifications {
      */
     fun scheduleAutomaticDeviceMaintenance(context: Context) {
         scheduleAutomaticRegistration(context, replacePending = true)
+        // Jitter first run across installations so a large app rollout does not
+        // make every device refresh credentials in the same minute.
+        val initialJitterMinutes = java.util.concurrent.ThreadLocalRandom.current().nextLong(0, 240)
         val request = PeriodicWorkRequestBuilder<PushDeviceRegistrationWorker>(1, TimeUnit.DAYS)
+            .setInitialDelay(initialJitterMinutes, TimeUnit.MINUTES)
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -341,7 +345,8 @@ class PushDeviceRegistrationWorker(
         // Renew the current installation session before registering its FCM
         // token. This one recurring worker keeps login and push self-healing
         // together without any per-account device limit.
-        when (CloudSessionVault.refreshSession(context)) {
+        val refreshResult = CloudSessionVault.refreshSession(context)
+        when (refreshResult) {
             SessionRefreshResult.NO_SESSION -> return Result.success()
             SessionRefreshResult.UNAUTHORIZED -> return Result.failure()
             SessionRefreshResult.SUCCESS,
@@ -383,7 +388,7 @@ class PushDeviceRegistrationWorker(
                 )
             }
             when (val status = connection.responseCode) {
-                in 200..299 -> Result.success()
+                in 200..299 -> if (refreshResult == SessionRefreshResult.TRANSIENT_FAILURE) Result.retry() else Result.success()
                 408, 429 -> Result.retry()
                 in 500..599 -> Result.retry()
                 401, 403 -> Result.failure()
