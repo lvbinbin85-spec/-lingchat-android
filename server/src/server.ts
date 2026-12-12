@@ -3330,10 +3330,16 @@ const novelProgressSchema = z.object({
 function activeNovelRightsFilter(): Prisma.NovelBookWhereInput {
   const now = new Date();
   return {
-    rightsStatus: "LICENSED",
-    AND: [
-      { OR: [{ rightsStartAt: null }, { rightsStartAt: { lte: now } }] },
-      { OR: [{ rightsEndAt: null }, { rightsEndAt: { gt: now } }] }
+    OR: [
+      // Original works owned by 夏小集 do not need a third-party license window.
+      { rightsStatus: "OWNED" },
+      {
+        rightsStatus: "LICENSED",
+        AND: [
+          { OR: [{ rightsStartAt: null }, { rightsStartAt: { lte: now } }] },
+          { OR: [{ rightsEndAt: null }, { rightsEndAt: { gt: now } }] }
+        ]
+      }
     ]
   };
 }
