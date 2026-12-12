@@ -445,11 +445,11 @@ function scheduleNewMessagePush(
     type: string;
     sender: { displayName: string };
   },
-  members: Array<{ userId: string }>,
+  members: Array<{ userId: string; isMuted: boolean }>,
   senderId: string
 ) {
   for (const recipient of members) {
-    if (recipient.userId === senderId) continue;
+    if (recipient.userId === senderId || recipient.isMuted) continue;
     void sendNewMessagePush(message, recipient.userId).catch((error) => {
       app.log.error(
         { error, messageId: message.id, recipientId: recipient.userId },
@@ -1310,7 +1310,7 @@ async function createMessage(userId: string, conversationId: string, content: st
 
   const members = await prisma.conversationMember.findMany({
     where: { conversationId },
-    select: { userId: true }
+    select: { userId: true, isMuted: true }
   });
   const event = JSON.stringify({ type: "message.created", message });
   for (const memberEntry of members) {
@@ -2521,7 +2521,7 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
     data: { isHidden: false }
   });
   await prisma.conversation.update({ where: { id: conversationId }, data: { updatedAt: new Date() } });
-  const members = await prisma.conversationMember.findMany({ where: { conversationId }, select: { userId: true } });
+  const members = await prisma.conversationMember.findMany({ where: { conversationId }, select: { userId: true, isMuted: true } });
   const event = JSON.stringify({ type: "message.created", message });
   for (const entry of members) {
     const sockets = connectedSockets.get(entry.userId);
