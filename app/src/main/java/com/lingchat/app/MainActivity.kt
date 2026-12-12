@@ -857,6 +857,7 @@ private fun XiaXiaoJiApp() {
     }
     var syncMessage by remember { mutableStateOf("正在连接实时消息…") }
     var conversationRefreshSignal by remember { mutableIntStateOf(0) }
+    var aiHistoryRefreshSignal by remember { mutableIntStateOf(0) }
     val realtimeEvents = remember { kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 128) }
     val latestActiveCall by rememberUpdatedState(activeCall)
     val latestIncomingCall by rememberUpdatedState(incomingCall)
@@ -895,6 +896,9 @@ private fun XiaXiaoJiApp() {
                 }
                 "message.created", "message.hidden", "message.recalled", "conversation.preferences.updated" -> {
                     conversationRefreshSignal += 1
+                }
+                "ai.history.updated" -> {
+                    aiHistoryRefreshSignal += 1
                 }
                 "conversation.read" -> {
                     if (event.optString("userId") == signedIn.userId) {
@@ -1453,7 +1457,7 @@ private fun XiaXiaoJiApp() {
         detailTitle == "七猫免费书库" -> QimaoFreeBooksScreen(onBack = { detailTitle = "小说" })
         detailTitle == "小说详情" && novelSelectedBookId != null -> NovelDetailScreen(session = signedIn, bookId = novelSelectedBookId!!, onBack = { detailTitle = "小说" }, onRead = { n -> novelSelectedChapterNumber = n; detailTitle = "小说阅读" })
         detailTitle == "小说阅读" && novelSelectedBookId != null -> NovelReaderScreen(session = signedIn, bookId = novelSelectedBookId!!, chapterNumber = novelSelectedChapterNumber, onBack = { detailTitle = "小说详情" }, onChapterChange = { novelSelectedChapterNumber = it })
-        detailTitle == "AI助手" -> AssistantScreen(session = signedIn, initialPrompt = aiPrefill, onPromptConsumed = { aiPrefill = "" })
+        detailTitle == "AI助手" -> AssistantScreen(session = signedIn, historyRefreshSignal = aiHistoryRefreshSignal, initialPrompt = aiPrefill, onPromptConsumed = { aiPrefill = "" })
         detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, session = signedIn, onBack = { detailTitle = null })
         detailTitle == "扫一扫" -> QrScanScreen(session = signedIn, onBack = { detailTitle = null })
@@ -1634,6 +1638,7 @@ private fun XiaXiaoJiApp() {
                         )
                         MainTab.Assistant -> AssistantScreen(
                             session = signedIn,
+                            historyRefreshSignal = aiHistoryRefreshSignal,
                             initialPrompt = aiPrefill,
                             onPromptConsumed = { aiPrefill = "" }
                         )
@@ -3948,7 +3953,12 @@ private fun decodeAiHistory(raw: String?): List<ChatMessage> {
 }
 
 @Composable
-private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", onPromptConsumed: () -> Unit = {}) {
+private fun AssistantScreen(
+    session: CloudSession,
+    historyRefreshSignal: Int = 0,
+    initialPrompt: String = "",
+    onPromptConsumed: () -> Unit = {}
+) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val context = LocalContext.current
     val historyPrefs = remember(session.userId) { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
@@ -3981,6 +3991,57 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
         val restored = decodeAiHistory(historyPrefs.getString(historyKey, null))
         mutableStateOf(restored.ifEmpty { welcomeMessages })
     }
+    suspend fun refreshCloudAiHistory() {
+        val current = cloudRequest("/v1/ai/history", session.accessToken)
+        if (!current.optBoolean("initialized")) {
+            val legacy = decodeAiHistory(historyPrefs.getString(historyKey, null))
+                .filterNot { it.text.startsWith("这次没有连接成功：") }
+            val payloadMessages = JSONArray()
+            legacy.takeLast(300).forEach { message ->
+                payloadMessages.put(
+                    JSONObject()
+                        .put("role", if (message.fromMe) "user" else "assistant")
+                        .put("content", message.text)
+                        .put("mode", "chat")
+                        .put("type", if (message.type == "IMAGE") "IMAGE" else "TEXT")
+                        .put("attachmentKey", message.attachmentKey)
+                )
+            }
+            cloudRequest(
+                "/v1/ai/history/import",
+                session.accessToken,
+                "POST",
+                JSONObject().put("messages", payloadMessages)
+            )
+        }
+        val latest = cloudRequest("/v1/ai/history", session.accessToken)
+        val array = latest.optJSONArray("messages") ?: JSONArray()
+        val restored = buildList {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val rawCreatedAt = item.optString("createdAt")
+                add(
+                    ChatMessage(
+                        text = item.optString("content"),
+                        fromMe = item.optString("role") == "user",
+                        time = if (rawCreatedAt.isBlank()) "现在" else formatConversationTime(rawCreatedAt),
+                        id = item.optString("id").takeIf { it.isNotBlank() && it != "null" },
+                        type = item.optString("type", "TEXT"),
+                        attachmentKey = item.optString("attachmentKey").takeIf { it.isNotBlank() && it != "null" },
+                        deliveryStatus = "SENT"
+                    )
+                )
+            }
+        }
+        messages = restored.ifEmpty { welcomeMessages }
+    }
+    LaunchedEffect(session.accessToken, historyRefreshSignal) {
+        try {
+            refreshCloudAiHistory()
+        } catch (error: Exception) {
+            aiError = error.message ?: "AI 历史记录同步失败，已保留本机记录"
+        }
+    }
     LaunchedEffect(messages, historyKey) {
         val historySnapshot = withContext(kotlinx.coroutines.Dispatchers.Default) { encodeAiHistory(messages) }
         withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -3993,9 +4054,17 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
     }
     Column(Modifier.fillMaxSize()) {
         TopBar("AI 助手", "新对话", onRight = {
-            messages = welcomeMessages
-            draft = ""
-            historyPrefs.edit().remove(draftKey).apply()
+            scope.launch {
+                try {
+                    cloudRequest("/v1/ai/history", session.accessToken, "DELETE")
+                    messages = welcomeMessages
+                    draft = ""
+                    aiError = ""
+                    historyPrefs.edit().remove(draftKey).apply()
+                } catch (error: Exception) {
+                    aiError = error.message ?: "新对话创建失败，请重试"
+                }
+            }
         })
         Column(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp)) {
@@ -4083,8 +4152,8 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
                                             history.put(JSONObject().put("role", if (message.fromMe) "user" else "assistant").put("content", message.text))
                                         }
                                         val payload = JSONObject().put("prompt", q).put("mode", aiMode).put("history", history)
-                                        val result = cloudRequest("/v1/ai/chat", session.accessToken, "POST", payload)
-                                        messages = messages + ChatMessage(result.optString("answer"), false, "现在")
+                                        cloudRequest("/v1/ai/chat", session.accessToken, "POST", payload)
+                                        refreshCloudAiHistory()
                                     }
                                 } catch (e: Exception) {
                                     aiError = e.message ?: "AI 暂时不可用"
