@@ -1110,7 +1110,8 @@ private fun XiaXiaoJiApp() {
         fun registerPushDevice() {
             if (pushRegistrationInFlight || disposed) return
             pushRegistrationInFlight = true
-            PushNotifications.registerCurrentToken(context, signedIn.accessToken) { registered, detail ->
+            val latestAccessToken = CloudSessionRuntime.currentAccessToken(signedIn.accessToken)
+            PushNotifications.registerCurrentToken(context, latestAccessToken) { registered, detail ->
                 pushRegistrationInFlight = false
                 // The registration retry is durable and automatic. Only expose a
                 // quiet sync hint for permanent configuration errors; never ask
@@ -1173,9 +1174,9 @@ private fun XiaXiaoJiApp() {
                     foreground = true
                     skipNextSocketOpenRefresh = true
                     pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, true).apply()
-                    registerPushDevice()
                     scope.launch {
                         CloudSessionRuntime.ensureRefreshSession()
+                        registerPushDevice()
                         refreshCloudConversations()
                         refreshIncomingCalls()
                     }
@@ -1194,8 +1195,12 @@ private fun XiaXiaoJiApp() {
         // Only use this fallback when no Activity lifecycle is available.
         if (appLifecycle == null && foreground) {
             pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, true).apply()
-            registerPushDevice()
-            scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
+            scope.launch {
+                CloudSessionRuntime.ensureRefreshSession()
+                registerPushDevice()
+                refreshCloudConversations()
+                refreshIncomingCalls()
+            }
             connect()
         }
         onDispose {
@@ -1339,8 +1344,14 @@ private fun XiaXiaoJiApp() {
             avatarUrl = signedIn.avatarUrl,
             accessToken = signedIn.accessToken,
             onLogout = {
-                PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
-                signedIn.refreshToken?.let { refresh -> scope.launch { runCatching { requestCloudLogout(refresh) } } }
+                if (signedIn.refreshToken != null) {
+                    val pushToken = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
+                        .getString("fcm_device_token", null)
+                    val refreshToken = signedIn.refreshToken
+                    scope.launch { runCatching { requestCloudLogout(refreshToken, pushToken) } }
+                } else {
+                    PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
+                }
                 clearCloudSession(prefs)
                 activeAccount = null
             },
@@ -1502,8 +1513,14 @@ private fun XiaXiaoJiApp() {
                             avatarUrl = signedIn.avatarUrl,
                             accessToken = signedIn.accessToken,
                             onLogout = {
-                                PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
-                                signedIn.refreshToken?.let { refresh -> scope.launch { runCatching { requestCloudLogout(refresh) } } }
+                                if (signedIn.refreshToken != null) {
+                                    val pushToken = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
+                                        .getString("fcm_device_token", null)
+                                    val refreshToken = signedIn.refreshToken
+                                    scope.launch { runCatching { requestCloudLogout(refreshToken, pushToken) } }
+                                } else {
+                                    PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
+                                }
                                 clearCloudSession(prefs)
                                 activeAccount = null
                             },
@@ -1848,7 +1865,7 @@ private suspend fun requestCloudSessionRefresh(current: CloudSession): CloudSess
     )
 }
 
-private suspend fun requestCloudLogout(refreshToken: String) {
+private suspend fun requestCloudLogout(refreshToken: String, pushToken: String?) {
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val connection = (java.net.URL(API_BASE_URL + "/v1/auth/logout").openConnection() as java.net.HttpURLConnection)
         try {
@@ -1857,8 +1874,10 @@ private suspend fun requestCloudLogout(refreshToken: String) {
             connection.readTimeout = 10000
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            val payload = JSONObject().put("refreshToken", refreshToken)
+            if (!pushToken.isNullOrBlank()) payload.put("pushToken", pushToken)
             connection.outputStream.use {
-                it.write(JSONObject().put("refreshToken", refreshToken).toString().toByteArray(Charsets.UTF_8))
+                it.write(payload.toString().toByteArray(Charsets.UTF_8))
             }
             connection.responseCode
         } finally {
