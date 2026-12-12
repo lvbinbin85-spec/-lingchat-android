@@ -1561,17 +1561,25 @@ app.post("/v1/auth/session/upgrade", { config: { rateLimit: { max: 5, timeWindow
 });
 
 app.post("/v1/auth/logout", async (request, reply) => {
-  const parsed = refreshSchema.safeParse(request.body);
+  const logoutSchema = refreshSchema.extend({
+    pushToken: z.string().trim().min(20).max(4096).optional()
+  });
+  const parsed = logoutSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
   const stored = await prisma.authRefreshToken.findUnique({
     where: { tokenHash: hashRefreshToken(parsed.data.refreshToken) },
-    select: { sessionId: true }
+    select: { sessionId: true, session: { select: { userId: true } } }
   });
   if (stored) {
-    await prisma.authSession.updateMany({
-      where: { id: stored.sessionId, revokedAt: null },
-      data: { revokedAt: new Date() }
-    });
+    await prisma.$transaction([
+      prisma.authSession.updateMany({
+        where: { id: stored.sessionId, revokedAt: null },
+        data: { revokedAt: new Date() }
+      }),
+      ...(parsed.data.pushToken ? [prisma.pushDevice.deleteMany({
+        where: { userId: stored.session.userId, token: parsed.data.pushToken }
+      })] : [])
+    ]);
   }
   return { success: true };
 });
