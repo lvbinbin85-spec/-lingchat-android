@@ -832,6 +832,26 @@ private fun XiaXiaoJiApp() {
             }
             val profile = cloudRequest("/v1/me", signedIn.accessToken).optJSONObject("user")
             if (profile != null) {
+                // Import an old device's local privacy choice immediately on
+                // account startup, before the user needs to open Settings.
+                try {
+                    val profilePrivacyMigrated = profile.optBoolean("profilePrivacyMigrated", true)
+                    val profilePublic = if (!profilePrivacyMigrated) {
+                        val legacyChoice = prefs.getBoolean(storagePrefix + "_profile_public", true)
+                        val migration = cloudRequest(
+                            "/v1/me/privacy/migrate",
+                            signedIn.accessToken,
+                            "POST",
+                            JSONObject().put("profilePublic", legacyChoice)
+                        )
+                        migration.optJSONObject("user")?.optBoolean("profilePublic", legacyChoice) ?: legacyChoice
+                    } else {
+                        profile.optBoolean("profilePublic", true)
+                    }
+                    prefs.edit().putBoolean(storagePrefix + "_profile_public", profilePublic).apply()
+                } catch (_: Exception) {
+                    // The one-time marker stays unset on the server; retry next launch.
+                }
                 presenceStatus = profile.optString("presenceStatus", "在线")
                 customPresenceText = profile.optString("customPresenceText", "")
                 presenceSymbol = profile.optString("presenceSymbol", "●")
