@@ -625,6 +625,12 @@ private fun XiaXiaoJiApp() {
     LaunchedEffect(signedIn.userId, signedIn.refreshToken) {
         CloudSessionRuntime.ensureRefreshSession()
     }
+    LaunchedEffect(signedIn.userId) {
+        while (true) {
+            delay(60_000L)
+            CloudSessionRuntime.ensureRefreshSession()
+        }
+    }
 
     // Ask once on first authenticated use. Android itself still requires the
     // user to grant notification permission; device token registration is automatic.
@@ -1179,8 +1185,8 @@ private fun XiaXiaoJiApp() {
                         registerPushDevice()
                         refreshCloudConversations()
                         refreshIncomingCalls()
+                        connect()
                     }
-                    connect()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     foreground = false
@@ -1200,8 +1206,8 @@ private fun XiaXiaoJiApp() {
                 registerPushDevice()
                 refreshCloudConversations()
                 refreshIncomingCalls()
+                connect()
             }
-            connect()
         }
         onDispose {
             disposed = true
@@ -1631,6 +1637,7 @@ private data class CloudSession(
     val accessToken: String,
     val refreshToken: String? = null,
     val sessionId: String? = null,
+    val accessTokenExpiresAt: Long? = null,
     val bio: String = "",
     val avatarUrl: String? = null
 )
@@ -1730,6 +1737,7 @@ private fun cloudSessionJson(session: CloudSession): String =
         .put("accessToken", session.accessToken)
         .put("refreshToken", session.refreshToken)
         .put("sessionId", session.sessionId)
+        .put("accessTokenExpiresAt", session.accessTokenExpiresAt)
         .put("bio", session.bio)
         .put("avatarUrl", session.avatarUrl)
         .toString()
@@ -1750,6 +1758,7 @@ private fun parseCloudSession(raw: String): CloudSession? = runCatching {
         accessToken = token,
         refreshToken = value.optString("refreshToken").takeIf { it.isNotBlank() && it != "null" },
         sessionId = value.optString("sessionId").takeIf { it.isNotBlank() && it != "null" },
+        accessTokenExpiresAt = value.optLong("accessTokenExpiresAt").takeIf { it > 0L },
         bio = value.optString("bio"),
         avatarUrl = value.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
     )
@@ -1841,7 +1850,8 @@ private suspend fun requestCloudSessionCredentials(
         current.copy(
             accessToken = response.getString("accessToken"),
             refreshToken = response.optString("refreshToken").takeIf { it.isNotBlank() && it != "null" },
-            sessionId = response.optString("sessionId").takeIf { it.isNotBlank() && it != "null" }
+            sessionId = response.optString("sessionId").takeIf { it.isNotBlank() && it != "null" },
+            accessTokenExpiresAt = System.currentTimeMillis() + response.optLong("expiresIn", 900L) * 1000L
         )
     } finally {
         connection.disconnect()
@@ -1921,9 +1931,13 @@ private object CloudSessionRuntime {
     suspend fun ensureRefreshSession() {
         refreshMutex.withLock {
             val current = session ?: return@withLock
-            if (!current.refreshToken.isNullOrBlank()) return@withLock
+            val needsUpgrade = current.refreshToken.isNullOrBlank()
+            val expiresAt = current.accessTokenExpiresAt ?: 0L
+            if (!needsUpgrade && expiresAt > System.currentTimeMillis() + 120_000L) return@withLock
             try {
-                persist(requestCloudSessionUpgrade(current))
+                val updated = if (needsUpgrade) requestCloudSessionUpgrade(current)
+                    else requestCloudSessionRefresh(current)
+                persist(updated)
             } catch (_: CloudSessionRejectedException) {
                 invalidate()
             } catch (_: Exception) {
@@ -2054,6 +2068,7 @@ private suspend fun requestCloudAuth(path: String, payload: JSONObject): CloudSe
                 accessToken = response.getString("accessToken"),
                 refreshToken = response.optString("refreshToken").takeIf { it.isNotBlank() && it != "null" },
                 sessionId = response.optString("sessionId").takeIf { it.isNotBlank() && it != "null" },
+                accessTokenExpiresAt = System.currentTimeMillis() + response.optLong("expiresIn", 900L) * 1000L,
                 bio = user.optString("bio"),
                 avatarUrl = user.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
             )
