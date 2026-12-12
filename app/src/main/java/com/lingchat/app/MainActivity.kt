@@ -4016,9 +4016,20 @@ private fun AssistantScreen(
         }
         val latest = cloudRequest("/v1/ai/history", session.accessToken)
         val timeline = mutableListOf<Pair<Long, ChatMessage>>()
-        fun timestampOf(raw: String): Long = runCatching {
-            java.time.Instant.parse(raw).toEpochMilli()
-        }.getOrDefault(0L)
+        fun timestampOf(raw: String): Long =
+            listOf(
+                "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+                "yyyy-MM-dd'T'HH:mm:ssXXX",
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'"
+            ).firstNotNullOfOrNull { pattern ->
+                runCatching {
+                    java.text.SimpleDateFormat(pattern, Locale.US).apply {
+                        isLenient = false
+                        if (pattern.endsWith("'Z'")) timeZone = java.util.TimeZone.getTimeZone("UTC")
+                    }.parse(raw)?.time
+                }.getOrNull()
+            } ?: 0L
         val array = latest.optJSONArray("messages") ?: JSONArray()
         for (index in 0 until array.length()) {
             val item = array.optJSONObject(index) ?: continue
