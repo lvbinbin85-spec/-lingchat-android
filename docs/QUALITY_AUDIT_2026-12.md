@@ -5,11 +5,11 @@
 ## 当前发布与构建
 
 - 当前公开稳定版：0.9.54（versionCode 73）。
-- 正式 Release：xiaxiaoji-v0.9.54-73，APK 与更新清单均已上传。
+- 正式 Release：xiaxiaoji-v0.9.54-73，APK 与更新清单均已上传；APK 171,827,509 字节，SHA-256 为 d6077d56e8aefab7d6a0adde72fcc184accad894c3463203a9eda824d28c780c，签名证书 SHA-256 为 a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31。
 - 最新源码分支：feature/one-to-one-only。
 - 已修复正式发布流水线的浅克隆差异比较问题：使用完整 Git 历史，并在 push before commit 缺失时按 SHA 获取；对无法取得的父提交 fail closed。
 - 发布并发已改为不取消正在上传 APK/更新清单的任务，避免新提交取消正在进行的签名发布。
-- 0.9.54 正式签名发布工作流已成功结束，APK 签名验证、APK SHA-256、包名/版本码和 Firebase Android 配置检查均通过。Android Validation 已完成 Kotlin 编译和更新策略单元测试；Lint 检查仍在执行，不能写为全部通过。
+- 0.9.54 正式签名发布工作流已成功结束，APK 签名验证、APK SHA-256、包名/版本码和 Firebase Android 配置检查均通过。Android Validation run 48922739000 在提交 801ef9fb 上的 Kotlin 编译、更新策略单元测试、Android Lint 和报告上传全部成功；此提交与 0.9.54 APK 的 app/ 源码相同，后续仅有文档/更新说明修订。
 - 0.9.54 已发布 Android Keystore AES-GCM 会话加密、旧版明文会话迁移、FCM 加密会话读取、照片 EXIF 方向纠正、全屏图片缩放及媒体相册保存。功能已进入公开 APK，但升级迁移、后台推送、媒体相册与通话仍需真实设备验收。
 
 ## 后端与数据库
@@ -57,7 +57,7 @@
 
 ## 验收清单（未完成前不得宣布全面完成）
 
-- [x] 0.9.54 Android Kotlin 编译和更新策略 Unit Test 通过；Lint 仍待最终结果。
+- [x] 0.9.54 Android Kotlin 编译、更新策略 Unit Test、Android Lint 全部通过（GitHub Actions run 48922739000）。
 - [x] 0.9.54 正式 APK 已签名验证并发布；包名、versionCode 73、APK SHA-256、Release 附件和 update-feed 清单一致。
 - [ ] 新旧版本升级：0.9.53 已登录账号升级到 0.9.54，不要求重新登录；旧明文 Token 不再保留（待两台真机核验）。
 - [ ] Keystore 迁移：升级后 FCM 设备登记、消息通知、来电通知与退出登录行为正常。
