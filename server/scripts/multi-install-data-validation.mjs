@@ -272,7 +272,7 @@ async function main() {
   });
   const aiHistoryAfterReset = await api("/v1/ai/history", { token: secondInstall.accessToken });
   assert.ok(aiHistoryAfterReset.messages.some((item) => item.id === postResetAiId));
-  assert.equal(aiHistoryAfterReset.clearedAt, null, "A new conversation must clear the previous reset marker");
+  assert.ok(aiHistoryAfterReset.clearedAt, "The account reset boundary must remain durable after a new message");
 
   if (adminToken) {
     const book = await api("/v1/admin/novels", {
