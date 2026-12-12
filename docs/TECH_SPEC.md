@@ -1,6 +1,6 @@
 # 夏小集技术方案（以当前源码为准）
 
-最后核对：2026-12-12。当前公开 Android 版本为 0.9.53（versionCode 72）；工作分支为 feature/one-to-one-only。
+最后核对：2026-12-12。当前公开 Android 版本为 0.9.54（versionCode 73）；工作分支为 feature/one-to-one-only。
 
 ## Android 客户端
 
@@ -9,7 +9,7 @@
 - 当前发布功能覆盖账号、好友、会话、媒体、动态、收藏、AI、小说阅读入口、推送和一对一通话。
 - 媒体聊天支持比例自适应缩略图、全屏图片/视频查看和保存原始文件到 Android MediaStore。
 - 正式 APK 使用 GitHub Actions 中托管的长期签名密钥生成；发布前验证证书指纹和 APK 哈希。
-- 当前分支已加入 Android Keystore AES-GCM 登录会话加密与旧 SharedPreferences 明文会话的一次性迁移。该改动须通过后续 Android 构建并发布后，才会进入公开 APK；0.9.53 正式版仍是上一套会话存储实现。
+- 0.9.54 已包含 Android Keystore AES-GCM 登录会话加密与旧 SharedPreferences 明文会话的一次性迁移；FCM 设备登记、Token 轮换、通知偏好和来电校验统一使用加密会话读取器。仍需在真实设备上验证升级迁移、后台推送和重新登录行为。
 
 ## Backend
 
