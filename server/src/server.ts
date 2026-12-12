@@ -1205,7 +1205,8 @@ async function issueAuthSession(userId: string, deviceId: string) {
 }
 const pushDeviceSchema = z.object({
   token: z.string().trim().min(20).max(4096),
-  platform: z.enum(["ANDROID"]).default("ANDROID")
+  platform: z.enum(["ANDROID"]).default("ANDROID"),
+  deviceId: z.string().uuid().optional()
 });
 const messageSchema = z.object({
   conversationId: z.string().cuid(),
@@ -1555,9 +1556,13 @@ app.post("/v1/auth/logout", async (request, reply) => {
         where: { id: session.id },
         data: { revokedAt: new Date() }
       }),
-      ...(parsed.data.fcmToken
-        ? [prisma.pushDevice.deleteMany({ where: { userId: session.userId, token: parsed.data.fcmToken } })]
-        : [])
+      prisma.pushDevice.deleteMany({
+        where: {
+          userId: session.userId,
+          deviceId: session.deviceId,
+          ...(parsed.data.fcmToken ? { token: parsed.data.fcmToken } : {})
+        }
+      })
     ]);
 
     // Close only realtime sockets authenticated by this installation session.
@@ -1587,12 +1592,72 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 2000, timeWindow: "1 
   if (!userId) return;
   const parsed = pushDeviceSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_PUSH_DEVICE", message: "推送设备信息无效。" });
-  await prisma.pushDevice.upsert({
-    where: { token: parsed.data.token },
-    create: { userId, token: parsed.data.token, platform: parsed.data.platform },
-    update: { userId, platform: parsed.data.platform, lastSeenAt: new Date() }
-  });
-  request.log.info({ userId, platform: parsed.data.platform }, "Push device registration completed");
+
+  if (parsed.data.deviceId) {
+    // A device ID is accepted only when it belongs to the session that signed
+    // this request. This prevents one installation from registering or
+    // overwriting another installation's push token.
+    let sessionId: string | undefined;
+    try {
+      const payload = await app.jwt.verify<{ sub: string; sid?: string }>(
+        (request.headers.authorization ?? "").slice(7)
+      );
+      sessionId = payload.sid;
+    } catch {
+      return reply.code(401).send({ error: "INVALID_DEVICE_SESSION" });
+    }
+    if (!sessionId) return reply.code(401).send({ error: "DEVICE_SESSION_REQUIRED" });
+    const ownerSession = await prisma.authSession.findFirst({
+      where: {
+        id: sessionId,
+        userId,
+        deviceId: parsed.data.deviceId,
+        revokedAt: null,
+        expiresAt: { gt: new Date() }
+      },
+      select: { id: true }
+    });
+    if (!ownerSession) return reply.code(403).send({ error: "DEVICE_SESSION_MISMATCH" });
+
+    // Token rotation replaces only the token currently associated with this
+    // account installation; other devices remain untouched.
+    await prisma.$transaction(async (tx) => {
+      await tx.pushDevice.deleteMany({
+        where: {
+          userId,
+          deviceId: parsed.data.deviceId,
+          token: { not: parsed.data.token }
+        }
+      });
+      await tx.pushDevice.upsert({
+        where: { token: parsed.data.token },
+        create: {
+          userId,
+          deviceId: parsed.data.deviceId,
+          token: parsed.data.token,
+          platform: parsed.data.platform
+        },
+        update: {
+          userId,
+          deviceId: parsed.data.deviceId,
+          platform: parsed.data.platform,
+          lastSeenAt: new Date()
+        }
+      });
+    });
+  } else {
+    // Compatibility for older app versions that have not upgraded to per-device sessions.
+    await prisma.pushDevice.upsert({
+      where: { token: parsed.data.token },
+      create: { userId, token: parsed.data.token, platform: parsed.data.platform },
+      update: { userId, platform: parsed.data.platform, lastSeenAt: new Date() }
+    });
+  }
+  request.log.info({
+    userId,
+    platform: parsed.data.platform,
+    hasInstallationBinding: Boolean(parsed.data.deviceId)
+  }, "Push device registration completed");
   return reply.code(204).send();
 });
 
