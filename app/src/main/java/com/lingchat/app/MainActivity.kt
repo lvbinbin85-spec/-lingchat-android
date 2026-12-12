@@ -613,6 +613,19 @@ private fun XiaXiaoJiApp() {
         return
     }
 
+    DisposableEffect(signedIn.userId, signedIn.accessToken, signedIn.refreshToken, signedIn.displayName, signedIn.bio, signedIn.avatarUrl) {
+        CloudSessionRuntime.bind(
+            prefs,
+            signedIn,
+            updated = { activeAccount = it },
+            invalid = { activeAccount = null }
+        )
+        onDispose { CloudSessionRuntime.unbind(signedIn.userId, signedIn.accessToken) }
+    }
+    LaunchedEffect(signedIn.userId, signedIn.refreshToken) {
+        CloudSessionRuntime.ensureRefreshSession()
+    }
+
     // Ask once on first authenticated use. Android itself still requires the
     // user to grant notification permission; device token registration is automatic.
     LaunchedEffect(signedIn.userId) {
@@ -1323,6 +1336,7 @@ private fun XiaXiaoJiApp() {
             accessToken = signedIn.accessToken,
             onLogout = {
                 PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
+                signedIn.refreshToken?.let { refresh -> scope.launch { runCatching { requestCloudLogout(refresh) } } }
                 clearCloudSession(prefs)
                 activeAccount = null
             },
@@ -1485,6 +1499,7 @@ private fun XiaXiaoJiApp() {
                             accessToken = signedIn.accessToken,
                             onLogout = {
                                 PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
+                                signedIn.refreshToken?.let { refresh -> scope.launch { runCatching { requestCloudLogout(refresh) } } }
                                 clearCloudSession(prefs)
                                 activeAccount = null
                             },
@@ -1593,6 +1608,8 @@ private data class CloudSession(
     val identifier: String,
     val displayName: String,
     val accessToken: String,
+    val refreshToken: String? = null,
+    val sessionId: String? = null,
     val bio: String = "",
     val avatarUrl: String? = null
 )
@@ -1690,6 +1707,8 @@ private fun cloudSessionJson(session: CloudSession): String =
         .put("identifier", session.identifier)
         .put("displayName", session.displayName)
         .put("accessToken", session.accessToken)
+        .put("refreshToken", session.refreshToken)
+        .put("sessionId", session.sessionId)
         .put("bio", session.bio)
         .put("avatarUrl", session.avatarUrl)
         .toString()
@@ -1708,6 +1727,8 @@ private fun parseCloudSession(raw: String): CloudSession? = runCatching {
         identifier = identifier,
         displayName = displayName,
         accessToken = token,
+        refreshToken = value.optString("refreshToken").takeIf { it.isNotBlank() && it != "null" },
+        sessionId = value.optString("sessionId").takeIf { it.isNotBlank() && it != "null" },
         bio = value.optString("bio"),
         avatarUrl = value.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
     )
@@ -1766,6 +1787,165 @@ private fun clearCloudSession(prefs: android.content.SharedPreferences) {
     editor.commit()
 }
 
+private class CloudSessionRejectedException(message: String) : IllegalStateException(message)
+
+private suspend fun requestCloudSessionCredentials(
+    current: CloudSession,
+    path: String,
+    payload: JSONObject,
+    bearerToken: String? = null
+): CloudSession = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    val connection = (java.net.URL(API_BASE_URL + path).openConnection() as java.net.HttpURLConnection)
+    try {
+        connection.requestMethod = "POST"
+        connection.connectTimeout = 15000
+        connection.readTimeout = 20000
+        connection.doOutput = true
+        connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        connection.setRequestProperty("Accept", "application/json")
+        if (!bearerToken.isNullOrBlank()) {
+            connection.setRequestProperty("Authorization", "Bearer $bearerToken")
+        }
+        connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val status = connection.responseCode
+        val body = (if (status in 200..299) connection.inputStream else connection.errorStream)
+            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        val response = runCatching { JSONObject(body) }.getOrElse { JSONObject() }
+        if (status == 401) {
+            throw CloudSessionRejectedException(response.optString("message").ifBlank { "登录会话已失效。" })
+        }
+        if (status !in 200..299) {
+            throw IllegalStateException(response.optString("message").ifBlank { "登录状态同步失败（$status）" })
+        }
+        current.copy(
+            accessToken = response.getString("accessToken"),
+            refreshToken = response.optString("refreshToken").takeIf { it.isNotBlank() && it != "null" },
+            sessionId = response.optString("sessionId").takeIf { it.isNotBlank() && it != "null" }
+        )
+    } finally {
+        connection.disconnect()
+    }
+}
+
+private suspend fun requestCloudSessionUpgrade(current: CloudSession): CloudSession =
+    requestCloudSessionCredentials(
+        current,
+        "/v1/auth/session/upgrade",
+        JSONObject().put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".take(80)),
+        current.accessToken
+    )
+
+private suspend fun requestCloudSessionRefresh(current: CloudSession): CloudSession {
+    val refreshToken = current.refreshToken ?: throw CloudSessionRejectedException("缺少刷新凭据。")
+    return requestCloudSessionCredentials(
+        current,
+        "/v1/auth/refresh",
+        JSONObject().put("refreshToken", refreshToken)
+    )
+}
+
+private suspend fun requestCloudLogout(refreshToken: String) {
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val connection = (java.net.URL(API_BASE_URL + "/v1/auth/logout").openConnection() as java.net.HttpURLConnection)
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 10000
+            connection.readTimeout = 10000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            connection.outputStream.use {
+                it.write(JSONObject().put("refreshToken", refreshToken).toString().toByteArray(Charsets.UTF_8))
+            }
+            connection.responseCode
+        } finally {
+            connection.disconnect()
+        }
+    }
+}
+
+private object CloudSessionRuntime {
+    private val refreshMutex = Mutex()
+    @Volatile private var session: CloudSession? = null
+    @Volatile private var preferences: android.content.SharedPreferences? = null
+    @Volatile private var onUpdated: ((CloudSession) -> Unit)? = null
+    @Volatile private var onInvalid: (() -> Unit)? = null
+
+    fun bind(
+        prefs: android.content.SharedPreferences,
+        current: CloudSession,
+        updated: (CloudSession) -> Unit,
+        invalid: () -> Unit
+    ) {
+        preferences = prefs
+        session = current
+        onUpdated = updated
+        onInvalid = invalid
+    }
+
+    fun unbind(userId: String, expectedAccessToken: String) {
+        val current = session
+        if (current?.userId == userId && current.accessToken == expectedAccessToken) {
+            session = null
+            preferences = null
+            onUpdated = null
+            onInvalid = null
+        }
+    }
+
+    fun currentAccessToken(fallback: String): String =
+        session?.accessToken ?: fallback
+
+    suspend fun ensureRefreshSession() {
+        refreshMutex.withLock {
+            val current = session ?: return@withLock
+            if (!current.refreshToken.isNullOrBlank()) return@withLock
+            try {
+                persist(requestCloudSessionUpgrade(current))
+            } catch (_: CloudSessionRejectedException) {
+                invalidate()
+            } catch (_: Exception) {
+                // A temporary offline state must not sign the user out. The
+                // legacy token remains usable and the upgrade is retried later.
+            }
+        }
+    }
+
+    suspend fun refreshAfterUnauthorized(failedToken: String): String? = refreshMutex.withLock {
+        val current = session ?: return@withLock null
+        if (current.accessToken != failedToken) return@withLock current.accessToken
+        try {
+            val updated = if (current.refreshToken.isNullOrBlank()) {
+                requestCloudSessionUpgrade(current)
+            } else {
+                requestCloudSessionRefresh(current)
+            }
+            persist(updated)
+            updated.accessToken
+        } catch (_: CloudSessionRejectedException) {
+            invalidate()
+            null
+        }
+    }
+
+    private suspend fun persist(updated: CloudSession) {
+        val prefs = preferences ?: throw IllegalStateException("登录状态存储不可用")
+        saveCloudSession(prefs, updated)
+        session = updated
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            onUpdated?.invoke(updated)
+        }
+    }
+
+    private suspend fun invalidate() {
+        val prefs = preferences
+        if (prefs != null) clearCloudSession(prefs)
+        session = null
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            onInvalid?.invoke()
+        }
+    }
+}
+
 private suspend fun cloudRequest(
     path: String,
     token: String,
@@ -1773,26 +1953,48 @@ private suspend fun cloudRequest(
     payload: JSONObject? = null,
     readTimeoutMs: Int = 20000
 ): JSONObject = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val c = java.net.URL(API_BASE_URL + path).openConnection() as java.net.HttpURLConnection
+    suspend fun execute(requestToken: String): Pair<Int, JSONObject> {
+        val connection = java.net.URL(API_BASE_URL + path).openConnection() as java.net.HttpURLConnection
         try {
-            c.requestMethod = method
-            c.connectTimeout = 15000
-            c.readTimeout = readTimeoutMs
-            c.setRequestProperty("Accept", "application/json")
-            c.setRequestProperty("Authorization", "Bearer $token")
+            connection.requestMethod = method
+            connection.connectTimeout = 15000
+            connection.readTimeout = readTimeoutMs
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Authorization", "Bearer $requestToken")
             val requestPayload = payload ?: if (method.equals("DELETE", ignoreCase = true)) JSONObject() else null
             if (requestPayload != null) {
-                c.doOutput = true
-                c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                c.outputStream.use { it.write(requestPayload.toString().toByteArray(Charsets.UTF_8)) }
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                connection.outputStream.use { it.write(requestPayload.toString().toByteArray(Charsets.UTF_8)) }
             }
-            val status = c.responseCode
-            val body = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            val json = runCatching { JSONObject(body) }.getOrElse { JSONObject() }
-            if (status !in 200..299) throw IllegalStateException(json.optString("message").ifBlank { "服务器请求失败（$status）" })
-            json
-        } finally { c.disconnect() }
+            val status = connection.responseCode
+            val body = (if (status in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            return status to (runCatching { JSONObject(body) }.getOrElse { JSONObject() })
+        } finally {
+            connection.disconnect()
+        }
     }
+
+    var requestToken = CloudSessionRuntime.currentAccessToken(token)
+    var (status, json) = execute(requestToken)
+    if (status == 401) {
+        // Concurrent API failures share one refresh operation. If another call
+        // already rotated the token, the latest token is returned without a
+        // second refresh request.
+        val refreshed = CloudSessionRuntime.refreshAfterUnauthorized(requestToken)
+        if (!refreshed.isNullOrBlank()) {
+            requestToken = refreshed
+            val retry = execute(requestToken)
+            status = retry.first
+            json = retry.second
+        }
+    }
+    if (status !in 200..299) {
+        throw IllegalStateException(json.optString("message").ifBlank { "服务器请求失败（$status）" })
+    }
+    json
+};
 
 private suspend fun requestCloudAuth(path: String, payload: JSONObject): CloudSession =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -1827,6 +2029,8 @@ private suspend fun requestCloudAuth(path: String, payload: JSONObject): CloudSe
                 identifier = user.getString("identifier"),
                 displayName = user.getString("displayName"),
                 accessToken = response.getString("accessToken"),
+                refreshToken = response.optString("refreshToken").takeIf { it.isNotBlank() && it != "null" },
+                sessionId = response.optString("sessionId").takeIf { it.isNotBlank() && it != "null" },
                 bio = user.optString("bio"),
                 avatarUrl = user.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
             )
@@ -1916,6 +2120,8 @@ private fun AuthScreen(onLogin: (CloudSession) -> Unit) {
                                     val payload = JSONObject()
                                         .put("identifier", id)
                                         .put("password", password)
+                                        .put("refreshSessions", true)
+                                        .put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".take(80))
                                     if (registerMode) payload.put("displayName", displayName.trim())
                                     val session = requestCloudAuth(
                                         if (registerMode) "/v1/auth/register" else "/v1/auth/login",
