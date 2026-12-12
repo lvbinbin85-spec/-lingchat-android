@@ -3911,6 +3911,101 @@ async function callTencentTcb(action: string, params: Record<string, unknown>) {
   return result;
 }
 
+const aiHistoryEntrySchema = z.object({
+  id: z.string().trim().min(1).max(128),
+  text: z.string().max(10000),
+  fromMe: z.boolean(),
+  time: z.string().trim().max(32).default("现在"),
+  type: z.enum(["TEXT", "IMAGE", "FILE", "LOCATION"]).default("TEXT"),
+  attachmentKey: z.string().trim().max(2048).nullable().optional()
+});
+const aiHistoryBatchSchema = z.object({
+  messages: z.array(aiHistoryEntrySchema).min(1).max(20)
+});
+
+app.get("/v1/ai/history", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const latest = await prisma.aiChatMessage.findMany({
+    where: { userId },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: 300
+  });
+  return {
+    messages: latest.reverse().map((entry) => ({
+      id: entry.clientMessageId,
+      text: entry.text,
+      fromMe: entry.fromMe,
+      time: entry.time,
+      type: entry.type,
+      attachmentKey: entry.attachmentKey,
+      deliveryStatus: "SENT"
+    }))
+  };
+});
+
+app.post("/v1/ai/history", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = aiHistoryBatchSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_AI_HISTORY", message: "AI 对话记录格式不正确。" });
+
+  if (parsed.data.messages.some((entry) =>
+    entry.attachmentKey && !entry.attachmentKey.startsWith(`users/${userId}/`)
+  )) {
+    return reply.code(403).send({ error: "AI_ATTACHMENT_OWNERSHIP_REQUIRED" });
+  }
+
+  const saved = await prisma.$transaction(async (tx) => {
+    for (const entry of parsed.data.messages) {
+      await tx.aiChatMessage.upsert({
+        where: { userId_clientMessageId: { userId, clientMessageId: entry.id } },
+        create: {
+          userId,
+          clientMessageId: entry.id,
+          text: entry.text,
+          fromMe: entry.fromMe,
+          time: entry.time,
+          type: entry.type,
+          attachmentKey: entry.attachmentKey ?? null
+        },
+        update: {
+          text: entry.text,
+          fromMe: entry.fromMe,
+          time: entry.time,
+          type: entry.type,
+          attachmentKey: entry.attachmentKey ?? null
+        }
+      });
+    }
+    return tx.aiChatMessage.findMany({
+      where: { userId, clientMessageId: { in: parsed.data.messages.map((entry) => entry.id) } },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }]
+    });
+  });
+
+  sendRealtimeEvent(userId, { type: "ai.history.updated" });
+  return {
+    messages: saved.map((entry) => ({
+      id: entry.clientMessageId,
+      text: entry.text,
+      fromMe: entry.fromMe,
+      time: entry.time,
+      type: entry.type,
+      attachmentKey: entry.attachmentKey,
+      deliveryStatus: "SENT"
+    }))
+  };
+});
+
+app.delete("/v1/ai/history", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  await prisma.aiChatMessage.deleteMany({ where: { userId } });
+  sendRealtimeEvent(userId, { type: "ai.history.updated" });
+  return { success: true };
+});
+
 app.get("/v1/ai/capabilities", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
