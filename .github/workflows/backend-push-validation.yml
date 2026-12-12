@@ -5,7 +5,13 @@ on:
     branches:
       - feature/three-person-cloudflare-sfu
       - feature/one-to-one-only
+      - feature/account-wide-sync-audit
       - fix/push-device-status-verification
+    paths:
+      - "server/**"
+      - "workers/rtc-signal/**"
+      - ".github/workflows/backend-push-validation.yml"
+  pull_request:
     paths:
       - "server/**"
       - "workers/rtc-signal/**"
@@ -54,6 +60,8 @@ jobs:
           DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
       - name: Compile TypeScript
         run: npm run build
+      - name: Run backend unit tests
+        run: npm test
       - name: Apply migrations
         run: npx prisma migrate deploy
         env:
