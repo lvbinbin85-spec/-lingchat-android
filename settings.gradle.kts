@@ -1,11 +1,12 @@
 pluginManagement {
-    // Resolve the Compose compiler plugin implementation directly from Maven
-    // Central. This avoids relying on the Gradle Plugin Portal marker artifact,
-    // which has intermittently failed to resolve on hosted CI runners.
+    // Resolve the published Compose plugin marker from Maven Central.
+    // The marker then points Gradle to the matching Kotlin implementation module.
     resolutionStrategy {
         eachPlugin {
             if (requested.id.id == "org.jetbrains.kotlin.plugin.compose") {
-                useModule("org.jetbrains.kotlin:compose-compiler-gradle-plugin:${requested.version}")
+                useModule(
+                    "org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin:${requested.version}"
+                )
             }
         }
     }
