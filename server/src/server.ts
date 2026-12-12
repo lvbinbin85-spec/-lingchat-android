@@ -1723,7 +1723,30 @@ app.delete("/v1/push/devices", async (request, reply) => {
   if (!userId) return;
   const parsed = z.object({ token: z.string().trim().min(20).max(4096) }).safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_PUSH_DEVICE", message: "推送设备信息无效。" });
-  await prisma.pushDevice.deleteMany({ where: { userId, token: parsed.data.token } });
+
+  let sessionDeviceId: string | undefined;
+  try {
+    const payload = await app.jwt.verify<{ sub: string; sid?: string }>(
+      (request.headers.authorization ?? "").slice(7)
+    );
+    if (payload.sid) {
+      const session = await prisma.authSession.findFirst({
+        where: { id: payload.sid, userId, revokedAt: null, expiresAt: { gt: new Date() } },
+        select: { deviceId: true }
+      });
+      sessionDeviceId = session?.deviceId;
+    }
+  } catch {
+    return reply.code(401).send({ error: "INVALID_DEVICE_SESSION" });
+  }
+
+  await prisma.pushDevice.deleteMany({
+    where: {
+      userId,
+      token: parsed.data.token,
+      ...(sessionDeviceId ? { deviceId: sessionDeviceId } : {})
+    }
+  });
   return reply.code(204).send();
 });
 
