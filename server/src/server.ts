@@ -256,6 +256,28 @@ async function sendFirebaseMessage(account: FirebaseServiceAccount, message: Rec
   throw new Error("FCM_SEND_RETRIES_EXHAUSTED");
 }
 
+/**
+ * Keep FCM fan-out bounded. A user may have many authorized installations;
+ * every token is still attempted, but the API process does not open an
+ * unbounded number of outbound requests at once.
+ */
+async function forEachWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  action: (item: T) => Promise<void>
+): Promise<void> {
+  let nextIndex = 0;
+  const workerCount = Math.min(items.length, Math.max(1, Math.floor(concurrency)));
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const currentIndex = nextIndex++;
+      if (currentIndex >= items.length) return;
+      const item = items[currentIndex];
+      if (item !== undefined) await action(item);
+    }
+  }));
+}
+
 async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
   const account = getFirebaseServiceAccount();
   if (!account) {
@@ -270,7 +292,7 @@ async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
     app.log.warn({ callId: call.callId, recipientId }, "FCM incoming call push skipped: recipient has no registered device");
     return;
   }
-  await Promise.all(devices.map(async ({ token }) => {
+  await forEachWithConcurrency(devices, 20, async ({ token }) => {
     const response = await sendFirebaseMessage(account, {
       token,
       data: {
@@ -338,7 +360,7 @@ async function sendNewMessagePush(
     : message.type === "FILE" ? "给你发了一个文件"
     : message.content.replace(/[\r\n]+/g, " ").slice(0, 120);
 
-  await Promise.all(devices.map(async ({ token }) => {
+  await forEachWithConcurrency(devices, 20, async ({ token }) => {
     const response = await sendFirebaseMessage(account, {
       token,
       // A notification payload lets Android's system tray deliver user-visible
@@ -488,7 +510,7 @@ async function sendCloudflareUsagePush(level: number, usedGb: number, monthKey: 
   const accessToken = await getFirebaseAccessToken(account);
   const endpoint = firebaseMessagesEndpoint(account.project_id);
   let delivered = 0;
-  await Promise.all(devices.map(async ({ token }) => {
+  await forEachWithConcurrency(devices, 20, async ({ token }) => {
     const response = await fetch(endpoint, {
       method: "POST",
       headers: {
