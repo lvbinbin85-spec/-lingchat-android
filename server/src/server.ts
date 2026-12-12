@@ -1158,6 +1158,9 @@ const refreshSessionSchema = z.object({
   deviceId: authDeviceSchema,
   refreshToken: z.string().min(32).max(512)
 });
+const logoutSessionSchema = refreshSessionSchema.extend({
+  fcmToken: z.string().trim().min(20).max(4096).nullable().optional()
+});
 const upgradeSessionSchema = z.object({ deviceId: authDeviceSchema });
 const AUTH_SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 
@@ -1534,17 +1537,28 @@ app.post("/v1/auth/refresh", {
 });
 
 app.post("/v1/auth/logout", async (request, reply) => {
-  const parsed = refreshSessionSchema.safeParse(request.body);
+  const parsed = logoutSessionSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_LOGOUT_REQUEST" });
-  const revoked = await prisma.authSession.updateMany({
+  const session = await prisma.authSession.findFirst({
     where: {
       id: parsed.data.sessionId,
       deviceId: parsed.data.deviceId,
       refreshTokenHash: hashRefreshToken(parsed.data.refreshToken),
       revokedAt: null
     },
-    data: { revokedAt: new Date() }
+    select: { id: true, userId: true }
   });
+  if (session) {
+    await prisma.$transaction([
+      prisma.authSession.update({
+        where: { id: session.id },
+        data: { revokedAt: new Date() }
+      }),
+      ...(parsed.data.fcmToken
+        ? [prisma.pushDevice.deleteMany({ where: { userId: session.userId, token: parsed.data.fcmToken } })]
+        : [])
+    ]);
+  }
   // Idempotent logout: do not reveal whether a supplied device session existed.
   return reply.code(204).send();
 });
