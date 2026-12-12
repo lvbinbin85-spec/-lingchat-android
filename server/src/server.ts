@@ -318,7 +318,7 @@ async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
     return;
   }
   const devices = await prisma.pushDevice.findMany({
-    where: { userId: recipientId },
+    where: activePushDeviceWhere(recipientId),
     select: { token: true }
   });
   if (devices.length === 0) {
@@ -536,7 +536,7 @@ async function sendCloudflareUsagePush(level: number, usedGb: number, monthKey: 
   if (!alertUser) return false;
   const userId = alertUser.id;
   const devices = await prisma.pushDevice.findMany({
-    where: { userId },
+    where: activePushDeviceWhere(userId),
     select: { id: true, token: true }
   });
   if (devices.length === 0) return false;
@@ -1254,11 +1254,24 @@ async function authenticate(request: FastifyRequest, reply: FastifyReply): Promi
       });
       if (!session) throw new Error("Session revoked or expired");
     }
+    if (payload.sid) {
+      (request as FastifyRequest & { authSessionId?: string }).authSessionId = payload.sid;
+    }
     return payload.sub;
   } catch {
     await reply.code(401).send({ error: "INVALID_TOKEN", message: "登录状态已失效，请重新登录。" });
     return null;
   }
+}
+
+function activePushDeviceWhere(userId: string) {
+  return {
+    userId,
+    OR: [
+      { authSessionId: null },
+      { authSession: { is: { revokedAt: null, expiresAt: { gt: new Date() } } } }
+    ]
+  };
 }
 
 async function isBlockedDirectMessage(userId: string, conversationId: string) {
@@ -1486,6 +1499,7 @@ app.post("/v1/auth/refresh", {
         where: { id: session.id, revokedAt: null },
         data: { revokedAt: now }
       });
+      await tx.pushDevice.deleteMany({ where: { authSessionId: session.id } });
       return { kind: "replayed" as const };
     }
     if (session.revokedAt || session.expiresAt <= now || session.absoluteExpiresAt <= now) {
@@ -1495,6 +1509,7 @@ app.post("/v1/auth/refresh", {
           data: { revokedAt: now }
         });
       }
+      await tx.pushDevice.deleteMany({ where: { authSessionId: session.id } });
       return { kind: "invalid" as const };
     }
 
@@ -1509,6 +1524,7 @@ app.post("/v1/auth/refresh", {
         where: { id: session.id, revokedAt: null },
         data: { revokedAt: now }
       });
+      await tx.pushDevice.deleteMany({ where: { authSessionId: session.id } });
       return { kind: "replayed" as const };
     }
 
@@ -1576,6 +1592,7 @@ app.post("/v1/auth/logout", async (request, reply) => {
         where: { id: stored.sessionId, revokedAt: null },
         data: { revokedAt: new Date() }
       });
+      await tx.pushDevice.deleteMany({ where: { authSessionId: stored.sessionId } });
       if (parsed.data.pushToken) {
         await tx.pushDevice.deleteMany({
           where: { userId: stored.session.userId, token: parsed.data.pushToken }
@@ -1589,9 +1606,13 @@ app.post("/v1/auth/logout", async (request, reply) => {
 app.post("/v1/auth/logout-all", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
-  const result = await prisma.authSession.updateMany({
-    where: { userId, revokedAt: null },
-    data: { revokedAt: new Date() }
+  const result = await prisma.$transaction(async (tx) => {
+    const revoked = await tx.authSession.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date() }
+    });
+    await tx.pushDevice.deleteMany({ where: { userId } });
+    return revoked;
   });
   return { success: true, revokedSessions: result.count };
 });
@@ -1614,9 +1635,15 @@ app.delete("/v1/auth/sessions/:sessionId", async (request, reply) => {
   if (!userId) return;
   const parsed = sessionIdParamsSchema.safeParse(request.params);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_SESSION_ID" });
-  const result = await prisma.authSession.updateMany({
-    where: { id: parsed.data.sessionId, userId, revokedAt: null },
-    data: { revokedAt: new Date() }
+  const result = await prisma.$transaction(async (tx) => {
+    const revoked = await tx.authSession.updateMany({
+      where: { id: parsed.data.sessionId, userId, revokedAt: null },
+      data: { revokedAt: new Date() }
+    });
+    if (revoked.count === 1) {
+      await tx.pushDevice.deleteMany({ where: { authSessionId: parsed.data.sessionId } });
+    }
+    return revoked;
   });
   return { success: true, revoked: result.count === 1 };
 });
@@ -1634,10 +1661,12 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 20, timeWindow: "1 mi
   if (!userId) return;
   const parsed = pushDeviceSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_PUSH_DEVICE", message: "推送设备信息无效。" });
+  const authSessionId =
+    (request as FastifyRequest & { authSessionId?: string }).authSessionId ?? null;
   await prisma.pushDevice.upsert({
     where: { token: parsed.data.token },
-    create: { userId, token: parsed.data.token, platform: parsed.data.platform },
-    update: { userId, platform: parsed.data.platform, lastSeenAt: new Date() }
+    create: { userId, authSessionId, token: parsed.data.token, platform: parsed.data.platform },
+    update: { userId, authSessionId, platform: parsed.data.platform, lastSeenAt: new Date() }
   });
   request.log.info({ userId, platform: parsed.data.platform }, "Push device registration completed");
   return reply.code(204).send();
@@ -1646,7 +1675,7 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 20, timeWindow: "1 mi
 app.get("/v1/push/devices/status", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
-  const deviceCount = await prisma.pushDevice.count({ where: { userId } });
+  const deviceCount = await prisma.pushDevice.count({ where: activePushDeviceWhere(userId) });
   return { deviceCount };
 });
 
@@ -1659,11 +1688,14 @@ app.post("/v1/push/devices/verify", async (request, reply) => {
   const [device, deviceCount] = await Promise.all([
     prisma.pushDevice.findUnique({
       where: { token: parsed.data.token },
-      select: { userId: true, lastSeenAt: true }
+      select: { userId: true, authSessionId: true, lastSeenAt: true }
     }),
     prisma.pushDevice.count({ where: { userId } })
   ]);
-  const currentDeviceRegistered = device?.userId === userId;
+  const currentSessionId =
+    (request as FastifyRequest & { authSessionId?: string }).authSessionId ?? null;
+  const currentDeviceRegistered = device?.userId === userId &&
+    (device.authSessionId ?? null) === currentSessionId;
   return {
     currentDeviceRegistered,
     deviceCount,
