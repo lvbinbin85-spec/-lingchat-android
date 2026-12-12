@@ -1174,7 +1174,11 @@ private fun XiaXiaoJiApp() {
                     skipNextSocketOpenRefresh = true
                     pushPrefs.edit().putBoolean(PushNotifications.PREF_APP_FOREGROUND, true).apply()
                     registerPushDevice()
-                    scope.launch { refreshCloudConversations(); refreshIncomingCalls() }
+                    scope.launch {
+                        CloudSessionRuntime.ensureRefreshSession()
+                        refreshCloudConversations()
+                        refreshIncomingCalls()
+                    }
                     connect()
                 }
                 Lifecycle.Event.ON_STOP -> {
