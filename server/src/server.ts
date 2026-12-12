@@ -1619,32 +1619,58 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 2000, timeWindow: "1 
     });
     if (!ownerSession) return reply.code(403).send({ error: "DEVICE_SESSION_MISMATCH" });
 
-    // Token rotation replaces only the token currently associated with this
-    // account installation; other devices remain untouched.
-    await prisma.$transaction(async (tx) => {
-      await tx.pushDevice.deleteMany({
-        where: {
-          userId,
-          deviceId: parsed.data.deviceId,
-          token: { not: parsed.data.token }
+    // A token already bound to another installation cannot be stolen by
+    // another session. Legacy unbound rows can be claimed once during upgrade.
+    try {
+      await prisma.$transaction(async (tx) => {
+        const existingToken = await tx.pushDevice.findUnique({
+          where: { token: parsed.data.token },
+          select: { userId: true, deviceId: true }
+        });
+        if (existingToken?.deviceId && existingToken.deviceId !== parsed.data.deviceId) {
+          throw new Error("PUSH_TOKEN_BOUND_TO_OTHER_INSTALLATION");
         }
-      });
-      await tx.pushDevice.upsert({
-        where: { token: parsed.data.token },
-        create: {
-          userId,
-          deviceId: parsed.data.deviceId,
-          token: parsed.data.token,
-          platform: parsed.data.platform
-        },
-        update: {
-          userId,
-          deviceId: parsed.data.deviceId,
-          platform: parsed.data.platform,
-          lastSeenAt: new Date()
-        }
-      });
-    });
+
+        // Token rotation replaces only this account installation's old token;
+        // other installation rows are never removed by this operation.
+        await tx.pushDevice.deleteMany({
+          where: {
+            userId,
+            deviceId: parsed.data.deviceId,
+            token: { not: parsed.data.token }
+          }
+        });
+        await tx.pushDevice.upsert({
+          where: { token: parsed.data.token },
+          create: {
+            userId,
+            deviceId: parsed.data.deviceId,
+            token: parsed.data.token,
+            platform: parsed.data.platform
+          },
+          update: {
+            userId,
+            deviceId: parsed.data.deviceId,
+            platform: parsed.data.platform,
+            lastSeenAt: new Date()
+          }
+        });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Error && error.message === "PUSH_TOKEN_BOUND_TO_OTHER_INSTALLATION") {
+        return reply.code(409).send({
+          error: "PUSH_TOKEN_BOUND_TO_OTHER_INSTALLATION",
+          message: "该推送令牌已绑定到另一安装实例。"
+        });
+      }
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        return reply.code(409).send({
+          error: "PUSH_DEVICE_REGISTRATION_CONFLICT",
+          message: "设备推送信息发生并发冲突，请稍后自动重试。"
+        });
+      }
+      throw error;
+    }
   } else {
     // Compatibility for older app versions that have not upgraded to per-device sessions.
     await prisma.pushDevice.upsert({
@@ -1677,11 +1703,12 @@ app.post("/v1/push/devices/verify", async (request, reply) => {
   const [device, deviceCount] = await Promise.all([
     prisma.pushDevice.findUnique({
       where: { token: parsed.data.token },
-      select: { userId: true, lastSeenAt: true }
+      select: { userId: true, deviceId: true, lastSeenAt: true }
     }),
     prisma.pushDevice.count({ where: { userId } })
   ]);
-  const currentDeviceRegistered = device?.userId === userId;
+  const currentDeviceRegistered = device?.userId === userId &&
+    (!parsed.data.deviceId || device.deviceId === parsed.data.deviceId);
   return {
     currentDeviceRegistered,
     deviceCount,
