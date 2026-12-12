@@ -48,6 +48,7 @@ model User {
   messageDeletions       MessageDeletion[]
   novelShelfItems        NovelShelfItem[]
   novelReadingProgress   NovelReadingProgress[]
+  aiChatMessages          AiChatMessage[]
 }
 
 model FriendRequest {
@@ -310,4 +311,20 @@ model NovelReadingProgress {
 
   @@unique([userId, bookId])
   @@index([userId, updatedAt])
+}
+
+model AiChatMessage {
+  id               String   @id @default(cuid())
+  userId           String
+  clientMessageId  String
+  text             String   @db.Text
+  fromMe           Boolean
+  time             String   @default("现在")
+  type             String   @default("TEXT")
+  attachmentKey    String?
+  createdAt        DateTime @default(now())
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, clientMessageId])
+  @@index([userId, createdAt])
 }
