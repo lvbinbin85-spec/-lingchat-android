@@ -3180,7 +3180,8 @@ app.get("/v1/realtime", {
   preHandler: async (request, reply) => {
     const authorization = request.headers.authorization;
     if (!authorization?.startsWith("Bearer ")) {
-      return reply.code(401).send({ error: "UNAUTHORIZED" });
+      await reply.code(401).send({ error: "UNAUTHORIZED" });
+      return;
     }
 
     try {
@@ -3188,7 +3189,8 @@ app.get("/v1/realtime", {
         authorization.slice(7)
       );
       if (!payload.sub || typeof payload.exp !== "number" || payload.exp * 1000 <= Date.now()) {
-        return reply.code(401).send({ error: "INVALID_TOKEN" });
+        await reply.code(401).send({ error: "INVALID_TOKEN" });
+        return;
       }
       if (payload.sid) {
         const session = await prisma.authSession.findFirst({
@@ -3200,7 +3202,10 @@ app.get("/v1/realtime", {
           },
           select: { id: true }
         });
-        if (!session) return reply.code(401).send({ error: "SESSION_REVOKED" });
+        if (!session) {
+          await reply.code(401).send({ error: "SESSION_REVOKED" });
+          return;
+        }
       }
       realtimeAuthContextByRequest.set(request, {
         userId: payload.sub,
@@ -3208,7 +3213,7 @@ app.get("/v1/realtime", {
         accessTokenExpiresAt: payload.exp * 1000
       });
     } catch {
-      return reply.code(401).send({ error: "INVALID_TOKEN" });
+      await reply.code(401).send({ error: "INVALID_TOKEN" });
     }
   }
 }, (socket, request) => {
