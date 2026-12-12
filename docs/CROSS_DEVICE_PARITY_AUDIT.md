@@ -59,6 +59,7 @@
 - [x] 修复在线/自定义状态仅保存在本机的问题：新增 User 状态字段、SQL 迁移、服务端 PATCH、Realtime 同步和客户端云端加载/保存；旧状态通过账号级一次性标记迁移。
 - [x] CI 脚本已加入双安装会话检查置顶/免打扰、用户成员隔离、状态迁移和跨会话读取的场景。
 - [x] 后端 CI 在提交 `780c55607f957ba16e61986d5803884ec3ef5dbf` 上通过（Prisma 校验/生成、TypeScript 编译、后端单测、数据库迁移、既有多账号/多安装推送测试）；该绿灯早于后续在线状态与静音专项测试提交，不能代表最新 HEAD。
+- [x] 在线状态服务端字段/API 在提交 `f81fb2bd39da3ad91012a1e29db07d4875aa3626` 上通过 Backend push validation（Prisma 校验/生成、TypeScript 编译、单测、数据库迁移和推送验证）。提交 `7c8c851d65a886fb3a2b9e427dd085f47f79eaec` 的一次中间 CI 因 schema 已加入字段、对应 SQL migration 尚未提交而报缺少 `User.presenceStatus` 列；随后 migration 提交 `6aa13b0f3acc2d6f17ec7e686f00dc3de6bb6160` 和服务端 API 提交的 CI 均通过。
 - [ ] 最新 HEAD 的完整 Android 编译/lint 与后端 CI 验证；当前分支后续在线状态字段/API、静音专项测试等尚无对应最新提交绿灯。
 - [ ] 补充静音期间 FCM 不投递/取消静音后恢复投递的专项运行结果，以及实际 Android 多安装验收。
 - [ ] 审计并决定通话记录、动态提醒策略等剩余本地数据的账号同步范围；通知渠道、系统授权、草稿等设备属性保留本机。
