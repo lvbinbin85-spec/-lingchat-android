@@ -3168,24 +3168,82 @@ app.get("/ws/:callId", { websocket: true }, (socket, request) => {
 });
 
 
-app.get("/v1/realtime", { websocket: true }, async (socket, request) => {
-  const authorization = request.headers.authorization;
-  if (!authorization?.startsWith("Bearer ")) {
+type RealtimeAuthContext = {
+  userId: string;
+  sessionId?: string;
+  accessTokenExpiresAt: number;
+};
+const realtimeAuthContextByRequest = new WeakMap<FastifyRequest, RealtimeAuthContext>();
+
+app.get("/v1/realtime", {
+  websocket: true,
+  preHandler: async (request, reply) => {
+    const authorization = request.headers.authorization;
+    if (!authorization?.startsWith("Bearer ")) {
+      return reply.code(401).send({ error: "UNAUTHORIZED" });
+    }
+
+    try {
+      const payload = await app.jwt.verify<{ sub: string; sid?: string; exp?: number }>(
+        authorization.slice(7)
+      );
+      if (!payload.sub || typeof payload.exp !== "number" || payload.exp * 1000 <= Date.now()) {
+        return reply.code(401).send({ error: "INVALID_TOKEN" });
+      }
+      if (payload.sid) {
+        const session = await prisma.authSession.findFirst({
+          where: {
+            id: payload.sid,
+            userId: payload.sub,
+            revokedAt: null,
+            expiresAt: { gt: new Date() }
+          },
+          select: { id: true }
+        });
+        if (!session) return reply.code(401).send({ error: "SESSION_REVOKED" });
+      }
+      realtimeAuthContextByRequest.set(request, {
+        userId: payload.sub,
+        sessionId: payload.sid,
+        accessTokenExpiresAt: payload.exp * 1000
+      });
+    } catch {
+      return reply.code(401).send({ error: "INVALID_TOKEN" });
+    }
+  }
+}, (socket, request) => {
+  const auth = realtimeAuthContextByRequest.get(request);
+  if (!auth) {
     socket.close(1008, "Authentication required");
     return;
   }
+  const { userId, sessionId, accessTokenExpiresAt } = auth;
+  const sockets = connectedSockets.get(userId) ?? new Set();
+  sockets.add(socket);
+  connectedSockets.set(userId, sockets);
 
-  try {
-    const payload = app.jwt.verify<{ sub: string; sid?: string; exp?: number }>(authorization.slice(7));
-    const userId = payload.sub;
-    if (!userId || typeof payload.exp !== "number" || payload.exp * 1000 <= Date.now()) {
-      socket.close(1008, "Invalid or expired token");
+  // Attach all socket listeners synchronously after Fastify's preHandler
+  // has authenticated the request and before any asynchronous work begins.
+  let socketAlive = true;
+  let lastSessionCheckAt = Date.now();
+  let sessionCheckInFlight = false;
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    realtimeAuthContextByRequest.delete(request);
+    const current = connectedSockets.get(userId);
+    current?.delete(socket);
+    if (current?.size === 0) connectedSockets.delete(userId);
+  };
+  const heartbeat = setInterval(() => {
+    if (Date.now() >= accessTokenExpiresAt) {
+      clearInterval(heartbeat);
+      socket.close(1008, "Access token expired");
       return;
     }
-    const sessionId = payload.sid;
-    const accessTokenExpiresAt = payload.exp * 1000;
-    if (sessionId) {
-      const session = await prisma.authSession.findFirst({
+    if (sessionId && !sessionCheckInFlight && Date.now() - lastSessionCheckAt >= 60_000) {
+      sessionCheckInFlight = true;
+      lastSessionCheckAt = Date.now();
+      void prisma.authSession.findFirst({
         where: {
           id: sessionId,
           userId,
@@ -3193,93 +3251,51 @@ app.get("/v1/realtime", { websocket: true }, async (socket, request) => {
           expiresAt: { gt: new Date() }
         },
         select: { id: true }
+      }).then((session) => {
+        if (!session && socket.readyState === 1) {
+          socket.close(1008, "Session revoked");
+        }
+      }).catch((error) => {
+        request.log.warn({ error, userId }, "Realtime session revalidation failed");
+      }).finally(() => {
+        sessionCheckInFlight = false;
       });
-      if (!session) {
-        socket.close(1008, "Session revoked");
-        return;
-      }
     }
-    if (socket.readyState !== 1) return;
-
-    const sockets = connectedSockets.get(userId) ?? new Set();
-    sockets.add(socket);
-    connectedSockets.set(userId, sockets);
-
-    // Detect half-open connections, access-token expiry, and remotely revoked sessions.
-    let socketAlive = true;
-    let lastSessionCheckAt = Date.now();
-    let sessionCheckInFlight = false;
-    const cleanup = () => {
+    if (!socketAlive) {
       clearInterval(heartbeat);
-      const current = connectedSockets.get(userId);
-      current?.delete(socket);
-      if (current?.size === 0) connectedSockets.delete(userId);
-    };
-    const heartbeat = setInterval(() => {
-      if (Date.now() >= accessTokenExpiresAt) {
-        clearInterval(heartbeat);
-        socket.close(1008, "Access token expired");
+      socket.terminate();
+      return;
+    }
+    socketAlive = false;
+    try {
+      socket.ping();
+    } catch {
+      clearInterval(heartbeat);
+      socket.terminate();
+    }
+  }, 25000);
+  socket.on("pong", () => { socketAlive = true; });
+  socket.send(JSON.stringify({ type: "connection.ready" }));
+
+  socket.on("message", async (raw: Buffer | string) => {
+    try {
+      const decoded = JSON.parse(raw.toString()) as unknown;
+      const parsed = wsMessageSchema.safeParse(decoded);
+      if (!parsed.success) {
+        socket.send(JSON.stringify({ type: "error", code: "INVALID_MESSAGE" }));
         return;
       }
-      if (sessionId && !sessionCheckInFlight && Date.now() - lastSessionCheckAt >= 60_000) {
-        sessionCheckInFlight = true;
-        lastSessionCheckAt = Date.now();
-        void prisma.authSession.findFirst({
-          where: {
-            id: sessionId,
-            userId,
-            revokedAt: null,
-            expiresAt: { gt: new Date() }
-          },
-          select: { id: true }
-        }).then((session) => {
-          if (!session && socket.readyState === 1) {
-            socket.close(1008, "Session revoked");
-          }
-        }).catch((error) => {
-          request.log.warn({ error, userId }, "Realtime session revalidation failed");
-        }).finally(() => {
-          sessionCheckInFlight = false;
-        });
+      const message = await createMessage(userId, parsed.data.conversationId, parsed.data.content);
+      if (!message) {
+        socket.send(JSON.stringify({ type: "error", code: "NOT_A_MEMBER" }));
       }
-      if (!socketAlive) {
-        clearInterval(heartbeat);
-        socket.terminate();
-        return;
-      }
-      socketAlive = false;
-      try {
-        socket.ping();
-      } catch {
-        clearInterval(heartbeat);
-        socket.terminate();
-      }
-    }, 25000);
-    socket.on("pong", () => { socketAlive = true; });
-    socket.send(JSON.stringify({ type: "connection.ready" }));
+    } catch {
+      if (socket.readyState === 1) socket.send(JSON.stringify({ type: "error", code: "BAD_PAYLOAD" }));
+    }
+  });
 
-    socket.on("message", async (raw: Buffer | string) => {
-      try {
-        const decoded = JSON.parse(raw.toString()) as unknown;
-        const parsed = wsMessageSchema.safeParse(decoded);
-        if (!parsed.success) {
-          socket.send(JSON.stringify({ type: "error", code: "INVALID_MESSAGE" }));
-          return;
-        }
-        const message = await createMessage(userId, parsed.data.conversationId, parsed.data.content);
-        if (!message) {
-          socket.send(JSON.stringify({ type: "error", code: "NOT_A_MEMBER" }));
-        }
-      } catch {
-        if (socket.readyState === 1) socket.send(JSON.stringify({ type: "error", code: "BAD_PAYLOAD" }));
-      }
-    });
-
-    socket.on("close", cleanup);
-    socket.on("error", cleanup);
-  } catch {
-    socket.close(1008, "Invalid token");
-  }
+  socket.on("close", cleanup);
+  socket.on("error", cleanup);
 });
 
 
