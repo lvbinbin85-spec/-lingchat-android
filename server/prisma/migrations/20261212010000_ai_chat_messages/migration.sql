@@ -22,3 +22,5 @@ ALTER TABLE "AiChatMessage"
     ADD CONSTRAINT "AiChatMessage_userId_fkey"
     FOREIGN KEY ("userId") REFERENCES "User"("id")
     ON DELETE CASCADE ON UPDATE CASCADE;
+
+ALTER TABLE "User" ADD COLUMN "aiHistoryClearedAt" TIMESTAMP(3);
