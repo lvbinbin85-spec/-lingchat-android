@@ -27,7 +27,8 @@ async function ok(path, options = {}) {
 }
 
 async function register(label) {
-  const identifier = "privacy-ci-" + label + "-" + randomUUID() + "@example.test";
+  const identifier = "p-" + randomUUID().replaceAll("-", "").slice(0, 16) +
+    "-" + label.slice(0, 12) + "@x.test";
   const password = "privacy-ci-password-123";
   const result = await ok("/v1/auth/register", {
     method: "POST",
