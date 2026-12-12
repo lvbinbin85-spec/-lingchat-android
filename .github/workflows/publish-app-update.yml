@@ -10,6 +10,7 @@ on:
     paths:
       - "app/**"
       - "CHANGELOG.md"
+      - "settings.gradle.kts"
       - ".github/workflows/publish-app-update.yml"
   workflow_dispatch:
     inputs:
