@@ -950,8 +950,8 @@ private fun XiaXiaoJiApp() {
                 val legacyMuted = prefs.getStringSet(storagePrefix + "_muted_conversations", emptySet()).orEmpty()
                 if (legacyPinned.isNotEmpty() || legacyMuted.isNotEmpty()) {
                     val migrationPayload = JSONObject()
-                        .put("pinnedConversationIds", JSONArray().also { array -> legacyPinned.forEach(array::put) })
-                        .put("mutedConversationIds", JSONArray().also { array -> legacyMuted.forEach(array::put) })
+                        .put("pinnedConversationIds", JSONArray().also { array -> legacyPinned.forEach { value -> array.put(value) } })
+                        .put("mutedConversationIds", JSONArray().also { array -> legacyMuted.forEach { value -> array.put(value) } })
                     runCatching {
                         cloudRequest(
                             "/v1/conversations/preferences/migrate",
