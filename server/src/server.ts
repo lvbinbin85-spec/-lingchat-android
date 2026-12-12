@@ -4538,6 +4538,7 @@ app.post("/v1/ai/video", { config: { rateLimit: { max: 4, timeWindow: "10 minute
         duration: parsed.data.duration, aspectRatio: parsed.data.aspectRatio, resolution: "720P", status: "WAIT"
       }
     });
+    sendRealtimeEvent(userId, { type: "ai.history.updated" });
     return reply.code(202).send({ job: { id: job.id, status: job.status, duration: job.duration, aspectRatio: job.aspectRatio, model } });
   } catch (error) {
     request.log.warn({ error }, "Agnes video task creation failed");
@@ -4566,6 +4567,7 @@ app.get("/v1/ai/video/:jobId", async (request, reply) => {
   const jobId = (request.params as { jobId: string }).jobId;
   let job = await prisma.videoGenerationJob.findFirst({ where: { id: jobId, userId } });
   if (!job) return reply.code(404).send({ error: "VIDEO_JOB_NOT_FOUND" });
+  const originalStatus = job.status;
   const storage = getStorageClient();
   const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
   if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "视频存储尚未配置。" });
@@ -4616,6 +4618,9 @@ app.get("/v1/ai/video/:jobId", async (request, reply) => {
   if (job.status === "DONE" && job.videoObjectKey) {
     if (storage && bucket) downloadUrl = await getSignedUrl(storage, new GetObjectCommand({ Bucket: bucket, Key: job.videoObjectKey }), { expiresIn: 3600 });
   }
+  if (job.status !== originalStatus) {
+    sendRealtimeEvent(userId, { type: "ai.history.updated" });
+  }
   return { job: { id: job.id, status: job.status, duration: job.duration, aspectRatio: job.aspectRatio, resolution: job.resolution, key: job.videoObjectKey, downloadUrl, failureMessage: job.failureMessage } };
 });
 const aiHistoryImportSchema = z.object({
@@ -4623,7 +4628,7 @@ const aiHistoryImportSchema = z.object({
     role: z.enum(["user", "assistant"]),
     content: z.string().max(8000),
     mode: z.enum(["chat", "summary", "translate", "smart_reply", "image", "video"]).default("chat"),
-    type: z.enum(["TEXT", "IMAGE"]).default("TEXT"),
+    type: z.enum(["TEXT", "IMAGE", "FILE"]).default("TEXT"),
     attachmentKey: z.string().trim().min(1).max(1024).nullable().optional()
   })).max(300).default([])
 });
