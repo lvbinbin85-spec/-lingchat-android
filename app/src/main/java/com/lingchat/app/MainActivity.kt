@@ -879,9 +879,11 @@ private fun XiaXiaoJiApp() {
     var conversationRefreshSignal by remember { mutableIntStateOf(0) }
     var aiHistoryRefreshSignal by remember { mutableIntStateOf(0) }
     var profilePrivacyRefreshSignal by remember { mutableIntStateOf(0) }
+    var profileRefreshSignal by remember { mutableIntStateOf(0) }
     val realtimeEvents = remember { kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 128) }
     val latestActiveCall by rememberUpdatedState(activeCall)
     val latestIncomingCall by rememberUpdatedState(incomingCall)
+    val latestSignedIn by rememberUpdatedState(signedIn)
     LaunchedEffect(activeCall?.callId) {
         if (activeCall == null) {
             context.stopService(Intent(context, CallForegroundService::class.java))
@@ -920,6 +922,23 @@ private fun XiaXiaoJiApp() {
                 }
                 "ai.history.updated" -> {
                     aiHistoryRefreshSignal += 1
+                }
+                "profile.updated" -> {
+                    if (event.optString("userId") == signedIn.userId) {
+                        val current = latestSignedIn
+                        val updated = current.copy(
+                            displayName = event.optString("displayName", current.displayName),
+                            bio = event.optString("bio", current.bio),
+                            avatarUrl = event.optString("avatarUrl")
+                                .takeIf { it.isNotBlank() && it != "null" }
+                        )
+                        saveCloudSession(prefs, updated)
+                        activeAccount = updated
+                        prefs.edit()
+                            .putBoolean(storagePrefix + "_profile_public", event.optBoolean("profilePublic", true))
+                            .apply()
+                        profileRefreshSignal += 1
+                    }
                 }
                 "profile.privacy.updated" -> {
                     if (event.optString("userId") == signedIn.userId) {
@@ -1470,6 +1489,7 @@ private fun XiaXiaoJiApp() {
         )
         detailTitle == "个人资料" -> ProfileEditorScreen(
             session = signedIn,
+            profileRefreshSignal = profileRefreshSignal,
             onBack = { detailTitle = null },
             onOpenQrCode = {
                 returnToProfileAfterQr = true
@@ -7922,6 +7942,7 @@ private suspend fun uploadAvatarToStorage(
 @Composable
 private fun ProfileEditorScreen(
     session: CloudSession,
+    profileRefreshSignal: Int = 0,
     onBack: () -> Unit,
     onOpenQrCode: () -> Unit,
     onSaved: (String, String, String?) -> Unit
@@ -7933,7 +7954,6 @@ private fun ProfileEditorScreen(
     var gender by remember(session.userId) { mutableStateOf("") }
     var region by remember(session.userId) { mutableStateOf("") }
     var avatarUrl by remember(session.userId) { mutableStateOf(session.avatarUrl) }
-    var avatarChangedLocally by remember(session.userId) { mutableStateOf(false) }
     var selectedAvatar by remember { mutableStateOf<Bitmap?>(null) }
     var loading by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
@@ -7962,7 +7982,6 @@ private fun ProfileEditorScreen(
                         JSONObject().put("avatarUrl", uploadedAvatar)
                     )
                     val savedUser = updatedProfile.optJSONObject("user")
-                    avatarChangedLocally = true
                     savedUser?.let { user ->
                         displayName = user.optString("displayName", displayName)
                         bio = user.optString("bio", bio)
@@ -7992,7 +8011,7 @@ private fun ProfileEditorScreen(
         }
     }
 
-    LaunchedEffect(session.accessToken) {
+    LaunchedEffect(session.accessToken, profileRefreshSignal) {
         try {
             val data = cloudRequest("/v1/me", session.accessToken).optJSONObject("user")
             if (data != null) {
@@ -8000,9 +8019,8 @@ private fun ProfileEditorScreen(
                 bio = data.optString("bio", session.bio)
                 gender = data.optString("gender")
                 region = data.optString("region")
-                if (!avatarChangedLocally) {
-                    avatarUrl = data.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
-                }
+                avatarUrl = data.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
+                selectedAvatar = null
             }
         } catch (e: Exception) {
             notice = e.message ?: "资料加载失败"
