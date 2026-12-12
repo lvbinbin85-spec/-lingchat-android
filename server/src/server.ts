@@ -1571,15 +1571,17 @@ app.post("/v1/auth/logout", async (request, reply) => {
     select: { sessionId: true, session: { select: { userId: true } } }
   });
   if (stored) {
-    await prisma.$transaction([
-      prisma.authSession.updateMany({
+    await prisma.$transaction(async (tx) => {
+      await tx.authSession.updateMany({
         where: { id: stored.sessionId, revokedAt: null },
         data: { revokedAt: new Date() }
-      }),
-      ...(parsed.data.pushToken ? [prisma.pushDevice.deleteMany({
-        where: { userId: stored.session.userId, token: parsed.data.pushToken }
-      })] : [])
-    ]);
+      });
+      if (parsed.data.pushToken) {
+        await tx.pushDevice.deleteMany({
+          where: { userId: stored.session.userId, token: parsed.data.pushToken }
+        });
+      }
+    });
   }
   return { success: true };
 });
@@ -3180,10 +3182,12 @@ app.get("/v1/realtime", { websocket: true }, async (socket, request) => {
       socket.close(1008, "Invalid or expired token");
       return;
     }
-    if (payload.sid) {
+    const sessionId = payload.sid;
+    const accessTokenExpiresAt = payload.exp * 1000;
+    if (sessionId) {
       const session = await prisma.authSession.findFirst({
         where: {
-          id: payload.sid,
+          id: sessionId,
           userId,
           revokedAt: null,
           expiresAt: { gt: new Date() }
@@ -3212,17 +3216,17 @@ app.get("/v1/realtime", { websocket: true }, async (socket, request) => {
       if (current?.size === 0) connectedSockets.delete(userId);
     };
     const heartbeat = setInterval(() => {
-      if (Date.now() >= payload.exp! * 1000) {
+      if (Date.now() >= accessTokenExpiresAt) {
         clearInterval(heartbeat);
         socket.close(1008, "Access token expired");
         return;
       }
-      if (payload.sid && !sessionCheckInFlight && Date.now() - lastSessionCheckAt >= 60_000) {
+      if (sessionId && !sessionCheckInFlight && Date.now() - lastSessionCheckAt >= 60_000) {
         sessionCheckInFlight = true;
         lastSessionCheckAt = Date.now();
         void prisma.authSession.findFirst({
           where: {
-            id: payload.sid,
+            id: sessionId,
             userId,
             revokedAt: null,
             expiresAt: { gt: new Date() }
