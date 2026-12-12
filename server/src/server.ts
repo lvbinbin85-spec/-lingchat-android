@@ -8,7 +8,7 @@ import bcrypt from "bcryptjs";
 import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
-import { createHash, createHmac, createSign, createPrivateKey } from "node:crypto";
+import { createHash, createHmac, createSign, createPrivateKey, randomBytes } from "node:crypto";
 import { Transform, type Readable } from "node:stream";
 import { createMediaUploadTicket, verifyMediaUploadTicket } from "./media-upload-ticket.js";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
@@ -1150,6 +1150,53 @@ const loginSchema = z.object({
   identifier: identifierSchema,
   password: z.string().min(1).max(128)
 });
+const authDeviceSchema = z.string().uuid();
+const refreshSessionSchema = z.object({
+  sessionId: z.string().cuid(),
+  deviceId: authDeviceSchema,
+  refreshToken: z.string().min(32).max(512)
+});
+const upgradeSessionSchema = z.object({ deviceId: authDeviceSchema });
+const AUTH_SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+
+function hashRefreshToken(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+async function issueAuthSession(userId: string, deviceId: string) {
+  const refreshToken = randomBytes(48).toString("base64url");
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + AUTH_SESSION_TTL_MS);
+  const refreshTokenHash = hashRefreshToken(refreshToken);
+  const session = await prisma.authSession.upsert({
+    where: { userId_deviceId: { userId, deviceId } },
+    create: {
+      userId,
+      deviceId,
+      refreshTokenHash,
+      expiresAt,
+      lastUsedAt: now
+    },
+    update: {
+      refreshTokenHash,
+      expiresAt,
+      lastUsedAt: now,
+      revokedAt: null
+    },
+    select: { id: true }
+  });
+  const accessToken = app.jwt.sign(
+    { sub: userId, sid: session.id, jti: crypto.randomUUID() },
+    { expiresIn: "30d" }
+  );
+  return {
+    accessToken,
+    refreshToken,
+    sessionId: session.id,
+    deviceId,
+    refreshExpiresAt: expiresAt.toISOString()
+  };
+}
 const pushDeviceSchema = z.object({
   token: z.string().trim().min(20).max(4096),
   platform: z.enum(["ANDROID"]).default("ANDROID")
@@ -1193,11 +1240,26 @@ async function authenticate(request: FastifyRequest, reply: FastifyReply): Promi
     return null;
   }
   try {
-    const payload = await app.jwt.verify<{ sub: string }>(authorization.slice(7));
+    const payload = await app.jwt.verify<{ sub: string; sid?: string }>(authorization.slice(7));
     if (!payload.sub) throw new Error("Missing subject");
+    // New access tokens are tied to a server-side installation session. This
+    // allows a lost device to be revoked immediately while older 0.9.56 tokens
+    // remain temporarily compatible for the one-time session upgrade.
+    if (payload.sid) {
+      const activeSession = await prisma.authSession.findFirst({
+        where: {
+          id: payload.sid,
+          userId: payload.sub,
+          revokedAt: null,
+          expiresAt: { gt: new Date() }
+        },
+        select: { id: true }
+      });
+      if (!activeSession) throw new Error("Session revoked or expired");
+    }
     return payload.sub;
   } catch {
-    await reply.code(401).send({ error: "INVALID_TOKEN", message: "登录状态已失效，请重新登录。" });
+    await reply.code(401).send({ error: "INVALID_TOKEN", message: "登录状态已失效，请自动恢复登录或重新验证账号。" });
     return null;
   }
 }
@@ -1357,11 +1419,9 @@ app.post("/v1/auth/register", {
     const user = await prisma.user.create({
       data: { identifier, displayName: parsed.data.displayName, passwordHash }
     });
-    const accessToken = app.jwt.sign(
-      { sub: user.id, jti: crypto.randomUUID() },
-      { expiresIn: "7d" }
-    );
-    return reply.code(201).send({ accessToken, tokenType: "Bearer", user: publicUser(user) });
+    const deviceId = parsed.data.deviceId ?? crypto.randomUUID();
+    const authSession = await issueAuthSession(user.id, deviceId);
+    return reply.code(201).send({ ...authSession, tokenType: "Bearer", user: publicUser(user) });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       return reply.code(409).send({ error: "IDENTIFIER_TAKEN", message: "该手机号或邮箱已注册。" });
@@ -1383,11 +1443,108 @@ app.post("/v1/auth/login", {
   if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
     return reply.code(401).send({ error: "INVALID_CREDENTIALS", message: "账号或密码不正确。" });
   }
+  const deviceId = parsed.data.deviceId ?? crypto.randomUUID();
+  const authSession = await issueAuthSession(user.id, deviceId);
+  return { ...authSession, tokenType: "Bearer", user: publicUser(user) };
+});
+
+app.post("/v1/auth/session/upgrade", {
+  config: { rateLimit: { max: 10, timeWindow: "1 minute" } }
+}, async (request, reply) => {
+  // One-time compatibility bridge for accounts upgrading from 0.9.56 or older.
+  // The old access token must still be valid; after this exchange the device
+  // receives a renewable installation session and does not need its password.
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = upgradeSessionSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_DEVICE_ID" });
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user) return reply.code(404).send({ error: "USER_NOT_FOUND" });
+  const authSession = await issueAuthSession(userId, parsed.data.deviceId);
+  return { ...authSession, tokenType: "Bearer", user: publicUser(user) };
+});
+
+app.post("/v1/auth/refresh", {
+  config: { rateLimit: { max: 60, timeWindow: "1 minute" } }
+}, async (request, reply) => {
+  const parsed = refreshSessionSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_REFRESH_REQUEST" });
+
+  const now = new Date();
+  const previousHash = hashRefreshToken(parsed.data.refreshToken);
+  const existing = await prisma.authSession.findFirst({
+    where: {
+      id: parsed.data.sessionId,
+      deviceId: parsed.data.deviceId,
+      refreshTokenHash: previousHash,
+      revokedAt: null,
+      expiresAt: { gt: now }
+    },
+    select: { id: true, userId: true }
+  });
+  if (!existing) {
+    return reply.code(401).send({
+      error: "REFRESH_SESSION_INVALID",
+      message: "设备登录凭据已失效，请重新验证账号。"
+    });
+  }
+
+  // Rotate the long-lived secret using compare-and-swap so a delayed request
+  // cannot overwrite a newer token issued by another app lifecycle callback.
+  const nextRefreshToken = randomBytes(48).toString("base64url");
+  const nextExpiresAt = new Date(now.getTime() + AUTH_SESSION_TTL_MS);
+  const updated = await prisma.authSession.updateMany({
+    where: {
+      id: existing.id,
+      deviceId: parsed.data.deviceId,
+      refreshTokenHash: previousHash,
+      revokedAt: null,
+      expiresAt: { gt: now }
+    },
+    data: {
+      refreshTokenHash: hashRefreshToken(nextRefreshToken),
+      expiresAt: nextExpiresAt,
+      lastUsedAt: now
+    }
+  });
+  if (updated.count !== 1) {
+    return reply.code(409).send({
+      error: "REFRESH_ALREADY_ROTATED",
+      message: "设备登录状态已在另一请求中更新，请自动重新同步。"
+    });
+  }
+
+  const user = await prisma.user.findUnique({ where: { id: existing.userId } });
+  if (!user) return reply.code(404).send({ error: "USER_NOT_FOUND" });
   const accessToken = app.jwt.sign(
-    { sub: user.id, jti: crypto.randomUUID() },
-    { expiresIn: "7d" }
+    { sub: user.id, sid: existing.id, jti: crypto.randomUUID() },
+    { expiresIn: "30d" }
   );
-  return { accessToken, tokenType: "Bearer", user: publicUser(user) };
+  return {
+    accessToken,
+    refreshToken: nextRefreshToken,
+    sessionId: existing.id,
+    deviceId: parsed.data.deviceId,
+    refreshExpiresAt: nextExpiresAt.toISOString(),
+    tokenType: "Bearer",
+    user: publicUser(user)
+  };
+});
+
+app.post("/v1/auth/logout", async (request, reply) => {
+  const parsed = refreshSessionSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_LOGOUT_REQUEST" });
+  const revoked = await prisma.authSession.updateMany({
+    where: {
+      id: parsed.data.sessionId,
+      deviceId: parsed.data.deviceId,
+      refreshTokenHash: hashRefreshToken(parsed.data.refreshToken),
+      revokedAt: null
+    },
+    data: { revokedAt: new Date() }
+  });
+  // Idempotent logout: do not reveal whether a supplied device session existed.
+  return reply.code(204).send({ revoked: revoked.count === 1 });
 });
 
 app.get("/v1/me", async (request, reply) => {
@@ -1398,7 +1555,7 @@ app.get("/v1/me", async (request, reply) => {
   return { user: publicUser(user) };
 });
 
-app.post("/v1/push/devices", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (request, reply) => {
+app.post("/v1/push/devices", { config: { rateLimit: { max: 2000, timeWindow: "1 minute" } } }, async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const parsed = pushDeviceSchema.safeParse(request.body);
@@ -2945,11 +3102,21 @@ app.get("/v1/realtime", { websocket: true }, (socket, request) => {
   }
 
   try {
-    const payload = app.jwt.verify<{ sub: string }>(authorization.slice(7));
+    const payload = app.jwt.verify<{ sub: string; sid?: string }>(authorization.slice(7));
     const userId = payload.sub;
     if (!userId) {
       socket.close(1008, "Invalid token");
       return;
+    }
+    if (payload.sid) {
+      const activeSession = await prisma.authSession.findFirst({
+        where: { id: payload.sid, userId, revokedAt: null, expiresAt: { gt: new Date() } },
+        select: { id: true }
+      });
+      if (!activeSession) {
+        socket.close(1008, "Session revoked or expired");
+        return;
+      }
     }
 
     const sockets = connectedSockets.get(userId) ?? new Set();
