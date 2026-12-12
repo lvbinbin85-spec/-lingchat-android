@@ -227,6 +227,7 @@ model AuthSession {
   userId           String
   deviceId         String
   refreshTokenHash String    @unique
+  legacyJtiHash    String?   @unique
   expiresAt        DateTime
   lastUsedAt       DateTime  @default(now())
   revokedAt        DateTime?
