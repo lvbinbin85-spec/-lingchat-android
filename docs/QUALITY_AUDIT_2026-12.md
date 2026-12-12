@@ -4,13 +4,13 @@
 
 ## 当前发布与构建
 
-- 当前公开稳定版：0.9.54（versionCode 73）。
-- 正式 Release：xiaxiaoji-v0.9.54-73，APK 与更新清单均已上传；APK 171,827,509 字节，SHA-256 为 d6077d56e8aefab7d6a0adde72fcc184accad894c3463203a9eda824d28c780c，签名证书 SHA-256 为 a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31。
+- 当前公开稳定版：0.9.56（versionCode 75）。
+- 正式 Release：xiaxiaoji-v0.9.56-75，APK 与更新清单均已上传；APK 171,827,509 字节，SHA-256 为 00d1d7767bf283d99e7bf9d1b3b4e78818c450423548776b54bf66f866caeb2d，签名证书 SHA-256 为 a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31。
 - 最新源码分支：feature/one-to-one-only。
 - 已修复正式发布流水线的浅克隆差异比较问题：使用完整 Git 历史，并在 push before commit 缺失时按 SHA 获取；对无法取得的父提交 fail closed。
 - 发布并发已改为不取消正在上传 APK/更新清单的任务，避免新提交取消正在进行的签名发布。
-- 0.9.54 正式签名发布工作流已成功结束，APK 签名验证、APK SHA-256、包名/版本码和 Firebase Android 配置检查均通过。Android Validation run 48922739000 在提交 801ef9fb 上的 Kotlin 编译、更新策略单元测试、Android Lint 和报告上传全部成功；此提交与 0.9.54 APK 的 app/ 源码相同，后续仅有文档/更新说明修订。
-- 0.9.54 已发布 Android Keystore AES-GCM 会话加密、旧版明文会话迁移、FCM 加密会话读取、照片 EXIF 方向纠正、全屏图片缩放及媒体相册保存。功能已进入公开 APK，但升级迁移、后台推送、媒体相册与通话仍需真实设备验收。
+- 0.9.56 正式签名发布工作流 run 48925505585 已成功结束；APK 签名验证、APK SHA-256、包名/版本码和 Firebase Android 配置检查均通过。Android Validation run 48925505591 在提交 4783dc4f 上的 Kotlin 编译、更新策略单元测试、Android Lint 和报告上传全部成功。
+- 0.9.56 累计包含 Android Keystore AES-GCM 会话加密、旧版明文会话迁移、自动 FCM 设备登记、Token 轮换更新、WorkManager 网络恢复重试、隐藏手动登记入口、通知权限单次提示、照片 EXIF 方向纠正、全屏图片缩放及媒体相册保存。升级迁移、后台推送、媒体相册与通话仍需真实设备验收。
 
 ## 后端与数据库
 
@@ -35,10 +35,10 @@
 ## 已发现的限制和未完成项
 
 1. **设备推送**：PushDevice 每个安装 Token 独立记录，没有每账号两台/十台等固定设备上限。当前分支已改为登录/会话恢复/应用前台恢复时自动登记，FCM Token 轮换自动更新，网络失败由 WorkManager 重试；设置页已移除手动登记和逐台核验入口。生产库此前一次快照只有 1 个 Token，这不是产品上限。Backend CI 已扩展为 100 个独立安装实例，并验证 REST 消息/来电推送覆盖全部 Token；FCM 出站请求使用整个进程共享的 20 并发发送槽。仍需真实硬件抽样验收后台权限与送达。
-2. **视频通话**：代码有双 TextureViewRenderer、摄像头/解码/EGL/纹理诊断及本机预览刷新修正；仍需两台手机实测本机与远端画面、双向音频、前后台和不同网络。
+2. **视频通话**：代码有本机/远端 TextureViewRenderer、摄像头/解码/EGL/纹理诊断及本机预览刷新修正；仍需用主叫端/被叫端的代表性设备组合实测本机与远端画面、双向音频、前后台和不同网络。
 3. **跨网通话**：STUN/TURN 使用受监控门控；TURN 监控过期/失败会回退 STUN。运营商 NAT/受限网络可能无法直连，尚未完成全网络矩阵验收。
-4. **媒体**：服务端上传票据及上传流目前限制为 100 MiB，Android 图片/视频预览下载也限制 100 MiB。0.9.54 增加全屏比例适配、图片 EXIF、缩放和保存原始媒体；仍需验证各种 MIME、方向、编码与相册保存。
-5. **会话安全**：0.9.54 已使用 Android Keystore AES-GCM 加密本地 Token/会话资料，旧版 SharedPreferences 明文会话会在首次启动时迁移并删除旧键。代码中 FCM token 刷新、设备登记、通知偏好和来电验证已切换到同一加密读取接口；仍需真机升级测试。
+4. **媒体**：服务端上传票据及上传流目前限制为 100 MiB，Android 图片/视频预览下载也限制 100 MiB。0.9.56 包含全屏比例适配、图片 EXIF、缩放和保存原始媒体；仍需验证各种 MIME、方向、编码与相册保存。
+5. **会话安全**：0.9.56 已使用 Android Keystore AES-GCM 加密本地 Token/会话资料，旧版 SharedPreferences 明文会话会在首次启动时迁移并删除旧键。代码中 FCM Token 刷新、自动登记、通知偏好和来电验证已切换到同一加密读取接口；仍需真实升级测试。
 6. **身份验证**：未接入短信/邮箱 OTP，注册标识不能证明用户拥有该手机号/邮箱。
 7. **端到端加密**：尚未实现。现有 HTTPS/TLS 和服务端存储安全不等于端到端加密。
 8. **钱包/支付**：真实钱包、转账、收付款、支付渠道尚未接入。
@@ -58,8 +58,8 @@
 
 ## 验收清单（未完成前不得宣布全面完成）
 
-- [x] 0.9.54 Android Kotlin 编译、更新策略 Unit Test、Android Lint 全部通过（GitHub Actions run 48922739000）。
-- [x] 0.9.54 正式 APK 已签名验证并发布；包名、versionCode 73、APK SHA-256、Release 附件和 update-feed 清单一致。
+- [x] 0.9.56 Android Kotlin 编译、更新策略 Unit Test、Android Lint 全部通过（GitHub Actions run 48925505591）。
+- [x] 0.9.56 正式 APK 已签名验证并发布；包名、versionCode 75、APK SHA-256、Release 附件和 update-feed 清单一致。
 - [ ] 已登录设备升级后自动恢复 Keystore 会话、FCM Token 自动登记、无须手动登记；抽样不同硬件/Android 版本验证旧明文 Token 被清除。
 - [ ] Keystore 迁移：升级后 FCM 自动登记、消息通知、来电通知与退出登录行为正常。
 - [ ] 在不同硬件/Android 版本代表设备上验证自动 FCM 登记及前台、后台、锁屏、进程终止送达；自动化 100 安装实例扇出测试通过。

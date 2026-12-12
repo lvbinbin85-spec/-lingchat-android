@@ -4,7 +4,7 @@
 
 ## 当前发布状态
 
-- 当前公开 Android 正式版：**0.9.54（versionCode 73）**。
+- 当前公开 Android 正式版：**0.9.56（versionCode 75）**。
 - 包名：com.lingchat.app；最低系统版本以 app/build.gradle.kts 为准。
 - 正式 APK 和更新清单通过 GitHub Release 发布；正式发布流水线会校验 APK 签名、SHA-256、包名、版本码及 Firebase Android 配置。
 - Android 源码当前工作分支：feature/one-to-one-only。
