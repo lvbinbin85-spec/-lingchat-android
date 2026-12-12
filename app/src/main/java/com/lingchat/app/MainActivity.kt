@@ -8291,7 +8291,22 @@ private fun SettingsScreen(
         try {
             val profile = cloudRequest("/v1/me", session.accessToken).optJSONObject("user")
             if (profile != null) {
-                privacy = profile.optBoolean("profilePublic", true)
+                val migrated = profile.optBoolean("profilePrivacyMigrated", true)
+                if (!migrated) {
+                    // Preserve the setting saved by older app versions on this
+                    // device, but let the server atomically accept it only once.
+                    val legacyChoice = privacy
+                    val migration = cloudRequest(
+                        "/v1/me/privacy/migrate",
+                        session.accessToken,
+                        "POST",
+                        JSONObject().put("profilePublic", legacyChoice)
+                    )
+                    val migratedProfile = migration.optJSONObject("user") ?: profile
+                    privacy = migratedProfile.optBoolean("profilePublic", legacyChoice)
+                } else {
+                    privacy = profile.optBoolean("profilePublic", true)
+                }
                 prefs.edit().putBoolean(storagePrefix + "_profile_public", privacy).apply()
                 privacyNotice = ""
             }
