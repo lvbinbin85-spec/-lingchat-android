@@ -44,9 +44,9 @@ Render 日志查询接口在本次审计时返回 Loki 503，因此未能完成�
 
 ## Android 发布
 
-- 正式版本：0.9.53 / versionCode 72。
+- 正式版本：0.9.54 / versionCode 73。
 - 正式包名：com.lingchat.app。
-- 当前公开 Release tag：xiaxiaoji-v0.9.53-72。
+- 当前公开 Release tag：xiaxiaoji-v0.9.54-73。
 - APK 文件：xiaxiaoji-release.apk；更新清单：xiaxiaoji-update.json。
 - 正式发布需有长期签名密钥、有效 Firebase Android 配置、Android 编译/单测/Lint 以及签名校验。
 - 自动发布工作流：.github/workflows/publish-app-update.yml；Android 验证：.github/workflows/android.yml。
