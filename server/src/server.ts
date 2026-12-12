@@ -4459,7 +4459,20 @@ app.post("/v1/ai/image", { config: { rateLimit: { max: 3, timeWindow: "1 minute"
     if (!bytes.length || bytes.length > 15 * 1024 * 1024) return reply.code(502).send({ error: "AI_IMAGE_SIZE" });
     const key = "users/" + userId + "/generated/" + crypto.randomUUID() + ".png";
     await storage.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: "image/png" }));
-    return reply.code(201).send({ key, size: bytes.length, contentType: "image/png", model: process.env.AGNES_IMAGE_MODEL ?? "agnes-image-2.5-flash" });
+    await prisma.$transaction(async (tx) => {
+      await tx.aiChatMessage.createMany({
+        data: [
+          { userId, role: "user", mode: "image", content: parsed.data.prompt, type: "TEXT" },
+          { userId, role: "assistant", mode: "image", content: "AI 图片已生成，点击打开查看。", type: "IMAGE", attachmentKey: key }
+        ]
+      });
+      await tx.user.updateMany({
+        where: { id: userId, aiHistoryInitializedAt: null },
+        data: { aiHistoryInitializedAt: new Date() }
+      });
+    });
+    sendRealtimeEvent(userId, { type: "ai.history.updated" });
+    return reply.code(201).send({ key, size: bytes.length, contentType: "image/png", model: process.env.AGNES_IMAGE_MODEL ?? "agnes-image-2.5-flash", historySynced: true });
   } catch (error) {
     request.log.warn({ errorName: error instanceof Error ? error.name : "UnknownError", errorMessage: error instanceof Error ? error.message.slice(0, 240) : "unknown" }, "Agnes image generation failed");
     return reply.code(502).send({ error: "AI_IMAGE_REQUEST_FAILED", message: "图片生成或保存失败，请稍后重试；若持续失败，请检查模型服务和文件存储。" });
@@ -4530,6 +4543,21 @@ app.post("/v1/ai/video", { config: { rateLimit: { max: 4, timeWindow: "10 minute
     request.log.warn({ error }, "Agnes video task creation failed");
     return reply.code(502).send({ error: "VIDEO_TASK_CREATE_FAILED", message: "Agnes 视频任务创建失败，请稍后重试。" });
   }
+});
+
+app.get("/v1/ai/videos", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const jobs = await prisma.videoGenerationJob.findMany({
+    where: { userId },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+    select: {
+      id: true, prompt: true, status: true, duration: true, aspectRatio: true,
+      resolution: true, videoObjectKey: true, failureMessage: true, createdAt: true
+    }
+  });
+  return { jobs };
 });
 
 app.get("/v1/ai/video/:jobId", async (request, reply) => {
@@ -4609,13 +4637,15 @@ app.get("/v1/ai/history", async (request, reply) => {
     where: { id: userId },
     select: { aiHistoryInitializedAt: true }
   });
-  const messages = await prisma.aiChatMessage.findMany({
+  const newestFirst = await prisma.aiChatMessage.findMany({
     where: { userId },
-    orderBy: { sequence: "asc" },
+    orderBy: { sequence: "desc" },
     take: query.data.limit,
     select: { id: true, role: true, mode: true, content: true, type: true, attachmentKey: true, createdAt: true }
   });
-  return { initialized: Boolean(user?.aiHistoryInitializedAt), messages };
+  // Return the most recent window in chronological order so a long-lived
+  // account does not get stuck showing only its earliest 300 messages.
+  return { initialized: Boolean(user?.aiHistoryInitializedAt), messages: newestFirst.reverse() };
 });
 
 app.post("/v1/ai/history/import", async (request, reply) => {
