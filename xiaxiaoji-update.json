@@ -1,12 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.54",
-  "versionCode": 73,
+  "versionName": "0.9.55",
+  "versionCode": 74,
   "apkSizeBytes": 171827509,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-12T03:04:27Z",
-  "notes": "- 使用 Android Keystore AES-GCM 加密保存登录 Token 与会话资料；首次升级自动迁移旧版明文登录状态并清除旧明文键。\n- FCM 设备登记、Token 轮换、来电校验及消息通知统一从加密会话读取账号信息，避免会话加密后后台推送失效；没有有效会话时不显示旧账号消息推送。\n- 图片按 EXIF 方向正确旋转/翻转，提升全屏解码尺寸，支持双指缩放、拖动和双击缩放。\n- 图片/视频全屏查看、按原始比例适配并保存原始文件到系统相册。\n- 修复本机 TextureView 预览保持可合成、绑定本机视频轨道后主动刷新 EGL 表面的处理。\n- 修复正式发布工作流浅克隆下 git diff 缺少 push before commit 的问题；版本号必须高于最新正式 Release 才允许发布。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.54-73/xiaxiaoji-release.apk",
-  "sha256": "d6077d56e8aefab7d6a0adde72fcc184accad894c3463203a9eda824d28c780c",
+  "releasedAt": "2026-12-12T03:27:46Z",
+  "notes": "- 移除设置页“重新登记本机推送设备”和逐台服务器核验入口；不再要求用户手动操作设备登记。\n- 每个安装实例在登录成功、已有会话恢复/应用回到前台时自动登记自己的 FCM Token。\n- FCM Token 轮换自动更新；网络暂时不可用时由 WorkManager 在网络恢复后自动重试。\n- 首次登录后自动请求 Android 13+ 系统通知权限；系统仍保留用户最终授权控制，不能静默绕过权限。\n- 服务端消息、来电及用量告警推送改为有界并发 fan-out，最多 20 个并发请求，但遍历全部有效 Token，不设置每账号设备数量上限。\n- Backend CI 推送集成测试扩展为同一账号 100 个独立安装实例，验证每个实例独立会话/Token、REST 消息与来电全部扇出，以及账号隔离。\n- 现有设备自动恢复 Keystore 加密会话；新安装首次使用仍需先完成账号身份验证。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.55-74/xiaxiaoji-release.apk",
+  "sha256": "966b8246c4e73f596f8786e3f70e3cbe6dbfd4030097de025d6d14380a42529c",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
