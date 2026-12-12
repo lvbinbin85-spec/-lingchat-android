@@ -2,15 +2,16 @@
 
 夏小集是 Android 社交通讯应用，定位为即时通讯、社交空间与 AI 助手融合。品牌口号：**不求满世界相识，只愿一颗真心相知。**
 
-## 当前发布状态
+## 当前正式版本与候选改动
 
-- 当前公开 Android 正式版：**0.9.54（versionCode 73）**。
-- 包名：com.lingchat.app；最低系统版本以 app/build.gradle.kts 为准。
-- 正式 APK 和更新清单通过 GitHub Release 发布；正式发布流水线会校验 APK 签名、SHA-256、包名、版本码及 Firebase Android 配置。
-- Android 源码当前工作分支：feature/one-to-one-only。
+- 当前公开 Android 正式版：**0.9.56（versionCode 75）**。
+- 正在审查的候选版本：**0.9.57（versionCode 76）**，PR #27：自动设备会话、长期自动登录与推送自愈。
+- 候选代码尚未合并到生产分支，也尚未生成 0.9.57 APK；不得把 PR 代码说成用户已经安装的功能。
+- 包名：com.lingchat.app。
+- Android 工作分支：feature/one-to-one-only；会话候选分支：feature/automatic-device-sessions。
 - 生产 API：Render 服务 xiaxiaoji-api-difc，地址 https://xiaxiaoji-api-difc.onrender.com。
 - 数据库：Neon PostgreSQL 项目 xiaxiaoji-db，AWS Singapore 区域。
-- 最近一次已核实的 Render 部署为 eccb309175ed233db24b494f5f9ee4446a8a9a94；其后端 server/src/server.ts 与当前分支相同。Render 当前为 Free 单实例，不提供高可用承诺。
+- 生产 Render 当前为 Free 单实例；没有 1000 台同时活跃设备的 SLA 或容量验收。
 
 ## 已实现的主要能力
 
@@ -25,35 +26,43 @@
 - AI 问答、总结/翻译/智能回复、AI 图片生成和可选 AI 视频任务接口。
 - 小说书架、阅读进度及站内阅读页面；目前七猫入口打开七猫中文网官方免费筛选网页，不等于七猫免费小说 App 的完整书库。
 
+## 0.9.57 候选：自动设备会话
+
+- 每个安装实例生成稳定 UUID；服务端 AuthSession 以 userId + deviceId 保存独立会话，没有每账号 2 台/10 台之类硬上限。
+- 访问 JWT 30 天，refresh token 使用高熵随机值、仅存 SHA-256 哈希，并在每次续期时轮换；会话采用 365 天滚动有效期。
+- 已登录旧设备在旧 7 天 JWT 仍有效时，可以静默升级；若旧 JWT 已经过期，必须重新验证一次。
+- Android 启动时自动恢复会话，WorkManager 每日续期并自动登记 FCM Token；临时网络错误按退避策略重试。
+- 单设备退出只撤销当前安装会话和当前安装 FCM Token，不会让同账号其他设备退出。
+- 这些候选改动正在 PR #27 接受 CI 验证，未进入正式 APK 前不应视为生产已启用。
+
 ## 明确尚未完成或有限制的能力
 
-- **账号验证**：注册支持账号标识和密码，但目前没有短信验证码、邮箱验证码或手机号/邮箱所有权验证；账号标识不能视为已核验身份。
-- **端到端加密**：目前没有端到端加密协议；服务端为实现消息同步而处理消息内容。不要把普通 TLS/数据库安全称为端到端加密。
-- **支付/钱包**：真实钱包、转账、收付款和支付渠道未接入；旧钱包表已按迁移移除。
-- **群组通话/屏幕共享**：产品页面中部分入口仍为占位或未接入完整服务；当前通话开发范围是好友之间的一对一语音/视频通话。
-- **跨网通话**：P2P 可使用 STUN；Cloudflare TURN 依赖运行时密钥和最近一次健康的流量监控，监控不健康时会安全回退到 STUN。受限网络仍可能无法直连。不能只凭 APK 编译通过宣称所有运营商网络可用。
-- **推送送达**：每个安装实例首次使用时仍须完成账号身份验证，之后恢复本机保存的会话并自动登记 FCM Token；Android 13 及以上仍需用户授予系统通知权限。生产数据库的设备记录数是某一时点的观测，不是设备数量上限。
-- **多设备规模**：数据库没有每账号两台或十台的设备数限制；推送会遍历全部有效 Token，并以有界并发发送。当前 Render Free 单实例仍不保证 1000 台设备同时在线的容量或 SLA；多实例扩容前需把 WebSocket 广播和通话活动状态迁至共享基础设施。
-- **小说版权**：数据库没有可公开展示的授权书目；不抓取、不破解、不解锁 VIP。七猫中文网免费网页与七猫免费小说 App 不是同一书库。
-- **运营可靠性**：Render Free 单实例可能冷启动/重启；当前 WebSocket 连接和部分通话活动状态包含进程内状态，不是多实例高可用架构。
-- **真机验收**：编译、单元测试、Lint 和签名成功不等于完成真实设备的摄像头/麦克风、后台推送、相册保存或各运营商实测。自动化推送测试模拟 100 个独立安装实例，但不替代真实硬件与网络测试。
+- **账号验证**：注册支持账号标识和密码，但没有短信验证码、邮箱验证码或手机号/邮箱所有权验证。
+- **端到端加密**：目前没有端到端加密协议；服务端为实现消息同步而处理消息内容。
+- **支付/钱包**：真实钱包、转账、收付款和支付渠道未接入。
+- **群组通话/屏幕共享**：部分入口仍为占位或未接入完整服务；当前通话开发范围是一对一语音/视频。
+- **自动登录边界**：全新安装首次使用仍须完成账号身份验证；之后可自动保持会话。无密码、无可信设备批准就让新设备进入某个账号是不安全的。
+- **多设备容量**：代码/数据库不设置每账号设备数上限，但目前 Render Free 单实例/Neon Free 连接池并未通过 1000 台并发压测。扩容需共享 WebSocket 广播、通话活动状态、队列和数据库连接池。
+- **推送送达**：每台设备必须完成首次身份验证并成功自动登记自己的 FCM Token。Android 13+ 仍需用户授予系统通知权限；厂商省电策略、Google Play 服务和网络会影响送达。
+- **小说版权**：生产数据库此前审计时没有授权书目；不抓取、不破解、不解锁 VIP。
+- **真机验收**：CI 通过不等于真实设备的后台推送、通话、摄像头、媒体和相册保存均已实测。
 
 ## 技术栈
 
-- Android：Kotlin、Jetpack Compose、Material 3、AndroidX、WebRTC/LiveKit、Firebase Messaging。
+- Android：Kotlin、Jetpack Compose、Material 3、AndroidX、WebRTC/LiveKit、Firebase Messaging、WorkManager。
 - Backend：Node.js 22、Fastify、TypeScript、JWT、bcryptjs、Zod、WebSocket。
 - Data：PostgreSQL 16、Prisma 7、Neon。
 - Media：S3 兼容私有对象存储。
-- AI：当前服务端实现调用 Agnes API；Neon AI Gateway 已在项目侧启用，但当前代码不通过它发送模型请求。
+- AI：当前服务端实现调用 Agnes API。
 
 ## 构建、验证与部署
 
-- Android CI：.github/workflows/android.yml，执行编译、更新策略单元测试和 Lint；条件满足时执行发布/运行时检查。
+- Android CI：.github/workflows/android.yml，执行编译、更新策略单元测试和 Lint。
 - 正式 APK 发布：.github/workflows/publish-app-update.yml，需要正式签名密钥和匹配的 Firebase Android 配置。
 - Backend CI：.github/workflows/backend.yml 与 .github/workflows/backend-push-validation.yml。
 - 部署说明：docs/DEPLOYMENT.md。
 - 外部服务和配置：docs/EXTERNAL_SERVICES.md。
 - API 约定：docs/API_CONTRACT.md。
-- 本轮全项目质量审计：docs/QUALITY_AUDIT_2026-12.md。
+- 自动设备会话方案：docs/AUTH_SESSION_ARCHITECTURE.md。
 
 **安全提示：**不要将 Render、Neon、Firebase、Agnes、S3、TURN 或发布签名的密钥写入源码、APK、Issue 或聊天记录。
