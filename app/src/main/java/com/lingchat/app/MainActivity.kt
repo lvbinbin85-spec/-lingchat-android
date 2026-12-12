@@ -613,6 +613,19 @@ private fun XiaXiaoJiApp() {
         return
     }
 
+    // Ask once on first authenticated use. Android itself still requires the
+    // user to grant notification permission; device token registration is automatic.
+    LaunchedEffect(signedIn.userId) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("push_notification_permission_prompted", false)
+        ) {
+            prefs.edit().putBoolean("push_notification_permission_prompted", true).commit()
+            delay(900)
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     LaunchedEffect(signedIn.userId) {
         val now = System.currentTimeMillis()
         val lastCheck = prefs.getLong("app_update_last_auto_check_at", 0L)
@@ -1094,30 +1107,11 @@ private fun XiaXiaoJiApp() {
             pushRegistrationInFlight = true
             PushNotifications.registerCurrentToken(context, signedIn.accessToken) { registered, detail ->
                 pushRegistrationInFlight = false
-                if (!disposed && foreground) {
-                    val notificationsAllowed =
-                        (Build.VERSION.SDK_INT < 33 ||
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
-                            NotificationManagerCompat.from(context).areNotificationsEnabled()
-                    when {
-                        !registered -> {
-                            val message = "后台来电提醒登记失败：${detail ?: "请检查 Firebase 配置"}"
-                            prefs.edit().putString(PushNotifications.registrationStatusKey(signedIn.userId), message).apply()
-                            syncMessage = message
-                            if (!isTransientPushTransportError(detail)) callNotice = message
-                        }
-                        !notificationsAllowed -> {
-                            val message = "设备已登记，但系统通知权限未开启，请允许夏小集发送通知"
-                            prefs.edit().putString(PushNotifications.registrationStatusKey(signedIn.userId), message).apply()
-                            syncMessage = message
-                            callNotice = message
-                        }
-                        else -> {
-                            val message = "后台来电提醒设备已登记"
-                            prefs.edit().putString(PushNotifications.registrationStatusKey(signedIn.userId), message).apply()
-                            syncMessage = message
-                        }
-                    }
+                // The registration retry is durable and automatic. Only expose a
+                // quiet sync hint for permanent configuration errors; never ask
+                // the user to manually register this installation.
+                if (!registered && !disposed && foreground && !isTransientPushTransportError(detail)) {
+                    syncMessage = "后台消息推送暂时不可用，夏小集会自动重试"
                 }
             }
         }
@@ -7741,15 +7735,12 @@ private fun SettingsScreen(
     var notifications by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_notifications", true)) }
     var sounds by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_message_sounds", true)) }
     var privacy by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_profile_public", true)) }
-    var registeringPushDevice by remember { mutableStateOf(false) }
-    var pushRegistrationStatus by remember(session.userId) {
-        mutableStateOf(prefs.getString(PushNotifications.registrationStatusKey(session.userId), "尚未确认本机推送登记") ?: "尚未确认本机推送登记")
-    }
+    var notificationPermissionMessage by remember { mutableStateOf("") }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        pushRegistrationStatus = if (granted) {
-            "系统通知权限已开启；请重新登记本机设备"
+        notificationPermissionMessage = if (granted) {
+            "系统通知权限已开启"
         } else {
             "系统通知权限未开启，后台消息和来电可能无法显示"
         }
@@ -7758,47 +7749,6 @@ private fun SettingsScreen(
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     val systemNotificationsEnabled = runtimeNotificationPermissionGranted &&
         NotificationManagerCompat.from(context).areNotificationsEnabled()
-    var pushStatusRefresh by remember(session.userId) { mutableStateOf(0) }
-    var serverDeviceCount by remember(session.userId) { mutableStateOf<Int?>(null) }
-    var currentDeviceServerRegistered by remember(session.userId) { mutableStateOf<Boolean?>(null) }
-    var serverDeviceStatusError by remember(session.userId) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(session.userId, session.accessToken, pushStatusRefresh) {
-        serverDeviceStatusError = null
-        serverDeviceCount = null
-        currentDeviceServerRegistered = null
-        PushNotifications.verifyCurrentDevice(context, session.accessToken) { registered, count, detail ->
-            currentDeviceServerRegistered = registered
-            serverDeviceCount = count
-            serverDeviceStatusError = if (registered == null) detail ?: "无法核对当前手机登记状态" else null
-        }
-    }
-    val serverDeviceStatusText = when {
-        currentDeviceServerRegistered == true ->
-            "服务器核验：当前手机已登记；此账号共登记 ${serverDeviceCount ?: 0} 台设备"
-        currentDeviceServerRegistered == false && (serverDeviceCount ?: 0) > 0 ->
-            "服务器核验：当前手机未登记；此账号另有 ${serverDeviceCount} 台设备"
-        currentDeviceServerRegistered == false ->
-            "服务器核验：当前手机未登记；此账号目前 0 台设备"
-        serverDeviceStatusError != null ->
-            "本机核验暂不可用：$serverDeviceStatusError"
-        else -> "正在核对本机 Firebase 令牌与服务器登记记录…"
-    }
-
-    fun registerThisDevice() {
-        registeringPushDevice = true
-        pushRegistrationStatus = "正在获取 Firebase 令牌并登记本机设备…"
-        PushNotifications.registerCurrentToken(context, session.accessToken) { registered, detail ->
-            registeringPushDevice = false
-            pushStatusRefresh += 1
-            pushRegistrationStatus = when {
-                !registered -> "本机登记失败：" + (detail ?: "请检查网络和 Firebase 配置")
-                !systemNotificationsEnabled -> "本机已登记，但系统通知权限未开启"
-                else -> "本机推送设备已成功登记，可以接收后台来电推送"
-            }
-            prefs.edit().putString(PushNotifications.registrationStatusKey(session.userId), pushRegistrationStatus).apply()
-        }
-    }
 
     Column(Modifier.fillMaxSize().background(AppBg).verticalScroll(rememberScrollState())) {
         TopBar("设置", showBack = true, onBack = onBack)
@@ -7814,26 +7764,18 @@ private fun SettingsScreen(
                 .background(White, RoundedCornerShape(18.dp)).padding(15.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("后台消息与来电", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text("设备消息通知", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                if (systemNotificationsEnabled) "系统通知权限：已开启" else "系统通知权限：未开启",
-                color = if (systemNotificationsEnabled) Green else Color(0xFFFFB46B),
+                "设备登录后会自动接入消息和来电推送，不需要手动登记。每台设备的推送通道由夏小集自动维护。",
+                color = Sub,
                 fontSize = 12.sp
             )
-            Text(pushRegistrationStatus, color = Sub, fontSize = 12.sp)
-            Text(
-                serverDeviceStatusText,
-                color = if (currentDeviceServerRegistered == false) Color(0xFFFFB46B) else Sub,
-                fontSize = 12.sp
-            )
-            Button(
-                onClick = { registerThisDevice() },
-                enabled = !registeringPushDevice,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(if (registeringPushDevice) "正在登记…" else "重新登记本机推送设备")
-            }
             if (!systemNotificationsEnabled) {
+                Text(
+                    notificationPermissionMessage.ifBlank { "系统通知权限尚未开启，允许后才能在后台显示消息和来电提醒。" },
+                    color = Color(0xFFFFB46B),
+                    fontSize = 12.sp
+                )
                 OutlinedButton(
                     onClick = {
                         if (Build.VERSION.SDK_INT >= 33 && !runtimeNotificationPermissionGranted) {
@@ -7849,10 +7791,11 @@ private fun SettingsScreen(
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("开启系统通知权限") }
+            } else {
+                Text("系统通知权限：已开启", color = Green, fontSize = 12.sp)
             }
-            Text("每台接收来电的手机都需要登录对应账号并完成本机登记；一台手机登记成功不代表好友的手机也已登记。", color = Sub, fontSize = 11.sp)
         }
-        Text("通知接收还受系统权限和后台省电策略影响。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(16.dp))
+        Text("通知显示仍受 Android 系统权限和省电策略影响。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(16.dp))
         AppUpdateSettingsSection()
     }
 }
