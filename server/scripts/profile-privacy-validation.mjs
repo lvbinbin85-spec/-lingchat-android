@@ -41,6 +41,7 @@ async function register(label) {
     }
   });
   assert.equal(result.user.profilePublic, true, "existing default behavior must remain public for new and upgraded accounts");
+  assert.equal(result.user.profilePrivacyMigrated, true, "new accounts must not import stale settings from another local account");
   return { ...result, identifier, password };
 }
 
@@ -71,29 +72,43 @@ async function main() {
   const targetDeviceB = await login(target, "second installation for private target");
   assert.equal(targetDeviceB.user.id, target.user.id, "the second installation must authenticate as the same account");
 
-  const privateUpdate = await ok("/v1/me", {
-    token: target.accessToken,
-    method: "PATCH",
-    body: { profilePublic: false }
-  });
-  assert.equal(privateUpdate.user.profilePublic, false, "privacy setting must be persisted through the account API");
-
-  const readFromOtherDevice = await ok("/v1/me", { token: targetDeviceB.accessToken });
-  assert.equal(readFromOtherDevice.user.profilePublic, false, "the setting must be account-wide across installations");
-
+  // Simulate an account created by the previous app version: the DB migration
+  // leaves its one-time marker NULL while the old phone still owns the setting.
   const db = new Client({ connectionString: process.env.DATABASE_URL });
   await db.connect();
   try {
     const avatarUrl = "https://api.example.test/v1/users/" + target.user.id +
       "/avatar?key=" + encodeURIComponent("users/" + target.user.id + "/avatar.png");
     const update = await db.query(
-      'UPDATE "User" SET "avatarUrl" = $1 WHERE "id" = $2',
+      'UPDATE "User" SET "avatarUrl" = $1, "profilePrivacyMigratedAt" = NULL WHERE "id" = $2',
       [avatarUrl, target.user.id]
     );
-    assert.equal(update.rowCount, 1, "test avatar fixture must update exactly one account");
+    assert.equal(update.rowCount, 1, "legacy account fixture must update exactly one account");
   } finally {
     await db.end();
   }
+
+  const legacyState = await ok("/v1/me", { token: targetDeviceB.accessToken });
+  assert.equal(legacyState.user.profilePrivacyMigrated, false,
+    "pre-existing account must be marked for one-time legacy preference migration");
+  const privateUpdate = await ok("/v1/me/privacy/migrate", {
+    token: target.accessToken,
+    method: "POST",
+    body: { profilePublic: false }
+  });
+  assert.equal(privateUpdate.migrated, true, "the first upgraded installation must claim the one-time migration");
+  assert.equal(privateUpdate.user.profilePublic, false, "the prior local privacy choice must be imported");
+
+  const staleMigration = await ok("/v1/me/privacy/migrate", {
+    token: targetDeviceB.accessToken,
+    method: "POST",
+    body: { profilePublic: true }
+  });
+  assert.equal(staleMigration.migrated, false, "a second installation must not overwrite the migrated account setting");
+  assert.equal(staleMigration.user.profilePublic, false, "the first imported value must remain authoritative");
+  const readFromOtherDevice = await ok("/v1/me", { token: targetDeviceB.accessToken });
+  assert.equal(readFromOtherDevice.user.profilePublic, false, "the setting must be account-wide across installations");
+  assert.equal(readFromOtherDevice.user.profilePrivacyMigrated, true, "the one-time migration marker must be durable");
 
   const privateExactSearch = await search(stranger.accessToken, target.identifier);
   assert.ok(!privateExactSearch.some(user => user.id === target.user.id),
