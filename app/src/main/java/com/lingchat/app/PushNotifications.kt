@@ -301,7 +301,13 @@ class PushDeviceRegistrationWorker(
     override fun doWork(): Result {
         val context = applicationContext
         if (FirebaseApp.getApps(context).isEmpty()) return Result.failure()
-        val accessToken = CloudSessionVault.readAccessToken(context) ?: return Result.success()
+        val accessToken = try {
+            kotlinx.coroutines.runBlocking {
+                getValidCloudAccessTokenForBackground(context)
+            }
+        } catch (_: Exception) {
+            return Result.retry()
+        } ?: return Result.success()
 
         val fcmToken = try {
             com.google.android.gms.tasks.Tasks.await(
@@ -316,9 +322,9 @@ class PushDeviceRegistrationWorker(
         val prefs = context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
         prefs.edit().putString(PUSH_TOKEN_KEY, fcmToken).apply()
 
-        // Do not let a delayed job from a previous account register against that
-        // account after a sign-out or account switch.
-        if (CloudSessionVault.readAccessToken(context) != accessToken) return Result.success()
+        // Re-read the encrypted vault after Firebase token retrieval. A foreground
+        // refresh or account switch may have completed while this worker was active.
+        val latestAccessToken = CloudSessionVault.readAccessToken(context) ?: return Result.success()
 
         var connection: HttpURLConnection? = null
         return try {
@@ -326,7 +332,7 @@ class PushDeviceRegistrationWorker(
                 requestMethod = "POST"
                 connectTimeout = DEVICE_CONNECT_TIMEOUT_MS
                 readTimeout = DEVICE_READ_TIMEOUT_MS
-                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Authorization", "Bearer $latestAccessToken")
                 setRequestProperty("Content-Type", "application/json")
                 doOutput = true
             }
