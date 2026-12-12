@@ -1621,8 +1621,14 @@ app.post("/v1/auth/logout-all", async (request, reply) => {
 app.get("/v1/auth/sessions", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
+  const now = new Date();
   const sessions = await prisma.authSession.findMany({
-    where: { userId, revokedAt: null, expiresAt: { gt: new Date() } },
+    where: {
+      userId,
+      revokedAt: null,
+      expiresAt: { gt: now },
+      absoluteExpiresAt: { gt: now }
+    },
     orderBy: { lastUsedAt: "desc" },
     select: {
       id: true, deviceName: true, createdAt: true, lastUsedAt: true, expiresAt: true
