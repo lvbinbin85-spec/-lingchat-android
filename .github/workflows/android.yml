@@ -1,5 +1,10 @@
 name: Android Validation and Release APK
 
+# Keep one validation run for the active branch; newer commits supersede older CI-only jobs.
+concurrency:
+  group: xiaxiaoji-android-validation-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [ "main", "feature/one-to-one-only" ]
