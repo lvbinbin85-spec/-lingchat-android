@@ -324,7 +324,7 @@ async function sendIncomingCallPush(call: ActiveRtcCall, recipientId: string) {
     } else {
       app.log.info({ callId: call.callId, recipientId }, "FCM incoming call push accepted");
     }
-  }));
+  });
 }
 
 async function sendNewMessagePush(
@@ -400,7 +400,7 @@ async function sendNewMessagePush(
     } else {
       app.log.info({ messageId: message.id, recipientId }, "FCM new message push accepted");
     }
-  }));
+  });
 }
 
 function scheduleNewMessagePush(
@@ -545,7 +545,7 @@ async function sendCloudflareUsagePush(level: number, usedGb: number, monthKey: 
     } else {
       app.log.warn({ status: response.status, userId }, "FCM Cloudflare usage alert failed");
     }
-  }));
+  });
   return delivered > 0;
 }
 
