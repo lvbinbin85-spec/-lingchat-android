@@ -7,7 +7,7 @@ concurrency:
 
 on:
   push:
-    branches: [ "main", "feature/one-to-one-only" ]
+    branches: [ "main", "feature/one-to-one-only", "feature/account-wide-sync-audit" ]
   pull_request:
   workflow_dispatch:
     inputs:
