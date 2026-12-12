@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 
 const apiBase = process.env.XIA_XIAOJI_TEST_API ?? "http://127.0.0.1:8080";
 const fcmMockBase = process.env.XIA_XIAOJI_TEST_FCM_MOCK ?? "http://127.0.0.1:9090";
@@ -10,8 +10,24 @@ function assert(condition, message) {
 }
 
 async function createInstallationSession(account, deviceId) {
+  // Simulate an already-signed-in installation from the previous 7-day JWT
+  // format. Each legacy installation has its own jti, just like separate
+  // app installs that have not upgraded yet.
+  const secret = process.env.JWT_SECRET;
+  if (!secret) throw new Error("JWT_SECRET is required for legacy upgrade simulation");
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({
+    sub: account.user.id,
+    jti: randomUUID(),
+    iat: issuedAt,
+    exp: issuedAt + 7 * 24 * 60 * 60
+  })).toString("base64url");
+  const unsigned = header + "." + payload;
+  const signature = createHmac("sha256", secret).update(unsigned).digest("base64url");
+  const legacyAccessToken = unsigned + "." + signature;
   const upgraded = await request("/v1/auth/session/upgrade", {
-    token: account.accessToken,
+    token: legacyAccessToken,
     method: "POST",
     body: { deviceId }
   });
