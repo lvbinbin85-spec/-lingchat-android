@@ -3601,6 +3601,16 @@ app.patch("/v1/me", async (request, reply) => {
       region: true, avatarUrl: true, profilePublic: true, createdAt: true
     }
   });
+  sendRealtimeEvent(userId, {
+    type: "profile.updated",
+    userId,
+    displayName: user.displayName,
+    bio: user.bio,
+    gender: user.gender,
+    region: user.region,
+    avatarUrl: user.avatarUrl,
+    profilePublic: user.profilePublic
+  });
   if (typeof parsed.data.profilePublic === "boolean") {
     sendRealtimeEvent(userId, {
       type: "profile.privacy.updated",
@@ -3643,7 +3653,17 @@ app.patch("/v1/me/avatar", async (request, reply) => {
   const user = await prisma.user.update({
     where: { id: userId },
     data: { avatarUrl: avatar.toString() },
-    select: { id: true, identifier: true, displayName: true, bio: true, gender: true, region: true, avatarUrl: true, createdAt: true }
+    select: { id: true, identifier: true, displayName: true, bio: true, gender: true, region: true, avatarUrl: true, profilePublic: true, createdAt: true }
+  });
+  sendRealtimeEvent(userId, {
+    type: "profile.updated",
+    userId,
+    displayName: user.displayName,
+    bio: user.bio,
+    gender: user.gender,
+    region: user.region,
+    avatarUrl: user.avatarUrl,
+    profilePublic: user.profilePublic
   });
   return { user };
 });
