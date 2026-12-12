@@ -126,6 +126,19 @@ async function main() {
   assert.ok(messagesFromSecondInstall.messages.some((message) => message.content === messageContent),
     "Messages sent from one install must be readable from another install");
 
+  const inboundMessageContent = `message-from-friend-to-account-${suffix}`;
+  await api(`/v1/conversations/${conversationId}/messages`, {
+    method: "POST",
+    token: friend.accessToken,
+    body: { content: inboundMessageContent, type: "TEXT" },
+    expected: [201]
+  });
+  const inboundVisibleOnSecondInstall = await api(`/v1/conversations/${conversationId}/messages`, {
+    token: secondInstall.accessToken
+  });
+  assert.ok(inboundVisibleOnSecondInstall.messages.some((message) => message.content === inboundMessageContent),
+    "Messages received by one install must be readable from another install");
+
   await api(`/v1/conversations/${conversationId}/read`, {
     method: "POST",
     token: secondInstall.accessToken,
@@ -134,7 +147,7 @@ async function main() {
   const messagesFromFirstInstall = await api(`/v1/conversations/${conversationId}/messages`, {
     token: firstInstall.accessToken
   });
-  const sharedReadReceipt = messagesFromFirstInstall.messages.find((message) => message.content === messageContent);
+  const sharedReadReceipt = messagesFromFirstInstall.messages.find((message) => message.content === inboundMessageContent);
   assert.equal(sharedReadReceipt?.readByCount, 1, "Read status must belong to the cloud account, not one phone");
   assert.equal(sharedReadReceipt?.readRecipientCount, 1);
 
