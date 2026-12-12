@@ -1588,16 +1588,21 @@ private fun XiaXiaoJiApp() {
 }
 
 
-private data class CloudSession(
+internal data class CloudSession(
     val userId: String,
     val identifier: String,
     val displayName: String,
     val accessToken: String,
     val bio: String = "",
-    val avatarUrl: String? = null
+    val avatarUrl: String? = null,
+    val refreshToken: String = "",
+    val sessionId: String = "",
+    val deviceId: String = ""
 )
 
-private const val API_BASE_URL = "https://xiaxiaoji-api-difc.onrender.com"
+internal const val API_BASE_URL = "https://xiaxiaoji-api-difc.onrender.com"
+
+internal enum class SessionRefreshResult { SUCCESS, TRANSIENT_FAILURE, UNAUTHORIZED, NO_SESSION }
 
 /**
  * Encrypts the bearer token and session metadata with a non-exportable AES key
@@ -1671,17 +1676,134 @@ internal object CloudSessionVault {
     fun preferenceKey(): String = PREF_KEY
     fun legacyPreferenceKeys(): List<String> = legacyKeys
 
-    private fun readSession(context: Context): CloudSession? {
+    private val refreshLock = Any()
+
+    fun getOrCreateInstallationId(prefs: android.content.SharedPreferences): String {
+        val existing = prefs.getString("xiaxiaoji_installation_id", null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = java.util.UUID.randomUUID().toString()
+        check(prefs.edit().putString("xiaxiaoji_installation_id", created).commit()) {
+            "无法保存本机安装标识"
+        }
+        return created
+    }
+
+    fun readSession(context: Context): CloudSession? {
         val prefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
         val encrypted = prefs.getString(PREF_KEY, null) ?: return null
         return decrypt(encrypted)?.let(::parseCloudSession)
     }
 
-    fun readAccessToken(context: Context): String? =
-        readSession(context)?.accessToken
+    fun readAccessToken(context: Context): String? = readSession(context)?.accessToken
+    fun readUserId(context: Context): String? = readSession(context)?.userId
 
-    fun readUserId(context: Context): String? =
-        readSession(context)?.userId
+    /**
+     * Upgrade a legacy 0.9.56 session once, then rotate the per-installation
+     * refresh token. The synchronized section prevents WorkManager and the UI
+     * from rotating the same refresh token concurrently in one app process.
+     */
+    fun refreshSession(context: Context): SessionRefreshResult = synchronized(refreshLock) {
+        val prefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
+        val current = readSession(context) ?: return@synchronized SessionRefreshResult.NO_SESSION
+        val deviceId = current.deviceId.ifBlank { getOrCreateInstallationId(prefs) }
+        val upgradingLegacySession = current.refreshToken.isBlank() || current.sessionId.isBlank()
+        val endpoint = if (upgradingLegacySession) {
+            "$API_BASE_URL/v1/auth/session/upgrade"
+        } else {
+            "$API_BASE_URL/v1/auth/refresh"
+        }
+        var connection: java.net.HttpURLConnection? = null
+        try {
+            connection = (java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 20000
+                readTimeout = 25000
+                doOutput = true
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                if (upgradingLegacySession) {
+                    setRequestProperty("Authorization", "Bearer ${current.accessToken}")
+                }
+            }
+            val requestBody = if (upgradingLegacySession) {
+                JSONObject().put("deviceId", deviceId)
+            } else {
+                JSONObject()
+                    .put("sessionId", current.sessionId)
+                    .put("deviceId", deviceId)
+                    .put("refreshToken", current.refreshToken)
+            }
+            connection.outputStream.use {
+                it.write(requestBody.toString().toByteArray(Charsets.UTF_8))
+            }
+            val status = connection.responseCode
+            val body = (if (status in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (status == 401 || status == 403) return@synchronized SessionRefreshResult.UNAUTHORIZED
+            if (status == 409 || status == 408 || status == 429 || status >= 500) {
+                return@synchronized SessionRefreshResult.TRANSIENT_FAILURE
+            }
+            if (status !in 200..299) return@synchronized SessionRefreshResult.TRANSIENT_FAILURE
+
+            val response = JSONObject(body)
+            val user = response.optJSONObject("user") ?: return@synchronized SessionRefreshResult.TRANSIENT_FAILURE
+            val updated = CloudSession(
+                userId = user.optString("id").ifBlank { current.userId },
+                identifier = user.optString("identifier").ifBlank { current.identifier },
+                displayName = user.optString("displayName").ifBlank { current.displayName },
+                accessToken = response.optString("accessToken"),
+                bio = user.optString("bio"),
+                avatarUrl = user.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" },
+                refreshToken = response.optString("refreshToken"),
+                sessionId = response.optString("sessionId"),
+                deviceId = response.optString("deviceId").ifBlank { deviceId }
+            )
+            if (updated.accessToken.isBlank() || updated.refreshToken.isBlank() || updated.sessionId.isBlank()) {
+                return@synchronized SessionRefreshResult.TRANSIENT_FAILURE
+            }
+            saveCloudSession(prefs, updated)
+            SessionRefreshResult.SUCCESS
+        } catch (_: java.net.SocketTimeoutException) {
+            SessionRefreshResult.TRANSIENT_FAILURE
+        } catch (_: java.io.IOException) {
+            SessionRefreshResult.TRANSIENT_FAILURE
+        } catch (_: Exception) {
+            SessionRefreshResult.TRANSIENT_FAILURE
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    fun revokeSession(context: Context) {
+        synchronized(refreshLock) {
+            val session = readSession(context) ?: return
+            if (session.refreshToken.isBlank() || session.sessionId.isBlank() || session.deviceId.isBlank()) return
+            val prefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
+            val fcmToken = prefs.getString("fcm_device_token", null)
+            var connection: java.net.HttpURLConnection? = null
+            try {
+                connection = (java.net.URL("$API_BASE_URL/v1/auth/logout").openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                val body = JSONObject()
+                    .put("sessionId", session.sessionId)
+                    .put("deviceId", session.deviceId)
+                    .put("refreshToken", session.refreshToken)
+                    .put("fcmToken", fcmToken ?: JSONObject.NULL)
+                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                connection.responseCode
+            } catch (_: Exception) {
+                // Local logout still succeeds; an unrevoked server session expires
+                // automatically after its rolling 365-day inactivity window.
+            } finally {
+                connection?.disconnect()
+            }
+        }
+    }
 }
 
 private fun cloudSessionJson(session: CloudSession): String =
@@ -1692,6 +1814,9 @@ private fun cloudSessionJson(session: CloudSession): String =
         .put("accessToken", session.accessToken)
         .put("bio", session.bio)
         .put("avatarUrl", session.avatarUrl)
+        .put("refreshToken", session.refreshToken)
+        .put("sessionId", session.sessionId)
+        .put("deviceId", session.deviceId)
         .toString()
 
 private fun parseCloudSession(raw: String): CloudSession? = runCatching {
@@ -1709,7 +1834,10 @@ private fun parseCloudSession(raw: String): CloudSession? = runCatching {
         displayName = displayName,
         accessToken = token,
         bio = value.optString("bio"),
-        avatarUrl = value.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
+        avatarUrl = value.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" },
+        refreshToken = value.optString("refreshToken"),
+        sessionId = value.optString("sessionId"),
+        deviceId = value.optString("deviceId")
     )
 }.getOrNull()
 
@@ -1735,7 +1863,8 @@ private fun loadCloudSession(prefs: android.content.SharedPreferences): CloudSes
         displayName = prefs.getString("cloud_display_name", null).orEmpty(),
         accessToken = legacyToken,
         bio = prefs.getString("cloud_bio", "").orEmpty(),
-        avatarUrl = prefs.getString("cloud_avatar_url", null)
+        avatarUrl = prefs.getString("cloud_avatar_url", null),
+        deviceId = CloudSessionVault.getOrCreateInstallationId(prefs)
     )
     if (legacySession.userId.isBlank() || legacySession.identifier.isBlank() || legacySession.displayName.isBlank()) {
         clearCloudSession(prefs)
