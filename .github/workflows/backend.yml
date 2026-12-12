@@ -1072,7 +1072,36 @@ jobs:
             any(.[]; .message.data.messageType == "TEXT" and .message.data.preview == "通知预览第一行 第二行" and .message.data.senderName == "CI 推送发送者") and
             any(.[]; .message.data.messageType == "VIDEO" and .message.data.preview == "给你发了一段视频")
           '
-          echo "Firebase new-message push reached only the recipient device with text/media previews."
+
+          # Mute suppresses only the FCM alert: messages remain in cloud history.
+          curl --fail --silent --show-error -X PATCH "http://127.0.0.1:8086/v1/conversations/$conversation_id/preferences" \
+            -H "Authorization: Bearer $recipient_token" -H "Content-Type: application/json" \
+            -d '{"isMuted":true}' | jq -e '.preferences.isMuted == true'
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8086/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $sender_token" -H "Content-Type: application/json" \
+            -d '{"content":"免打扰期间仍应保存的消息"}' | jq -e '.message.content == "免打扰期间仍应保存的消息"'
+          sleep 1
+          muted_deliveries=$(curl --fail --silent --show-error http://127.0.0.1:8099/deliveries)
+          printf '%s' "$muted_deliveries" | jq -e 'length == 2' > /dev/null
+          curl --fail --silent --show-error "http://127.0.0.1:8086/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $recipient_token" | jq -e 'any(.messages[]; .content == "免打扰期间仍应保存的消息")'
+
+          curl --fail --silent --show-error -X PATCH "http://127.0.0.1:8086/v1/conversations/$conversation_id/preferences" \
+            -H "Authorization: Bearer $recipient_token" -H "Content-Type: application/json" \
+            -d '{"isMuted":false}' | jq -e '.preferences.isMuted == false'
+          curl --fail --silent --show-error -X POST "http://127.0.0.1:8086/v1/conversations/$conversation_id/messages" \
+            -H "Authorization: Bearer $sender_token" -H "Content-Type: application/json" \
+            -d '{"content":"取消免打扰后恢复推送"}' | jq -e '.message.content == "取消免打扰后恢复推送"'
+          for attempt in $(seq 1 20); do
+            deliveries=$(curl --fail --silent --show-error http://127.0.0.1:8099/deliveries)
+            if printf '%s' "$deliveries" | jq -e 'length == 3' > /dev/null; then break; fi
+            sleep 0.5
+          done
+          printf '%s' "$deliveries" | jq -e --arg recipient "$recipient_device" '
+            length == 3 and all(.[]; .message.token == $recipient and .message.data.type == "message.new") and
+            any(.[]; .message.data.preview == "取消免打扰后恢复推送")
+          ' > /dev/null
+          echo "Firebase new-message push respects mute and resumes after unmute."
           kill "$push_api_pid" "$mock_pid" 2>/dev/null || true
       - name: Smoke test refresh sessions, legacy upgrade and per-device revocation
         run: |
