@@ -1593,23 +1593,25 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 2000, timeWindow: "1 
   const parsed = pushDeviceSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_PUSH_DEVICE", message: "推送设备信息无效。" });
 
-  if (parsed.data.deviceId) {
-    // A device ID is accepted only when it belongs to the session that signed
-    // this request. This prevents one installation from registering or
-    // overwriting another installation's push token.
-    let sessionId: string | undefined;
-    try {
-      const payload = await app.jwt.verify<{ sub: string; sid?: string }>(
-        (request.headers.authorization ?? "").slice(7)
-      );
-      sessionId = payload.sid;
-    } catch {
-      return reply.code(401).send({ error: "INVALID_DEVICE_SESSION" });
+  let claims: { sub: string; sid?: string };
+  try {
+    claims = await app.jwt.verify<{ sub: string; sid?: string }>(
+      (request.headers.authorization ?? "").slice(7)
+    );
+  } catch {
+    return reply.code(401).send({ error: "INVALID_DEVICE_SESSION" });
+  }
+  if (claims.sub !== userId) return reply.code(401).send({ error: "INVALID_DEVICE_SESSION" });
+
+  if (claims.sid) {
+    // New installation sessions must always bind their FCM token to the exact
+    // device ID stored in that session; they cannot fall back to the legacy path.
+    if (!parsed.data.deviceId) {
+      return reply.code(400).send({ error: "DEVICE_ID_REQUIRED" });
     }
-    if (!sessionId) return reply.code(401).send({ error: "DEVICE_SESSION_REQUIRED" });
     const ownerSession = await prisma.authSession.findFirst({
       where: {
-        id: sessionId,
+        id: claims.sid,
         userId,
         deviceId: parsed.data.deviceId,
         revokedAt: null,
@@ -1619,8 +1621,6 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 2000, timeWindow: "1 
     });
     if (!ownerSession) return reply.code(403).send({ error: "DEVICE_SESSION_MISMATCH" });
 
-    // A token already bound to another installation cannot be stolen by
-    // another session. Legacy unbound rows can be claimed once during upgrade.
     try {
       await prisma.$transaction(async (tx) => {
         const existingToken = await tx.pushDevice.findUnique({
@@ -1631,13 +1631,10 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 2000, timeWindow: "1 
           throw new Error("PUSH_TOKEN_BOUND_TO_OTHER_INSTALLATION");
         }
 
-        // Token rotation replaces only this account installation's old token;
-        // other installation rows are never removed by this operation.
+        // Installation IDs are app-instance scoped, not account scoped. If the
+        // user switches accounts on this phone, remove the old account's token.
         await tx.pushDevice.deleteMany({
           where: {
-            // Installation IDs are app-instance scoped, not account scoped.
-            // If the user switches accounts on this same phone, remove the
-            // previous account's old FCM token before assigning the new one.
             deviceId: parsed.data.deviceId,
             token: { not: parsed.data.token }
           }
@@ -1665,7 +1662,8 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 2000, timeWindow: "1 
           message: "该推送令牌已绑定到另一安装实例。"
         });
       }
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      if (error instanceof Prisma.PrismaClientKnownRequestError &&
+          (error.code === "P2002" || error.code === "P2034")) {
         return reply.code(409).send({
           error: "PUSH_DEVICE_REGISTRATION_CONFLICT",
           message: "设备推送信息发生并发冲突，请稍后自动重试。"
@@ -1674,13 +1672,18 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 2000, timeWindow: "1 
       throw error;
     }
   } else {
-    // Compatibility for older app versions that have not upgraded to per-device sessions.
+    // Compatibility path for old 7-day JWT clients. A legacy JWT may register
+    // its exact token but cannot claim an arbitrary installation ID.
+    if (parsed.data.deviceId) {
+      return reply.code(401).send({ error: "DEVICE_SESSION_REQUIRED" });
+    }
     await prisma.pushDevice.upsert({
       where: { token: parsed.data.token },
       create: { userId, token: parsed.data.token, platform: parsed.data.platform },
       update: { userId, platform: parsed.data.platform, lastSeenAt: new Date() }
     });
   }
+
   request.log.info({
     userId,
     platform: parsed.data.platform,
