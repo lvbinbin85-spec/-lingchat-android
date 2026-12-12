@@ -51,6 +51,7 @@ app.addContentTypeParser("application/octet-stream", (request, payload, done) =>
   done(null, payload);
 });
 const connectedSockets = new Map<string, Set<{ send: (data: string) => void; readyState: number }>>();
+const socketSessionIds = new WeakMap<object, string>();
 type ActiveRtcCall = {
   callId: string;
   conversationId: string;
@@ -1558,6 +1559,16 @@ app.post("/v1/auth/logout", async (request, reply) => {
         ? [prisma.pushDevice.deleteMany({ where: { userId: session.userId, token: parsed.data.fcmToken } })]
         : [])
     ]);
+
+    // Close only realtime sockets authenticated by this installation session.
+    // Other phones/tablets logged into the same account stay connected.
+    const sockets = connectedSockets.get(session.userId);
+    for (const activeSocket of sockets ?? []) {
+      if (socketSessionIds.get(activeSocket as object) === session.id) {
+        (activeSocket as unknown as { close?: (code?: number, reason?: string) => void })
+          .close?.(1008, "This installation signed out");
+      }
+    }
   }
   // Idempotent logout: do not reveal whether a supplied device session existed.
   return reply.code(204).send();
@@ -3137,6 +3148,7 @@ app.get("/v1/realtime", { websocket: true }, async (socket, request) => {
 
     const sockets = connectedSockets.get(userId) ?? new Set();
     sockets.add(socket);
+    socketSessionIds.set(socket as object, payload.sid ?? "");
     connectedSockets.set(userId, sockets);
 
     // Detect half-open mobile connections so stale sockets do not linger in the delivery registry.
