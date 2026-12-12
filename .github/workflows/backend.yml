@@ -1107,12 +1107,23 @@ jobs:
           test "$access_a_status" = "401"
           test "$access_b_status" = "200"
 
+          push_test_token_b="ci-push-token-for-logout-all-000000000001"
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/push/devices \
+            -H "Authorization: Bearer $access_b" -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg token "$push_test_token_b" '{token:$token,platform:"ANDROID"}')"
           curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/logout-all \
             -H "Authorization: Bearer $access_b" -H "Content-Type: application/json" -d '{}' \
             | jq -e '.success == true and .revokedSessions >= 1' > /dev/null
           access_b_after_all=$(curl --silent --show-error -o /tmp/xiaxiaoji-device-b-revoked.json -w "%{http_code}" \
             http://127.0.0.1:8080/v1/me -H "Authorization: Bearer $access_b")
           test "$access_b_after_all" = "401"
+
+          device_c=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/login \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"refresh-session@example.test","password":"refresh-password-123","refreshSessions":true,"deviceName":"CI 设备 C"}')
+          access_c=$(printf '%s' "$device_c" | jq -er '.accessToken')
+          push_count_after_logout_all=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/push/devices/status -H "Authorization: Bearer $access_c")
+          printf '%s' "$push_count_after_logout_all" | jq -e '.deviceCount == 0' > /dev/null
 
           # Old clients that omit refreshSessions must still receive a 7-day
           # bearer token, and the new client can upgrade that active session.
