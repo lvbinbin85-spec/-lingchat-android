@@ -4409,9 +4409,44 @@ app.get("/v1/ai/capabilities", async (request, reply) => {
     smsOtp: false
   } };
 });
+async function importLegacyAiHistoryIfNeeded(
+  userId: string,
+  history: Array<{ role: "user" | "assistant"; content: string }>,
+  currentPrompt: string
+) {
+  if (history.length === 0) return;
+  await prisma.$transaction(async (tx) => {
+    const claim = await tx.user.updateMany({
+      where: { id: userId, aiHistoryInitializedAt: null },
+      data: { aiHistoryInitializedAt: new Date() }
+    });
+    if (claim.count !== 1) return;
+    const legacy = history.slice(-20);
+    const last = legacy[legacy.length - 1];
+    const prior = last?.role === "user" && last.content === currentPrompt
+      ? legacy.slice(0, -1)
+      : legacy;
+    if (prior.length > 0) {
+      await tx.aiChatMessage.createMany({
+        data: prior.map((entry) => ({
+          userId,
+          role: entry.role,
+          mode: "chat",
+          content: entry.content,
+          type: "TEXT"
+        }))
+      });
+    }
+  });
+}
+
 const aiImageSchema = z.object({
   prompt: z.string().trim().min(1, "请先输入图片描述。").max(8000, "图片描述不能超过 8000 字。"),
-  size: z.enum(["1024x1024", "1536x1024", "1024x1536"]).default("1024x1024")
+  size: z.enum(["1024x1024", "1536x1024", "1024x1536"]).default("1024x1024"),
+  history: z.array(z.object({
+    role: z.enum(["user", "assistant"]),
+    content: z.string().max(8000)
+  })).max(20).optional()
 });
 
 app.post("/v1/ai/image", { config: { rateLimit: { max: 3, timeWindow: "1 minute" } } }, async (request, reply) => {
@@ -4419,6 +4454,7 @@ app.post("/v1/ai/image", { config: { rateLimit: { max: 3, timeWindow: "1 minute"
   if (!userId) return;
   const parsed = aiImageSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", message: parsed.error.issues[0]?.message ?? "图片描述或尺寸参数不正确。" });
+  await importLegacyAiHistoryIfNeeded(userId, parsed.data.history ?? [], parsed.data.prompt);
   const storage = getStorageClient();
   const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
   if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "图片存储尚未配置。" });
@@ -4483,7 +4519,11 @@ const aiVideoSchema = z.object({
   duration: z.number().int().min(4).max(12).default(5),
   aspectRatio: z.enum(["16:9", "9:16", "1:1"]).default("16:9"),
   imageUrl: z.string().url().refine((value) => value.startsWith("https://")).optional(),
-  negativePrompt: z.string().trim().max(500).optional()
+  negativePrompt: z.string().trim().max(500).optional(),
+  history: z.array(z.object({
+    role: z.enum(["user", "assistant"]),
+    content: z.string().max(8000)
+  })).max(20).optional()
 });
 
 app.post("/v1/ai/video", { config: { rateLimit: { max: 4, timeWindow: "10 minutes" } } }, async (request, reply) => {
@@ -4492,6 +4532,7 @@ app.post("/v1/ai/video", { config: { rateLimit: { max: 4, timeWindow: "10 minute
   const parsed = aiVideoSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", message: "视频参数不正确。" });
   if (process.env.AGNES_VIDEO_ENABLED !== "true") return reply.code(503).send({ error: "VIDEO_DISABLED_PENDING_PRICE_CONFIRMATION", message: "视频接口已接入，但尚未确认账号当前价格与免费额度，因此暂不启动生成。" });
+  await importLegacyAiHistoryIfNeeded(userId, parsed.data.history ?? [], parsed.data.prompt);
   const apiKey = process.env.AGNES_API_KEY;
   if (!apiKey) return reply.code(503).send({ error: "AI_NOT_CONFIGURED" });
   const storage = getStorageClient();
