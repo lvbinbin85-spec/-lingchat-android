@@ -68,6 +68,7 @@ import livekit.org.webrtc.StatsReport
 import livekit.org.webrtc.SdpObserver
 import livekit.org.webrtc.SessionDescription
 import io.livekit.android.renderer.TextureViewRenderer
+import io.livekit.android.renderer.SurfaceViewRenderer
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.SurfaceTextureHelper
 import livekit.org.webrtc.VideoFrame
@@ -733,9 +734,9 @@ internal class P2pCallClient(
                                 !remoteRendererDisplayed.get() ->
                                     "视频诊断：对方解码帧已到达渲染器，但远端 TextureView 尚未更新纹理"
                                 !localRendererDisplayed.get() ->
-                                    "视频诊断：远端 TextureView 已更新纹理，但本机预览 TextureView 尚未更新纹理"
+                                    "视频诊断：远端 TextureView 已更新纹理，但本机预览 SurfaceViewRenderer 尚未完成 EGL 首帧绘制"
                                 else ->
-                                    "视频诊断：本机和对方 TextureView 均已更新纹理；最终屏幕合成仍需肉眼确认"
+                                    "视频诊断：本机 SurfaceViewRenderer 与远端 TextureView 均已完成首帧绘制；最终屏幕合成仍需肉眼确认"
                             }
                             onState(diagnostic)
                         }
@@ -756,18 +757,19 @@ internal class P2pCallClient(
     }
 
     /**
-     * Called when Android reports that a TextureView SurfaceTexture was updated.
-     * This confirms texture-buffer progress, not final on-screen composition.
+     * Mark renderer progress only after an actual first-frame render callback.
+     * The remote TextureView also reports its buffer update; the local preview
+     * uses SurfaceViewRenderer and therefore reports its EGL first-frame callback.
      */
-    fun markTextureUpdated(isLocal: Boolean) {
+    fun markRendererDisplayed(isLocal: Boolean) {
         if (closed) return
         val displayed = if (isLocal) localRendererDisplayed else remoteRendererDisplayed
         if (!displayed.compareAndSet(false, true)) return
         val message = when {
             localRendererDisplayed.get() && remoteRendererDisplayed.get() ->
-                "本机和对方 TextureView 均已更新纹理缓冲区"
-            isLocal -> "本机预览 TextureView 已更新纹理，等待对方"
-            else -> "对方 TextureView 已更新纹理，等待本机预览"
+                "本机 SurfaceViewRenderer 与远端 TextureView 均已完成首帧绘制"
+            isLocal -> "本机预览 SurfaceViewRenderer 已完成 EGL 首帧绘制，等待对方"
+            else -> "对方 TextureView 已完成纹理更新，等待本机预览"
         }
         publishState(message)
     }
@@ -1012,13 +1014,13 @@ internal fun P2pCallScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 onRemoteRendererState = { remoteRendererState = it },
                                 onLocalRendererState = { localRendererState = it },
-                                onRemoteTextureUpdated = { activeClient.markTextureUpdated(isLocal = false) },
-                                onLocalTextureUpdated = { activeClient.markTextureUpdated(isLocal = true) },
+                                onRemoteTextureUpdated = { activeClient.markRendererDisplayed(isLocal = false) },
                                 onRemoteFirstFrameRendered = {
                                     connectionState = "对方视频首帧已完成 EGL 绘制，正在确认 TextureView 更新"
                                 },
                                 onLocalFirstFrameRendered = {
-                                    connectionState = "本机摄像头首帧已完成 EGL 绘制，正在确认 TextureView 更新"
+                                    activeClient.markRendererDisplayed(isLocal = true)
+                                    connectionState = "本机预览 SurfaceViewRenderer 已完成 EGL 首帧绘制"
                                 }
                             )
                         }
@@ -1069,7 +1071,6 @@ private fun P2pVideoCallSurface(
     onRemoteRendererState: (String) -> Unit,
     onLocalRendererState: (String) -> Unit,
     onRemoteTextureUpdated: () -> Unit,
-    onLocalTextureUpdated: () -> Unit,
     onRemoteFirstFrameRendered: () -> Unit,
     onLocalFirstFrameRendered: () -> Unit
 ) {
@@ -1077,28 +1078,20 @@ private fun P2pVideoCallSurface(
     val latestRemoteState = rememberUpdatedState(onRemoteRendererState)
     val latestLocalState = rememberUpdatedState(onLocalRendererState)
     val latestRemoteTextureUpdated = rememberUpdatedState(onRemoteTextureUpdated)
-    val latestLocalTextureUpdated = rememberUpdatedState(onLocalTextureUpdated)
     val latestRemoteFirstFrame = rememberUpdatedState(onRemoteFirstFrameRendered)
     val latestLocalFirstFrame = rememberUpdatedState(onLocalFirstFrameRendered)
     var remoteRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
-    var localRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    var localRenderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
 
-    fun createRenderer(viewContext: Context, isLocal: Boolean): TextureViewRenderer {
+    fun createRemoteRenderer(viewContext: Context): TextureViewRenderer {
         val surfaceFrameReported = AtomicBoolean(false)
         val rendererFrameReported = AtomicBoolean(false)
-        val stateCallback = if (isLocal) latestLocalState else latestRemoteState
-        val textureUpdatedCallback = if (isLocal) latestLocalTextureUpdated else latestRemoteTextureUpdated
-        val firstFrameCallback = if (isLocal) latestLocalFirstFrame else latestRemoteFirstFrame
-        val label = if (isLocal) "本机预览" else "对方画面"
-        val scale = if (isLocal) RendererCommon.ScalingType.SCALE_ASPECT_FIT
-            else RendererCommon.ScalingType.SCALE_ASPECT_FILL
-
         return object : TextureViewRenderer(viewContext) {
             override fun onAttachedToWindow() {
                 super.onAttachedToWindow()
                 mainHandler.post {
-                    stateCallback.value(
-                        "$label 渲染视图已挂载：${width}×${height}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}"
+                    latestRemoteState.value(
+                        "对方画面渲染视图已挂载：${width}×${height}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}"
                     )
                 }
             }
@@ -1106,21 +1099,15 @@ private fun P2pVideoCallSurface(
             override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
                 super.onSizeChanged(w, h, oldw, oldh)
                 mainHandler.post {
-                    stateCallback.value(
-                        "$label 渲染视图尺寸 ${w}×${h}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}"
-                    )
+                    latestRemoteState.value("对方画面渲染视图尺寸 ${w}×${h}")
                 }
             }
 
             override fun onFrame(frame: VideoFrame) {
                 if (rendererFrameReported.compareAndSet(false, true)) {
-                    val frameWidth = frame.buffer.width
-                    val frameHeight = frame.buffer.height
                     mainHandler.post {
-                        stateCallback.value(
-                            "$label 渲染器已收到首帧 " + frameWidth + "×" + frameHeight +
-                                "；SurfaceTexture=" + isAvailable + "；视图=" + this.width + "×" + this.height +
-                                "；可见=" + isShown + "；透明度=" + alpha
+                        latestRemoteState.value(
+                            "对方画面渲染器已收到首帧 ${frame.buffer.width}×${frame.buffer.height}；视图=${this.width}×${this.height}；可见=${isShown}"
                         )
                     }
                 }
@@ -1135,9 +1122,7 @@ private fun P2pVideoCallSurface(
                 surfaceFrameReported.set(false)
                 super.onSurfaceTextureAvailable(surface, width, height)
                 mainHandler.post {
-                    stateCallback.value(
-                        "$label SurfaceTexture 已就绪 ${width}×${height}；视图 ${this.width}×${this.height}；挂载=${isAttachedToWindow}；可见=${isShown}"
-                    )
+                    latestRemoteState.value("对方画面 SurfaceTexture 已就绪 ${width}×${height}")
                 }
             }
 
@@ -1145,10 +1130,8 @@ private fun P2pVideoCallSurface(
                 super.onSurfaceTextureUpdated(surface)
                 if (surfaceFrameReported.compareAndSet(false, true)) {
                     mainHandler.post {
-                        stateCallback.value(
-                            "$label TextureView 首帧纹理已更新；视图 ${this.width}×${this.height}；挂载=${isAttachedToWindow}；可见=${isShown}"
-                        )
-                        textureUpdatedCallback.value()
+                        latestRemoteState.value("对方画面 TextureView 首帧纹理已更新")
+                        latestRemoteTextureUpdated.value()
                     }
                 }
             }
@@ -1157,8 +1140,8 @@ private fun P2pVideoCallSurface(
             init(eglContext, object : RendererCommon.RendererEvents {
                 override fun onFirstFrameRendered() {
                     mainHandler.post {
-                        stateCallback.value("$label 已完成 EGL 首帧绘制，等待 TextureView 更新纹理")
-                        firstFrameCallback.value()
+                        latestRemoteState.value("对方画面已完成 EGL 首帧绘制，等待 TextureView 更新")
+                        latestRemoteFirstFrame.value()
                     }
                 }
 
@@ -1168,14 +1151,76 @@ private fun P2pVideoCallSurface(
                     rotation: Int
                 ) {
                     mainHandler.post {
-                        stateCallback.value(
-                            "$label 已收到 ${videoWidth}×${videoHeight} 视频帧；等待 EGL 绘制"
+                        latestRemoteState.value(
+                            "对方画面收到 ${videoWidth}×${videoHeight} 分辨率信息；等待实际首帧绘制"
                         )
                     }
                 }
             })
-            setMirror(isLocal)
-            setScalingType(scale)
+            setMirror(false)
+            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+        }
+    }
+
+    fun createLocalRenderer(viewContext: Context): SurfaceViewRenderer {
+        val rendererFrameReported = AtomicBoolean(false)
+        return object : SurfaceViewRenderer(viewContext) {
+            override fun onAttachedToWindow() {
+                super.onAttachedToWindow()
+                mainHandler.post {
+                    latestLocalState.value(
+                        "本机预览 SurfaceView 已挂载：${width}×${height}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}"
+                    )
+                }
+            }
+
+            override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                super.onSizeChanged(w, h, oldw, oldh)
+                mainHandler.post {
+                    latestLocalState.value(
+                        "本机预览 SurfaceView 尺寸 ${w}×${h}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}"
+                    )
+                }
+            }
+
+            override fun onFrame(frame: VideoFrame) {
+                if (rendererFrameReported.compareAndSet(false, true)) {
+                    mainHandler.post {
+                        latestLocalState.value(
+                            "本机预览 SurfaceViewRenderer 已收到首帧 ${frame.buffer.width}×${frame.buffer.height}；视图=${this.width}×${this.height}；可见=${isShown}"
+                        )
+                    }
+                }
+                super.onFrame(frame)
+            }
+        }.apply {
+            // Use one small SurfaceView media overlay for the local camera.
+            // The remote main view remains a TextureViewRenderer, avoiding two
+            // competing SurfaceView surfaces while bypassing the failing local
+            // TextureView/SurfaceTexture presentation path.
+            setZOrderMediaOverlay(true)
+            init(eglContext, object : RendererCommon.RendererEvents {
+                override fun onFirstFrameRendered() {
+                    mainHandler.post {
+                        latestLocalState.value("本机预览 SurfaceViewRenderer 已完成 EGL 首帧绘制")
+                        latestLocalFirstFrame.value()
+                    }
+                }
+
+                override fun onFrameResolutionChanged(
+                    videoWidth: Int,
+                    videoHeight: Int,
+                    rotation: Int
+                ) {
+                    mainHandler.post {
+                        latestLocalState.value(
+                            "本机预览收到 ${videoWidth}×${videoHeight} 分辨率信息；等待实际首帧绘制"
+                        )
+                    }
+                }
+            })
+            setMirror(true)
+            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
         }
     }
 
@@ -1187,20 +1232,13 @@ private fun P2pVideoCallSurface(
                 clipChildren = true
                 clipToPadding = true
 
-                val remote = createRenderer(viewContext, isLocal = false)
-                val local = createRenderer(viewContext, isLocal = true).apply {
+                val remote = createRemoteRenderer(viewContext)
+                val local = createLocalRenderer(viewContext).apply {
                     elevation = 4f * density
-                    // Keep the preview surface visible and composited from creation.
-                    // A fully transparent TextureView can receive camera frames while
-                    // its texture is not presented by some Android GPU pipelines.
                     visibility = View.VISIBLE
-                    alpha = 1f
-                    setFpsReduction(Float.POSITIVE_INFINITY)
+                    disableFpsReduction()
                 }
 
-                // Both TextureViewRenderers now live in the same native ViewGroup.
-                // The remote renderer always fills the call viewport; the local
-                // preview is a deterministic top-right child above it.
                 addView(
                     remote,
                     FrameLayout.LayoutParams(
@@ -1225,20 +1263,17 @@ private fun P2pVideoCallSurface(
         },
         update = { host ->
             val remote = host.getChildAt(0) as? TextureViewRenderer
-            val local = host.getChildAt(1) as? TextureViewRenderer
+            val local = host.getChildAt(1) as? SurfaceViewRenderer
 
-            // Bind the preview sink in the same update pass that makes its
-            // native TextureView visible. This avoids relying on a separate
-            // Compose effect racing view/surface creation.
             val previousLocalTrack = local?.tag as? VideoTrack
             if (local != null && previousLocalTrack !== localTrack) {
                 previousLocalTrack?.removeSink(local)
                 if (localTrack != null) {
                     localTrack.addSink(local)
-                    local.setFpsReduction(Float.POSITIVE_INFINITY)
+                    local.disableFpsReduction()
                     local.requestLayout()
                     local.invalidate()
-                    latestLocalState.value("本机摄像头轨道已同步绑定到预览渲染器；已请求刷新 EGL 预览表面")
+                    latestLocalState.value("本机摄像头轨道已绑定到独立 SurfaceViewRenderer 预览层")
                 }
                 local.tag = localTrack
             }
@@ -1250,11 +1285,7 @@ private fun P2pVideoCallSurface(
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             }
             local?.apply {
-                // Never use GONE for this TextureView: its SurfaceTexture must
-                // be available before the local camera frames start arriving.
                 visibility = View.VISIBLE
-                alpha = 1f
-                isOpaque = true
                 setMirror(true)
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
                 disableFpsReduction()
@@ -1266,7 +1297,6 @@ private fun P2pVideoCallSurface(
         modifier = modifier
     )
 
-    // Dispose the video sinks before releasing either EGL renderer.
     DisposableEffect(remoteRenderer, localRenderer) {
         val currentRemote = remoteRenderer
         val currentLocal = localRenderer
@@ -1285,7 +1315,7 @@ private fun P2pVideoCallSurface(
         val currentRenderer = remoteRenderer
         if (currentTrack != null && currentRenderer != null) {
             currentTrack.addSink(currentRenderer)
-            latestRemoteState.value("对方视频轨道已绑定到主画面渲染器")
+            latestRemoteState.value("对方视频轨道已绑定到主画面 TextureViewRenderer")
         }
         onDispose {
             if (currentTrack != null && currentRenderer != null) {
@@ -1293,5 +1323,4 @@ private fun P2pVideoCallSurface(
             }
         }
     }
-
 }
