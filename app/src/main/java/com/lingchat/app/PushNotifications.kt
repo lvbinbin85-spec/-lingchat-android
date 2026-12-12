@@ -18,6 +18,8 @@ import androidx.core.content.ContextCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -38,6 +40,7 @@ private const val PUSH_API_BASE = "https://xiaxiaoji-api-difc.onrender.com"
 private const val PUSH_PREFS = "xia_xiao_ji_local"
 private const val PUSH_TOKEN_KEY = "fcm_device_token"
 private const val PUSH_DEVICE_REGISTRATION_WORK = "xiaxiaoji-push-device-registration"
+private const val PUSH_DEVICE_REGISTRATION_PERIODIC_WORK = "xiaxiaoji-push-device-registration-periodic"
 private const val CALL_CHANNEL_ID = "incoming_calls"
 private const val MESSAGE_CHANNEL_ID = "chat_messages"
 private const val DEVICE_CONNECT_TIMEOUT_MS = 30000
@@ -128,6 +131,43 @@ object PushNotifications {
             context.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)
                 .edit().putString(PUSH_TOKEN_KEY, token).apply()
             sendDeviceRequest(context, accessToken, token, "POST", ::report)
+        }
+    }
+
+    /**
+     * Install an automatic maintenance plan for every signed-in installation:
+     * one immediate registration, then daily session renewal + FCM token upsert.
+     * Work input never contains account IDs, access tokens or refresh secrets.
+     */
+    fun scheduleAutomaticDeviceMaintenance(context: Context) {
+        scheduleAutomaticRegistration(context, replacePending = true)
+        // Jitter first run across installations so a large app rollout does not
+        // make every device refresh credentials in the same minute.
+        val initialJitterMinutes = java.util.concurrent.ThreadLocalRandom.current().nextLong(0, 240)
+        val request = PeriodicWorkRequestBuilder<PushDeviceRegistrationWorker>(1, TimeUnit.DAYS)
+            .setInitialDelay(initialJitterMinutes, TimeUnit.MINUTES)
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+            )
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.HOURS)
+            .addTag(PUSH_DEVICE_REGISTRATION_PERIODIC_WORK)
+            .build()
+        runCatching {
+            WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+                PUSH_DEVICE_REGISTRATION_PERIODIC_WORK,
+                ExistingPeriodicWorkPolicy.KEEP,
+                request
+            )
+        }
+    }
+
+    fun cancelAutomaticDeviceMaintenance(context: Context) {
+        runCatching {
+            val manager = WorkManager.getInstance(context.applicationContext)
+            manager.cancelUniqueWork(PUSH_DEVICE_REGISTRATION_WORK)
+            manager.cancelUniqueWork(PUSH_DEVICE_REGISTRATION_PERIODIC_WORK)
         }
     }
 
@@ -301,6 +341,17 @@ class PushDeviceRegistrationWorker(
     override fun doWork(): Result {
         val context = applicationContext
         if (FirebaseApp.getApps(context).isEmpty()) return Result.failure()
+
+        // Renew the current installation session before registering its FCM
+        // token. This one recurring worker keeps login and push self-healing
+        // together without any per-account device limit.
+        val refreshResult = CloudSessionVault.refreshSession(context)
+        when (refreshResult) {
+            SessionRefreshResult.NO_SESSION -> return Result.success()
+            SessionRefreshResult.UNAUTHORIZED -> return Result.failure()
+            SessionRefreshResult.SUCCESS,
+            SessionRefreshResult.TRANSIENT_FAILURE -> Unit
+        }
         val accessToken = CloudSessionVault.readAccessToken(context) ?: return Result.success()
 
         val fcmToken = try {
@@ -337,7 +388,7 @@ class PushDeviceRegistrationWorker(
                 )
             }
             when (val status = connection.responseCode) {
-                in 200..299 -> Result.success()
+                in 200..299 -> if (refreshResult == SessionRefreshResult.TRANSIENT_FAILURE) Result.retry() else Result.success()
                 408, 429 -> Result.retry()
                 in 500..599 -> Result.retry()
                 401, 403 -> Result.failure()
