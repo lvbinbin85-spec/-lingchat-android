@@ -51,6 +51,8 @@ model User {
   pushDevices            PushDevice[]
   authSessions           AuthSession[]
   conversationPreferencesMigratedAt DateTime?
+  aiHistoryInitializedAt DateTime?
+  aiChatMessages         AiChatMessage[]
   messageDeletions       MessageDeletion[]
   novelShelfItems        NovelShelfItem[]
   novelReadingProgress   NovelReadingProgress[]
@@ -209,6 +211,21 @@ model Favorite {
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+model AiChatMessage {
+  id           String   @id @default(cuid())
+  sequence     BigInt   @default(autoincrement()) @unique
+  userId       String
+  role         String
+  mode         String   @default("chat")
+  content      String   @db.Text
+  type         String   @default("TEXT")
+  attachmentKey String?
+  createdAt    DateTime @default(now())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, sequence])
 }
 
 model PushDevice {
