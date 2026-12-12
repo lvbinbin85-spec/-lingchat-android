@@ -73,13 +73,24 @@ async function main() {
   await api("/v1/me", {
     method: "PATCH",
     token: firstInstall.accessToken,
-    body: { displayName: "跨设备资料已同步", bio: `profile-${suffix}`, region: "CI 测试区", profilePublic: false }
+    body: {
+      displayName: "跨设备资料已同步",
+      bio: `profile-${suffix}`,
+      region: "CI 测试区",
+      profilePublic: false,
+      presenceStatus: "忙碌",
+      presenceCustomText: "跨设备在线状态",
+      presenceSymbol: "☕"
+    }
   });
   const profileFromSecondInstall = await api("/v1/me", { token: secondInstall.accessToken });
   assert.equal(profileFromSecondInstall.user.displayName, "跨设备资料已同步");
   assert.equal(profileFromSecondInstall.user.bio, `profile-${suffix}`);
   assert.equal(profileFromSecondInstall.user.region, "CI 测试区");
   assert.equal(profileFromSecondInstall.user.profilePublic, false, "Profile visibility must be stored on the account and shared across installs");
+  assert.equal(profileFromSecondInstall.user.presenceStatus, "忙碌", "Presence state must be shared across installs");
+  assert.equal(profileFromSecondInstall.user.presenceCustomText, "跨设备在线状态");
+  assert.equal(profileFromSecondInstall.user.presenceSymbol, "☕");
 
   const friend = await register(`multi-install-friend-${suffix}@example.test`, "跨设备好友", "friend-password-123");
   const friendRequest = await api("/v1/friends/requests", {
