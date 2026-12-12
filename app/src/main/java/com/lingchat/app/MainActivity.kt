@@ -4188,11 +4188,23 @@ private fun AssistantScreen(
                             scope.launch {
                                 try {
                                     if (aiMode == "image") {
-                                        val result = cloudRequest(
+                                        val imageHistory = JSONArray()
+                                        messages.takeLast(20).forEach { message ->
+                                            imageHistory.put(
+                                                JSONObject()
+                                                    .put("role", if (message.fromMe) "user" else "assistant")
+                                                    .put("content", message.text)
+                                            )
+                                        }
+                                        val imagePayload = JSONObject()
+                                            .put("prompt", q)
+                                            .put("size", imageSize)
+                                            .put("history", imageHistory)
+                                        cloudRequest(
                                             "/v1/ai/image",
                                             session.accessToken,
                                             "POST",
-                                            JSONObject().put("prompt", q).put("size", imageSize),
+                                            imagePayload,
                                             readTimeoutMs = 300000
                                         )
                                         refreshCloudAiHistory()
@@ -4231,7 +4243,19 @@ private fun AssistantScreen(
                 sending = true
                 scope.launch {
                     try {
-                        val payload = JSONObject().put("prompt", prompt).put("duration", videoDuration).put("aspectRatio", videoAspectRatio)
+                        val videoHistory = JSONArray()
+                        messages.takeLast(20).forEach { message ->
+                            videoHistory.put(
+                                JSONObject()
+                                    .put("role", if (message.fromMe) "user" else "assistant")
+                                    .put("content", message.text)
+                            )
+                        }
+                        val payload = JSONObject()
+                            .put("prompt", prompt)
+                            .put("duration", videoDuration)
+                            .put("aspectRatio", videoAspectRatio)
+                            .put("history", videoHistory)
                         if (videoImageUrl.startsWith("https://")) payload.put("imageUrl", videoImageUrl.trim())
                         messages = messages + ChatMessage("正在连接视频生成服务…", false, "现在")
                         val progressIndex = messages.lastIndex
