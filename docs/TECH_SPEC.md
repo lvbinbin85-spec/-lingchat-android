@@ -42,7 +42,7 @@
 
 ## 推送与多设备
 
-- FCM token 每个安装实例不同；数据库 PushDevice.token 唯一并按 userId 建索引。
+- FCM token 每个安装实例不同；数据库 PushDevice.token 唯一并按 userId 建索引。0.9.57 候选 schema 还为 PushDevice 增加 deviceId，并以 userId + deviceId 唯一；新版本 Token 登记会校验 bearer JWT 的 sid 和 AuthSession 设备 ID，阻止安装间 Token 误绑定。
 - 服务端没有每账号 2 台/10 台硬限制，向所有有效 token fan-out；上游发送采用有界并发，不因设备数增大而创建无上限 Promise.all。
 - Android 设置页隐藏设备登记技术入口，登记由登录、前台恢复、FCM token rotation 和 WorkManager 自动维护。
 - Android 13+ 的 POST_NOTIFICATIONS 仍由操作系统管理；不能静默绕过权限。
