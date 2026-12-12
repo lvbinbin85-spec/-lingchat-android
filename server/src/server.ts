@@ -4590,6 +4590,86 @@ app.get("/v1/ai/video/:jobId", async (request, reply) => {
   }
   return { job: { id: job.id, status: job.status, duration: job.duration, aspectRatio: job.aspectRatio, resolution: job.resolution, key: job.videoObjectKey, downloadUrl, failureMessage: job.failureMessage } };
 });
+const aiHistoryImportSchema = z.object({
+  messages: z.array(z.object({
+    role: z.enum(["user", "assistant"]),
+    content: z.string().max(8000),
+    mode: z.enum(["chat", "summary", "translate", "smart_reply", "image", "video"]).default("chat"),
+    type: z.enum(["TEXT", "IMAGE"]).default("TEXT"),
+    attachmentKey: z.string().trim().min(1).max(1024).nullable().optional()
+  })).max(300).default([])
+});
+
+app.get("/v1/ai/history", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const query = z.object({ limit: z.coerce.number().int().min(1).max(300).default(300) }).safeParse(request.query);
+  if (!query.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { aiHistoryInitializedAt: true }
+  });
+  const messages = await prisma.aiChatMessage.findMany({
+    where: { userId },
+    orderBy: { sequence: "asc" },
+    take: query.data.limit,
+    select: { id: true, role: true, mode: true, content: true, type: true, attachmentKey: true, createdAt: true }
+  });
+  return { initialized: user?.aiHistoryInitializedAt !== null, messages };
+});
+
+app.post("/v1/ai/history/import", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = aiHistoryImportSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_AI_HISTORY" });
+  const messages = parsed.data.messages.filter((message) => message.content.trim().length > 0);
+  if (messages.some((message) =>
+    message.attachmentKey && !message.attachmentKey.startsWith("users/" + userId + "/")
+  )) {
+    return reply.code(400).send({ error: "INVALID_AI_ATTACHMENT_KEY" });
+  }
+  const importedAt = new Date();
+  const outcome = await prisma.$transaction(async (tx) => {
+    // Atomic claim makes the one-time local-history migration safe when several
+    // installations open AI at the same time. A second device cannot overwrite it.
+    const claim = await tx.user.updateMany({
+      where: { id: userId, aiHistoryInitializedAt: null },
+      data: { aiHistoryInitializedAt: importedAt }
+    });
+    if (claim.count !== 1) return { imported: false, importedCount: 0 };
+    if (messages.length > 0) {
+      await tx.aiChatMessage.createMany({
+        data: messages.map((message) => ({
+          userId,
+          role: message.role,
+          mode: message.mode,
+          content: message.content,
+          type: message.type,
+          attachmentKey: message.attachmentKey ?? null
+        }))
+      });
+    }
+    return { imported: true, importedCount: messages.length };
+  });
+  sendRealtimeEvent(userId, { type: "ai.history.updated" });
+  return { success: true, ...outcome };
+});
+
+app.delete("/v1/ai/history", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  await prisma.$transaction(async (tx) => {
+    await tx.aiChatMessage.deleteMany({ where: { userId } });
+    await tx.user.update({
+      where: { id: userId },
+      data: { aiHistoryInitializedAt: new Date() }
+    });
+  });
+  sendRealtimeEvent(userId, { type: "ai.history.updated" });
+  return { success: true };
+});
+
 const aiChatSchema = z.object({
   prompt: z.string().trim().min(1).max(8000),
   mode: z.enum(["chat", "summary", "translate", "smart_reply"]).default("chat"),
@@ -4611,9 +4691,54 @@ app.post("/v1/ai/chat", { config: { rateLimit: { max: 20, timeWindow: "1 minute"
       : parsed.data.mode === "smart_reply"
         ? "你是夏小集的智能回复助手。根据对话上下文生成三条自然、简短、语气不同的回复建议，不要替用户发送。"
         : "你是夏小集的AI助手。请使用简体中文，回答准确、友善、清晰；不确定时明确说明，不编造事实。";
+  const userState = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { aiHistoryInitializedAt: true }
+  });
+  // Older app builds sent local context with each request. Import that context
+  // once if no upgraded client has initialized the cloud history yet.
+  if (!userState?.aiHistoryInitializedAt && parsed.data.history?.length) {
+    await prisma.$transaction(async (tx) => {
+      const claim = await tx.user.updateMany({
+        where: { id: userId, aiHistoryInitializedAt: null },
+        data: { aiHistoryInitializedAt: new Date() }
+      });
+      if (claim.count !== 1) return;
+      const legacy = parsed.data.history!.slice(-20);
+      const last = legacy[legacy.length - 1];
+      const prior = last?.role === "user" && last.content === parsed.data.prompt
+        ? legacy.slice(0, -1)
+        : legacy;
+      if (prior.length > 0) {
+        await tx.aiChatMessage.createMany({
+          data: prior.map((entry) => ({
+            userId,
+            role: entry.role,
+            mode: "chat",
+            content: entry.content,
+            type: "TEXT"
+          }))
+        });
+      }
+    });
+  }
+  const persistedHistory = await prisma.aiChatMessage.findMany({
+    where: { userId, type: "TEXT" },
+    orderBy: { sequence: "desc" },
+    take: 20,
+    select: { role: true, content: true }
+  });
+  const previousMessages = persistedHistory.length > 0
+    ? persistedHistory.reverse().map((entry) => ({
+        role: entry.role as "user" | "assistant",
+        content: entry.content
+      }))
+    : userState?.aiHistoryInitializedAt
+      ? []
+      : (parsed.data.history ?? []).slice(-20);
   const messages = [
     { role: "system" as const, content: systemPrompt },
-    ...(parsed.data.history ?? []).slice(-20),
+    ...previousMessages,
     { role: "user" as const, content: parsed.data.prompt }
   ];
   const token = process.env.AGNES_API_KEY;
@@ -4634,7 +4759,20 @@ app.post("/v1/ai/chat", { config: { rateLimit: { max: 20, timeWindow: "1 minute"
     const rawAnswer = result.choices?.[0]?.message?.content;
     const answer = typeof rawAnswer === "string" ? rawAnswer : Array.isArray(rawAnswer) ? rawAnswer.map((part) => part.text ?? "").join("") : "";
     if (!answer) return reply.code(502).send({ error: "AI_EMPTY_RESPONSE" });
-    return { answer, model };
+    await prisma.$transaction(async (tx) => {
+      await tx.aiChatMessage.createMany({
+        data: [
+          { userId, role: "user", mode: parsed.data.mode, content: parsed.data.prompt, type: "TEXT" },
+          { userId, role: "assistant", mode: parsed.data.mode, content: answer, type: "TEXT" }
+        ]
+      });
+      await tx.user.updateMany({
+        where: { id: userId, aiHistoryInitializedAt: null },
+        data: { aiHistoryInitializedAt: new Date() }
+      });
+    });
+    sendRealtimeEvent(userId, { type: "ai.history.updated" });
+    return { answer, model, historySynced: true };
 
   } catch (error) {
     request.log.warn({ error }, "AI generation failed");
