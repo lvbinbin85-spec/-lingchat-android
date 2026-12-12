@@ -1047,6 +1047,10 @@ jobs:
           '
           echo "Firebase new-message push reached only the recipient device with text/media previews."
           kill "$push_api_pid" "$mock_pid" 2>/dev/null || true
+      - name: Validate account data consistency across independent installs
+        run: node scripts/multi-install-data-validation.mjs
+        env:
+          NOVEL_ADMIN_TOKEN: ci-only-novel-admin-token
       - name: Build deployment Docker image
         run: docker build -t xiaxiaoji-api:ci .
       - name: Report API log on failure
