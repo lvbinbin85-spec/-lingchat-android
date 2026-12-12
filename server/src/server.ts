@@ -1169,28 +1169,75 @@ function hashRefreshToken(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-async function issueAuthSession(userId: string, deviceId: string) {
+async function issueAuthSession(userId: string, deviceId: string, legacyJtiHash?: string) {
   const refreshToken = randomBytes(48).toString("base64url");
   const now = new Date();
   const expiresAt = new Date(now.getTime() + AUTH_SESSION_TTL_MS);
   const refreshTokenHash = hashRefreshToken(refreshToken);
-  const session = await prisma.authSession.upsert({
-    where: { userId_deviceId: { userId, deviceId } },
-    create: {
-      userId,
-      deviceId,
-      refreshTokenHash,
-      expiresAt,
-      lastUsedAt: now
-    },
-    update: {
-      refreshTokenHash,
-      expiresAt,
-      lastUsedAt: now,
-      revokedAt: null
-    },
-    select: { id: true }
-  });
+  let session: { id: string };
+
+  if (legacyJtiHash) {
+    // Bind the old bearer JWT's unique jti to exactly one installation.
+    // Repeating the same upgrade from that same installation is safe and
+    // idempotently rotates its refresh credential; using the old JWT to mint
+    // a different installation session is rejected.
+    const legacyBinding = await prisma.authSession.findUnique({
+      where: { legacyJtiHash },
+      select: { id: true, userId: true, deviceId: true, revokedAt: true }
+    });
+    if (legacyBinding) {
+      if (legacyBinding.userId !== userId ||
+          legacyBinding.deviceId !== deviceId ||
+          legacyBinding.revokedAt) {
+        throw new Error("LEGACY_SESSION_ALREADY_BOUND");
+      }
+      session = await prisma.authSession.update({
+        where: { id: legacyBinding.id },
+        data: { refreshTokenHash, expiresAt, lastUsedAt: now },
+        select: { id: true }
+      });
+    } else {
+      const existingInstallation = await prisma.authSession.findUnique({
+        where: { userId_deviceId: { userId, deviceId } },
+        select: { id: true }
+      });
+      if (existingInstallation) throw new Error("INSTALLATION_SESSION_ALREADY_EXISTS");
+      session = await prisma.authSession.create({
+        data: {
+          userId,
+          deviceId,
+          refreshTokenHash,
+          legacyJtiHash,
+          expiresAt,
+          lastUsedAt: now
+        },
+        select: { id: true }
+      });
+    }
+  } else {
+    session = await prisma.authSession.upsert({
+      where: { userId_deviceId: { userId, deviceId } },
+      create: {
+        userId,
+        deviceId,
+        refreshTokenHash,
+        expiresAt,
+        lastUsedAt: now
+      },
+      update: {
+        // Rotate the session ID on a password-authenticated login so that
+        // bearer access tokens from an earlier sign-in stay revoked.
+        id: "c" + randomBytes(12).toString("hex"),
+        refreshTokenHash,
+        legacyJtiHash: null,
+        expiresAt,
+        lastUsedAt: now,
+        revokedAt: null
+      },
+      select: { id: true }
+    });
+  }
+
   const accessToken = app.jwt.sign(
     { sub: userId, sid: session.id, jti: crypto.randomUUID() },
     { expiresIn: "30d" }
@@ -1458,17 +1505,55 @@ app.post("/v1/auth/login", {
 app.post("/v1/auth/session/upgrade", {
   config: { rateLimit: { max: 2000, timeWindow: "1 minute" } }
 }, async (request, reply) => {
-  // One-time compatibility bridge for accounts upgrading from 0.9.56 or older.
-  // The old access token must still be valid; after this exchange the device
-  // receives a renewable installation session and does not need its password.
+  // Compatibility bridge is only for pre-session JWTs. A modern sid-bearing
+  // token cannot be used to mint extra device sessions; new installations
+  // must complete their own password/approved-device authentication.
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const parsed = upgradeSessionSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_DEVICE_ID" });
+
+  let legacyJti: string | undefined;
+  try {
+    const payload = await app.jwt.verify<{ sub: string; sid?: string; jti?: string }>(
+      (request.headers.authorization ?? "").slice(7)
+    );
+    if (payload.sub !== userId || payload.sid || !payload.jti) {
+      return reply.code(401).send({
+        error: "LEGACY_SESSION_UPGRADE_NOT_ALLOWED",
+        message: "当前登录会话已升级，不能用于创建其他设备会话。"
+      });
+    }
+    legacyJti = payload.jti;
+  } catch {
+    return reply.code(401).send({ error: "INVALID_LEGACY_SESSION" });
+  }
+
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) return reply.code(404).send({ error: "USER_NOT_FOUND" });
-  const authSession = await issueAuthSession(userId, parsed.data.deviceId);
-  return { ...authSession, tokenType: "Bearer", user: publicUser(user) };
+  try {
+    const authSession = await issueAuthSession(
+      userId,
+      parsed.data.deviceId,
+      hashRefreshToken(legacyJti)
+    );
+    return { ...authSession, tokenType: "Bearer", user: publicUser(user) };
+  } catch (error) {
+    if (error instanceof Error &&
+        (error.message === "LEGACY_SESSION_ALREADY_BOUND" ||
+         error.message === "INSTALLATION_SESSION_ALREADY_EXISTS")) {
+      return reply.code(401).send({
+        error: "LEGACY_SESSION_ALREADY_BOUND",
+        message: "旧设备登录凭据已绑定到其他设备或会话，请重新验证账号。"
+      });
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      // Concurrent use of the same legacy jti: retrying from the same device
+      // will find the binding; a different device is rejected on next attempt.
+      return reply.code(409).send({ error: "LEGACY_SESSION_UPGRADE_RACE" });
+    }
+    throw error;
+  }
 });
 
 app.post("/v1/auth/refresh", {
