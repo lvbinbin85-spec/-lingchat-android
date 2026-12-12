@@ -3582,6 +3582,7 @@ private fun AssistantScreen(session: CloudSession, realtimeEvents: kotlinx.corou
     val context = LocalContext.current
     val historyPrefs = remember(session.userId) { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
     val historyKey = "ai_history_" + session.userId
+    val historyClearMarkerKey = "ai_history_cleared_at_" + session.userId
     val draftKey = "ai_draft_" + session.userId
     var draft by remember(session.userId) { mutableStateOf(initialPrompt.ifBlank { historyPrefs.getString(draftKey, "").orEmpty() }) }
     LaunchedEffect(initialPrompt) { if (initialPrompt.isNotBlank()) { draft = initialPrompt; onPromptConsumed() } }
@@ -3620,15 +3621,22 @@ private fun AssistantScreen(session: CloudSession, realtimeEvents: kotlinx.corou
                 val cloud = cloudRequest("/v1/ai/history", session.accessToken)
                 val remote = ensureAiHistoryMessageIds(decodeAiHistory(cloud.optJSONArray("messages")?.toString()))
                 val clearedAt = cloud.optString("clearedAt").takeIf { it.isNotBlank() && it != "null" }
+                val previousMarker = historyPrefs.getString(historyClearMarkerKey, null)
+                val resetOccurred = if (previousMarker == null) {
+                    clearedAt != null
+                } else {
+                    previousMarker != clearedAt.orEmpty()
+                }
                 val remoteIds = remote.mapNotNull { it.id }.toSet()
-                // A cloud clear marker is a durable boundary: never merge older device-only
-                // history back, even when the account has started a new conversation.
-                val localOnly = if (clearedAt != null) {
+                // Import legacy local history only before the cloud account has ever been cleared.
+                // After that, local-only rows are merged only when this device has seen the same clear marker.
+                val localOnly = if (resetOccurred || clearedAt != null && previousMarker == null) {
                     emptyList()
                 } else {
                     local.filter { !it.id.isNullOrBlank() && it.id !in remoteIds && !it.id.startsWith("welcome-") }
                 }
                 messages = (remote + localOnly).takeLast(300).ifEmpty { welcomeMessages }
+                historyPrefs.edit().putString(historyClearMarkerKey, clearedAt.orEmpty()).apply()
                 syncedFingerprints = remote.mapNotNull { item ->
                     item.id?.let { it to aiHistoryFingerprint(item) }
                 }.toMap()
@@ -3647,7 +3655,15 @@ private fun AssistantScreen(session: CloudSession, realtimeEvents: kotlinx.corou
                 runCatching {
                     val cloud = cloudRequest("/v1/ai/history", session.accessToken)
                     val remote = ensureAiHistoryMessageIds(decodeAiHistory(cloud.optJSONArray("messages")?.toString()))
-                    messages = remote.ifEmpty { welcomeMessages }
+                    val clearedAt = cloud.optString("clearedAt").takeIf { it.isNotBlank() && it != "null" }
+                    val previousMarker = historyPrefs.getString(historyClearMarkerKey, null)
+                    val resetOccurred = if (previousMarker == null) clearedAt != null else previousMarker != clearedAt.orEmpty()
+                    val remoteIds = remote.mapNotNull { it.id }.toSet()
+                    val localOnly = if (resetOccurred) emptyList() else messages.filter {
+                        !it.id.isNullOrBlank() && it.id !in remoteIds && !it.id.startsWith("welcome-")
+                    }
+                    messages = (remote + localOnly).takeLast(300).ifEmpty { welcomeMessages }
+                    historyPrefs.edit().putString(historyClearMarkerKey, clearedAt.orEmpty()).apply()
                     syncedFingerprints = remote.mapNotNull { item ->
                         item.id?.let { it to aiHistoryFingerprint(item) }
                     }.toMap()
@@ -3727,7 +3743,8 @@ private fun AssistantScreen(session: CloudSession, realtimeEvents: kotlinx.corou
                 }
                 historySyncMutex.withLock {
                     try {
-                        cloudRequest("/v1/ai/history", session.accessToken, "DELETE")
+                        val cleared = cloudRequest("/v1/ai/history", session.accessToken, "DELETE")
+                        historyPrefs.edit().putString(historyClearMarkerKey, cleared.optString("clearedAt")).apply()
                         syncedFingerprints = emptyMap()
                         messages = welcomeMessages
                         draft = ""
