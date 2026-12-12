@@ -88,6 +88,7 @@ jobs:
           appendFileSync(process.env.GITHUB_ENV, [
             "FIREBASE_SERVICE_ACCOUNT_JSON_BASE64=" + encoded,
             "FIREBASE_MESSAGING_API_BASE_URL=http://127.0.0.1:9090/fcm/projects",
+            "JWT_SECRET=ci-only-secret-with-more-than-thirty-two-characters",
             "RTC_SIGNALING_URL=https://signal.example.test",
             "RTC_SIGNALING_JWT_SECRET=ci-only-secret-for-call-signing-that-exceeds-32-characters",
             ""
