@@ -257,9 +257,32 @@ async function sendFirebaseMessage(account: FirebaseServiceAccount, message: Rec
 }
 
 /**
- * Keep FCM fan-out bounded. A user may have many authorized installations;
- * every token is still attempted, but the API process does not open an
- * unbounded number of outbound requests at once.
+ * Process-wide FCM request gate. The slot is handed directly to the next
+ * waiting sender, so bursts of messages across many users cannot multiply
+ * each fan-out's worker count into an unbounded number of outbound requests.
+ */
+const MAX_CONCURRENT_FCM_SENDS = 20;
+let activeFcmSends = 0;
+const waitingFcmSenders: Array<() => void> = [];
+
+async function withFcmSendSlot<T>(operation: () => Promise<T>): Promise<T> {
+  if (activeFcmSends >= MAX_CONCURRENT_FCM_SENDS) {
+    await new Promise<void>((resolve) => waitingFcmSenders.push(resolve));
+  } else {
+    activeFcmSends += 1;
+  }
+  try {
+    return await operation();
+  } finally {
+    const next = waitingFcmSenders.shift();
+    if (next) next();
+    else activeFcmSends -= 1;
+  }
+}
+
+/**
+ * Keep each fan-out loop bounded too. A user may have many authorized
+ * installations; every token is attempted, without a fixed device-count cap.
  */
 async function forEachWithConcurrency<T>(
   items: readonly T[],
@@ -273,7 +296,9 @@ async function forEachWithConcurrency<T>(
       const currentIndex = nextIndex++;
       if (currentIndex >= items.length) return;
       const item = items[currentIndex];
-      if (item !== undefined) await action(item);
+      if (item !== undefined) {
+        await withFcmSendSlot(() => action(item));
+      }
     }
   }));
 }
