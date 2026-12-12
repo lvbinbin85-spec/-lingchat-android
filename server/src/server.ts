@@ -1169,7 +1169,7 @@ const wsMessageSchema = z.object({
   content: z.string().trim().min(1).max(10000)
 });
 
-function publicUser(user: { id: string; identifier: string; displayName: string; bio: string; gender: string; region: string; profilePublic: boolean; avatarUrl: string | null; createdAt: Date }) {
+function publicUser(user: { id: string; identifier: string; displayName: string; bio: string; gender: string; region: string; profilePublic: boolean; presenceStatus: string; presenceCustomText: string; presenceSymbol: string; avatarUrl: string | null; createdAt: Date }) {
   return {
     id: user.id,
     identifier: user.identifier,
@@ -1178,6 +1178,9 @@ function publicUser(user: { id: string; identifier: string; displayName: string;
     gender: user.gender,
     region: user.region,
     profilePublic: user.profilePublic,
+    presenceStatus: user.presenceStatus,
+    presenceCustomText: user.presenceCustomText,
+    presenceSymbol: user.presenceSymbol,
     avatarUrl: user.avatarUrl,
     createdAt: user.createdAt
   };
@@ -3054,6 +3057,9 @@ const profileUpdateSchema = z.object({
   gender: z.enum(["", "男", "女", "其他"]).optional(),
   region: z.string().trim().max(80).optional(),
   profilePublic: z.boolean().optional(),
+  presenceStatus: z.enum(["在线", "隐身", "忙碌", "离开", "请勿打扰"]).optional(),
+  presenceCustomText: z.string().trim().max(80).optional(),
+  presenceSymbol: z.string().trim().min(1).max(8).optional(),
   avatarUrl: z.string().url().max(2048).nullable().optional()
 }).refine((value) => Object.keys(value).length > 0);
 const friendProfileSchema = z.object({
@@ -3083,13 +3089,30 @@ app.patch("/v1/me", async (request, reply) => {
   const user = await prisma.user.update({
     where: { id: userId },
     data: parsed.data,
-    select: { id: true, identifier: true, displayName: true, bio: true, gender: true, region: true, profilePublic: true, avatarUrl: true, createdAt: true }
+    select: {
+      id: true, identifier: true, displayName: true, bio: true, gender: true, region: true,
+      profilePublic: true, presenceStatus: true, presenceCustomText: true, presenceSymbol: true,
+      avatarUrl: true, createdAt: true
+    }
   });
   if (parsed.data.profilePublic !== undefined) {
     sendRealtimeEvent(userId, {
       type: "user.preferences.updated",
       userId,
       profilePublic: user.profilePublic
+    });
+  }
+  if (
+    parsed.data.presenceStatus !== undefined ||
+    parsed.data.presenceCustomText !== undefined ||
+    parsed.data.presenceSymbol !== undefined
+  ) {
+    sendRealtimeEvent(userId, {
+      type: "user.presence.updated",
+      userId,
+      presenceStatus: user.presenceStatus,
+      presenceCustomText: user.presenceCustomText,
+      presenceSymbol: user.presenceSymbol
     });
   }
   return { user };
