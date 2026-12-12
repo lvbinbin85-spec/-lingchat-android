@@ -123,6 +123,10 @@ jobs:
         run: node scripts/auth-session-validation.mjs
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+      - name: Validate account-wide profile privacy against PostgreSQL
+        run: node scripts/profile-privacy-validation.mjs
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
       - name: Validate account-wide AI history against PostgreSQL
         run: node scripts/ai-history-validation.mjs
         env:
