@@ -1429,6 +1429,23 @@ private fun XiaXiaoJiApp() {
                                     }
                                 }
                             },
+                            onToggleMute = { id ->
+                                scope.launch {
+                                    val shouldMute = id !in mutedConversationIds
+                                    try {
+                                        cloudRequest(
+                                            "/v1/conversations/$id/preferences",
+                                            signedIn.accessToken,
+                                            "PATCH",
+                                            JSONObject().put("isMuted", shouldMute)
+                                        )
+                                        mutedConversationIds = if (shouldMute) mutedConversationIds + id else mutedConversationIds - id
+                                        syncMessage = if (shouldMute) "已开启免打扰，同账号设备同步生效" else "已关闭免打扰，同账号设备同步生效"
+                                    } catch (error: Exception) {
+                                        syncMessage = error.message ?: "免打扰设置同步失败，请重试"
+                                    }
+                                }
+                            },
                             onMarkUnread = { id ->
                                 scope.launch {
                                     try {
@@ -2316,6 +2333,7 @@ private fun MessagesScreen(
     pinnedConversationIds: Set<String>,
     mutedConversationIds: Set<String>,
     onTogglePin: (String) -> Unit,
+    onToggleMute: (String) -> Unit,
     onMarkUnread: (String) -> Unit,
     onHideConversation: (Conversation) -> Unit,
     onDeleteConversation: (Conversation, (Boolean) -> Unit) -> Unit,
@@ -2362,6 +2380,7 @@ private fun MessagesScreen(
                     isMuted = conversation.id in mutedConversationIds,
                     accessToken = session.accessToken,
                     onTogglePin = { onTogglePin(conversation.id) },
+                    onToggleMute = { onToggleMute(conversation.id) },
                     onMarkUnread = { onMarkUnread(conversation.id) },
                     onHideConversation = { onHideConversation(conversation) },
                     onDeleteConversation = { onComplete -> onDeleteConversation(conversation, onComplete) },
@@ -2545,6 +2564,7 @@ private fun ConversationRow(
     isMuted: Boolean,
     accessToken: String,
     onTogglePin: () -> Unit,
+    onToggleMute: () -> Unit,
     onMarkUnread: () -> Unit,
     onHideConversation: () -> Unit,
     onDeleteConversation: ((Boolean) -> Unit) -> Unit,
@@ -2648,6 +2668,11 @@ private fun ConversationRow(
                     DropdownMenuItem(
                         text = { Text(if (isPinned) "取消置顶" else "置顶聊天", color = Color(0xFFE8E8E8), fontSize = 14.sp) },
                         onClick = { menuExpanded = false; onTogglePin() },
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (isMuted) "关闭消息免打扰" else "开启消息免打扰", color = Color(0xFFE8E8E8), fontSize = 14.sp) },
+                        onClick = { menuExpanded = false; onToggleMute() },
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
                     )
                     DropdownMenuItem(
