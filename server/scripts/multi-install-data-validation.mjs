@@ -144,10 +144,10 @@ async function main() {
     token: secondInstall.accessToken,
     body: {}
   });
-  const messagesFromFirstInstall = await api(`/v1/conversations/${conversationId}/messages`, {
-    token: firstInstall.accessToken
+  const messagesFromSender = await api(`/v1/conversations/${conversationId}/messages`, {
+    token: friend.accessToken
   });
-  const sharedReadReceipt = messagesFromFirstInstall.messages.find((message) => message.content === inboundMessageContent);
+  const sharedReadReceipt = messagesFromSender.messages.find((message) => message.content === inboundMessageContent);
   assert.equal(sharedReadReceipt?.readByCount, 1, "Read status must belong to the cloud account, not one phone");
   assert.equal(sharedReadReceipt?.readRecipientCount, 1);
 
