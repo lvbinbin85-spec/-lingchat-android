@@ -1248,7 +1248,8 @@ async function authenticate(request: FastifyRequest, reply: FastifyReply): Promi
           id: payload.sid,
           userId: payload.sub,
           revokedAt: null,
-          expiresAt: { gt: new Date() }
+          expiresAt: { gt: new Date() },
+          absoluteExpiresAt: { gt: new Date() }
         },
         select: { id: true }
       });
@@ -1269,7 +1270,7 @@ function activePushDeviceWhere(userId: string) {
     userId,
     OR: [
       { authSessionId: null },
-      { authSession: { is: { revokedAt: null, expiresAt: { gt: new Date() } } } }
+      { authSession: { is: { revokedAt: null, expiresAt: { gt: new Date() }, absoluteExpiresAt: { gt: new Date() } } } }
     ]
   };
 }
@@ -3230,7 +3231,8 @@ app.get("/v1/realtime", {
             id: payload.sid,
             userId: payload.sub,
             revokedAt: null,
-            expiresAt: { gt: new Date() }
+            expiresAt: { gt: new Date() },
+            absoluteExpiresAt: { gt: new Date() }
           },
           select: { id: true }
         });
@@ -3285,7 +3287,8 @@ app.get("/v1/realtime", {
           id: sessionId,
           userId,
           revokedAt: null,
-          expiresAt: { gt: new Date() }
+          expiresAt: { gt: new Date() },
+          absoluteExpiresAt: { gt: new Date() }
         },
         select: { id: true }
       }).then((session) => {
