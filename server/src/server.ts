@@ -2173,6 +2173,84 @@ app.post("/v1/conversations/:conversationId/unread", async (request, reply) => {
   return { conversationId, markedUnread: true, unreadCount: Math.max(unreadCount, 1) };
 });
 
+app.patch("/v1/conversations/:conversationId/preferences", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const conversationId = (request.params as { conversationId: string }).conversationId;
+  const parsed = conversationPreferencesSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_PREFERENCES" });
+
+  const member = await prisma.conversationMember.findUnique({
+    where: { conversationId_userId: { conversationId, userId } },
+    select: { id: true }
+  });
+  if (!member) return reply.code(404).send({ error: "CONVERSATION_NOT_FOUND" });
+
+  const preferences = await prisma.$transaction(async (tx) => {
+    const updated = await tx.conversationMember.update({
+      where: { conversationId_userId: { conversationId, userId } },
+      data: parsed.data,
+      select: { isPinned: true, isMuted: true }
+    });
+    await tx.user.updateMany({
+      where: { id: userId, conversationPreferencesMigratedAt: null },
+      data: { conversationPreferencesMigratedAt: new Date() }
+    });
+    return updated;
+  });
+
+  sendRealtimeEvent(userId, {
+    type: "conversation.preferences.updated",
+    conversationId,
+    userId
+  });
+  return { conversationId, preferences };
+});
+
+app.post("/v1/conversations/preferences/migrate", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = migrateConversationPreferencesSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_PREFERENCES_MIGRATION" });
+
+  const pinnedIds = [...new Set(parsed.data.pinnedConversationIds)];
+  const mutedIds = [...new Set(parsed.data.mutedConversationIds)];
+  if (pinnedIds.length === 0 && mutedIds.length === 0) {
+    return { migrated: false, reason: "NO_LEGACY_PREFERENCES" };
+  }
+
+  const migrated = await prisma.$transaction(async (tx) => {
+    const claim = await tx.user.updateMany({
+      where: { id: userId, conversationPreferencesMigratedAt: null },
+      data: { conversationPreferencesMigratedAt: new Date() }
+    });
+    if (claim.count !== 1) return false;
+
+    if (pinnedIds.length > 0) {
+      await tx.conversationMember.updateMany({
+        where: { userId, conversationId: { in: pinnedIds } },
+        data: { isPinned: true }
+      });
+    }
+    if (mutedIds.length > 0) {
+      await tx.conversationMember.updateMany({
+        where: { userId, conversationId: { in: mutedIds } },
+        data: { isMuted: true }
+      });
+    }
+    return true;
+  });
+
+  if (migrated) {
+    sendRealtimeEvent(userId, {
+      type: "conversation.preferences.updated",
+      userId,
+      migrated: true
+    });
+  }
+  return { migrated };
+});
+
 app.post("/v1/conversations/:conversationId/hide", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
@@ -3358,6 +3436,14 @@ const favoriteSchema = z.object({
   kind: z.enum(["MESSAGE", "MOMENT", "TEXT", "IMAGE", "FILE"]),
   content: z.string().trim().min(1).max(10000),
   sourceId: z.string().max(128).optional()
+});
+const conversationPreferencesSchema = z.object({
+  isPinned: z.boolean().optional(),
+  isMuted: z.boolean().optional()
+}).refine((value) => Object.keys(value).length > 0);
+const migrateConversationPreferencesSchema = z.object({
+  pinnedConversationIds: z.array(z.string().cuid()).max(5000).default([]),
+  mutedConversationIds: z.array(z.string().cuid()).max(5000).default([])
 });
 const groupUpdateSchema = z.object({
   title: z.string().trim().min(1).max(80).optional(),
