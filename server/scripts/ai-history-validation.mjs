@@ -112,7 +112,7 @@ async function main() {
   const videoJobId = "ai-history-video-" + randomUUID();
   try {
     await db.query(
-      'INSERT INTO "VideoGenerationJob" ("id", "userId", "providerTaskId", "prompt", "modelName", "modelVersion", "duration", "aspectRatio", "resolution", "status", "videoObjectKey") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
+      'INSERT INTO "VideoGenerationJob" ("id", "userId", "providerTaskId", "prompt", "modelName", "modelVersion", "duration", "aspectRatio", "resolution", "status", "videoObjectKey", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())',
       [videoJobId, account.user.id, "provider-" + randomUUID(), "测试视频任务", "ci-model", "2.5", 5, "16:9", "720P", "DONE", "users/" + account.user.id + "/generated/task.mp4"]
     );
   } finally {
