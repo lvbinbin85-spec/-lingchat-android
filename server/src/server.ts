@@ -1188,7 +1188,19 @@ const wsMessageSchema = z.object({
   content: z.string().trim().min(1).max(10000)
 });
 
-function publicUser(user: { id: string; identifier: string; displayName: string; bio: string; gender: string; region: string; avatarUrl: string | null; createdAt: Date }) {
+function publicUser(user: {
+  id: string;
+  identifier: string;
+  displayName: string;
+  bio: string;
+  gender: string;
+  region: string;
+  avatarUrl: string | null;
+  presenceStatus?: string;
+  customPresenceText?: string;
+  presenceSymbol?: string;
+  createdAt: Date;
+}) {
   return {
     id: user.id,
     identifier: user.identifier,
@@ -1197,6 +1209,9 @@ function publicUser(user: { id: string; identifier: string; displayName: string;
     gender: user.gender,
     region: user.region,
     avatarUrl: user.avatarUrl,
+    presenceStatus: user.presenceStatus ?? "在线",
+    customPresenceText: user.customPresenceText ?? "",
+    presenceSymbol: user.presenceSymbol ?? "●",
     createdAt: user.createdAt
   };
 }
@@ -1661,6 +1676,44 @@ app.get("/v1/me", async (request, reply) => {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) return reply.code(404).send({ error: "USER_NOT_FOUND" });
   return { user: publicUser(user) };
+});
+
+app.patch("/v1/me/presence", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = presenceUpdateSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_PRESENCE", details: parsed.error.flatten() });
+
+  const { migrateLegacy, ...presence } = parsed.data;
+  const user = await prisma.$transaction(async (tx) => {
+    if (migrateLegacy) {
+      const claimed = await tx.user.updateMany({
+        where: { id: userId, presenceMigratedAt: null },
+        data: { presenceMigratedAt: new Date() }
+      });
+      if (claimed.count === 1) {
+        return tx.user.update({ where: { id: userId }, data: presence });
+      }
+      return tx.user.findUnique({ where: { id: userId } });
+    }
+    return tx.user.update({
+      where: { id: userId },
+      data: { ...presence, presenceMigratedAt: new Date() }
+    });
+  });
+  if (!user) return reply.code(404).send({ error: "USER_NOT_FOUND" });
+
+  const publicPresence = {
+    presenceStatus: user.presenceStatus,
+    customPresenceText: user.customPresenceText,
+    presenceSymbol: user.presenceSymbol
+  };
+  sendRealtimeEvent(userId, {
+    type: "presence.updated",
+    userId,
+    ...publicPresence
+  });
+  return { presence: publicPresence };
 });
 
 app.post("/v1/push/devices", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (request, reply) => {
@@ -3423,6 +3476,12 @@ app.get("/v1/realtime", {
 });
 
 
+const presenceUpdateSchema = z.object({
+  presenceStatus: z.enum(["在线", "隐身", "忙碌", "离开", "请勿打扰", "自定义状态"]),
+  customPresenceText: z.string().trim().max(20).default(""),
+  presenceSymbol: z.enum(["●", "◉", "◇", "◆", "○"]).default("●"),
+  migrateLegacy: z.boolean().default(false)
+}).refine((value) => value.presenceStatus !== "自定义状态" || value.customPresenceText.length > 0);
 const profileUpdateSchema = z.object({
   displayName: z.string().trim().min(1).max(32).optional(),
   bio: z.string().trim().max(300).optional(),
