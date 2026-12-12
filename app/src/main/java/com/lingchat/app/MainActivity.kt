@@ -569,6 +569,7 @@ private fun XiaXiaoJiApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
     var activeAccount by remember { mutableStateOf(loadCloudSession(prefs)) }
+    var sessionBootstrapComplete by remember { mutableStateOf(activeAccount == null) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
     var aiPrefill by remember { mutableStateOf("") }
     var openAddFriendOnContacts by remember { mutableStateOf(false) }
@@ -608,8 +609,43 @@ private fun XiaXiaoJiApp() {
                 migrateLegacyDataOnce(prefs, prefix)
                 saveCloudSession(prefs, session)
                 activeAccount = session
+                sessionBootstrapComplete = true
+                PushNotifications.scheduleAutomaticDeviceMaintenance(context)
             }
         )
+        return
+    }
+
+    // Restore or upgrade this installation's session before loading any
+    // authenticated feature screen. Transient network failures do not discard
+    // a still-valid local session; background WorkManager will retry.
+    LaunchedEffect(signedIn.userId) {
+        val cachedUserId = signedIn.userId
+        when (withContext(Dispatchers.IO) { CloudSessionVault.refreshSession(context) }) {
+            SessionRefreshResult.SUCCESS -> {
+                CloudSessionVault.readSession(context)?.let { restored ->
+                    if (restored.userId == cachedUserId) activeAccount = restored
+                }
+            }
+            SessionRefreshResult.UNAUTHORIZED -> {
+                clearCloudSession(prefs)
+                activeAccount = null
+            }
+            SessionRefreshResult.TRANSIENT_FAILURE,
+            SessionRefreshResult.NO_SESSION -> Unit
+        }
+        sessionBootstrapComplete = true
+        PushNotifications.scheduleAutomaticDeviceMaintenance(context)
+    }
+
+    if (!sessionBootstrapComplete) {
+        Box(Modifier.fillMaxSize().background(AppBg), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = Green)
+                Spacer(Modifier.height(12.dp))
+                Text("正在安全恢复登录状态…", color = Sub, fontSize = 13.sp)
+            }
+        }
         return
     }
 
@@ -623,6 +659,22 @@ private fun XiaXiaoJiApp() {
             prefs.edit().putBoolean("push_notification_permission_prompted", true).commit()
             delay(900)
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(signedIn.userId) {
+        PushNotifications.scheduleAutomaticDeviceMaintenance(context)
+        // WorkManager can rotate this installation's token while the app stays
+        // open. Re-read the vault periodically so REST and WebSocket requests
+        // always adopt the latest access token without manual sign-in.
+        while (true) {
+            delay(60L * 60L * 1000L)
+            val latest = withContext(Dispatchers.IO) { CloudSessionVault.readSession(context) }
+            if (latest != null && latest.userId == signedIn.userId &&
+                latest.accessToken != activeAccount?.accessToken
+            ) {
+                activeAccount = latest
+            }
         }
     }
 
@@ -1096,8 +1148,12 @@ private fun XiaXiaoJiApp() {
         }
         fun registerPushDevice() {
             if (pushRegistrationInFlight || disposed) return
+            val latestSession = CloudSessionVault.readSession(context)
+                ?.takeIf { it.userId == signedIn.userId }
+                ?: signedIn
+            if (latestSession.accessToken != activeAccount?.accessToken) activeAccount = latestSession
             pushRegistrationInFlight = true
-            PushNotifications.registerCurrentToken(context, signedIn.accessToken) { registered, detail ->
+            PushNotifications.registerCurrentToken(context, latestSession.accessToken) { registered, detail ->
                 pushRegistrationInFlight = false
                 // The registration retry is durable and automatic. Only expose a
                 // quiet sync hint for permanent configuration errors; never ask
@@ -1322,7 +1378,10 @@ private fun XiaXiaoJiApp() {
             avatarUrl = signedIn.avatarUrl,
             accessToken = signedIn.accessToken,
             onLogout = {
-                PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
+                scope.launch(Dispatchers.IO) {
+                    CloudSessionVault.revokeSession(context, signedIn)
+                }
+                PushNotifications.cancelAutomaticDeviceMaintenance(context)
                 clearCloudSession(prefs)
                 activeAccount = null
             },
@@ -1484,7 +1543,10 @@ private fun XiaXiaoJiApp() {
                             avatarUrl = signedIn.avatarUrl,
                             accessToken = signedIn.accessToken,
                             onLogout = {
-                                PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
+                                scope.launch(Dispatchers.IO) {
+                                    CloudSessionVault.revokeSession(context, signedIn)
+                                }
+                                PushNotifications.cancelAutomaticDeviceMaintenance(context)
                                 clearCloudSession(prefs)
                                 activeAccount = null
                             },
@@ -1774,9 +1836,8 @@ internal object CloudSessionVault {
         }
     }
 
-    fun revokeSession(context: Context) {
+    fun revokeSession(context: Context, session: CloudSession) {
         synchronized(refreshLock) {
-            val session = readSession(context) ?: return
             if (session.refreshToken.isBlank() || session.sessionId.isBlank() || session.deviceId.isBlank()) return
             val prefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
             val fcmToken = prefs.getString("fcm_device_token", null)
@@ -1957,7 +2018,10 @@ private suspend fun requestCloudAuth(path: String, payload: JSONObject): CloudSe
                 displayName = user.getString("displayName"),
                 accessToken = response.getString("accessToken"),
                 bio = user.optString("bio"),
-                avatarUrl = user.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
+                avatarUrl = user.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" },
+                refreshToken = response.optString("refreshToken"),
+                sessionId = response.optString("sessionId"),
+                deviceId = response.optString("deviceId")
             )
         } finally {
             connection.disconnect()
@@ -1966,6 +2030,7 @@ private suspend fun requestCloudAuth(path: String, payload: JSONObject): CloudSe
 
 @Composable
 private fun AuthScreen(onLogin: (CloudSession) -> Unit) {
+    val context = LocalContext.current
     var registerMode by remember { mutableStateOf(false) }
     var identifier by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
@@ -2042,9 +2107,11 @@ private fun AuthScreen(onLogin: (CloudSession) -> Unit) {
                             error = ""
                             scope.launch {
                                 try {
+                                    val authPrefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
                                     val payload = JSONObject()
                                         .put("identifier", id)
                                         .put("password", password)
+                                        .put("deviceId", CloudSessionVault.getOrCreateInstallationId(authPrefs))
                                     if (registerMode) payload.put("displayName", displayName.trim())
                                     val session = requestCloudAuth(
                                         if (registerMode) "/v1/auth/register" else "/v1/auth/login",
