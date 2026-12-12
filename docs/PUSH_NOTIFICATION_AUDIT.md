@@ -19,6 +19,7 @@
 ## 候选长期会话（0.9.57 / PR #27）
 
 - AuthSession 记录每个安装实例的独立 refresh session，唯一键为 userId + deviceId，没有用户设备数上限。
+- PushDevice 增加 deviceId 绑定，唯一键为 userId + deviceId；新版本登记必须携带当前 sid 对应的 deviceId。旧 Token 轮换只替换当前安装记录，单设备退出只删除该 deviceId 的 Token。
 - 登录后返回 30 天 access JWT 与高熵 refresh token；数据库只存 refresh token 哈希。
 - 每次 refresh 轮换 refresh token，滚动有效期为 365 天；访问 JWT 包含 session ID，撤销会话后新 REST 请求和 WebSocket 握手会拒绝该令牌。
 - WorkManager 每日自动续期当前设备会话并 upsert 当前 FCM Token，初次运行按安装实例加入 0–4 小时随机抖动；暂时性失败退避重试。
