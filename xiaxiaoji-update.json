@@ -1,12 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.53",
-  "versionCode": 72,
-  "apkSizeBytes": 171811121,
+  "versionName": "0.9.54",
+  "versionCode": 73,
+  "apkSizeBytes": 171827509,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-11T19:50:02Z",
-  "notes": "- 修复点对点视频通话本机预览 TextureView 可能未参与最终画面合成的问题：保持本机预览层持续可见，绑定摄像头轨道后主动请求刷新并补充 Surface/EGL 诊断。\n- 聊天图片与视频缩略图按原始媒体宽高比自适应显示，不再使用固定比例拉伸或裁切视频封面。\n- 图片和视频点击后使用全屏查看器；图片完整适配屏幕，视频按媒体宽高与旋转信息适配画面。\n- 增加保存原始图片/视频到系统相册功能，使用原始下载文件，不保存压缩后的聊天缩略图。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.53-72/xiaxiaoji-release.apk",
-  "sha256": "693cac212b055ebbcc62a871535c0fba9e8f38c0c1f50bf9962911d211e9f7e0",
+  "releasedAt": "2026-12-12T03:04:27Z",
+  "notes": "- 使用 Android Keystore AES-GCM 加密保存登录 Token 与会话资料；首次升级自动迁移旧版明文登录状态并清除旧明文键。\n- FCM 设备登记、Token 轮换、来电校验及消息通知统一从加密会话读取账号信息，避免会话加密后后台推送失效；没有有效会话时不显示旧账号消息推送。\n- 图片按 EXIF 方向正确旋转/翻转，提升全屏解码尺寸，支持双指缩放、拖动和双击缩放。\n- 图片/视频全屏查看、按原始比例适配并保存原始文件到系统相册。\n- 修复本机 TextureView 预览保持可合成、绑定本机视频轨道后主动刷新 EGL 表面的处理。\n- 修复正式发布工作流浅克隆下 git diff 缺少 push before commit 的问题；版本号必须高于最新正式 Release 才允许发布。\n\n# 夏小集更新日志",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.54-73/xiaxiaoji-release.apk",
+  "sha256": "d6077d56e8aefab7d6a0adde72fcc184accad894c3463203a9eda824d28c780c",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
