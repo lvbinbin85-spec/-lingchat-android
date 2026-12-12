@@ -818,6 +818,34 @@ private fun XiaXiaoJiApp() {
     var presenceStatus by remember(storagePrefix) { mutableStateOf(prefs.getString(storagePrefix + "_presence_status", "在线") ?: "在线") }
     var customPresenceText by remember(storagePrefix) { mutableStateOf(prefs.getString(storagePrefix + "_presence_custom", "").orEmpty()) }
     var presenceSymbol by remember(storagePrefix) { mutableStateOf(prefs.getString(storagePrefix + "_presence_symbol", "●") ?: "●") }
+    LaunchedEffect(signedIn.userId) {
+        val migratedKey = storagePrefix + "_presence_migrated"
+        try {
+            if (!prefs.getBoolean(migratedKey, false)) {
+                val migration = JSONObject()
+                    .put("presenceStatus", presenceStatus)
+                    .put("customPresenceText", customPresenceText)
+                    .put("presenceSymbol", presenceSymbol)
+                    .put("migrateLegacy", true)
+                cloudRequest("/v1/me/presence", signedIn.accessToken, "PATCH", migration)
+                prefs.edit().putBoolean(migratedKey, true).apply()
+            }
+            val profile = cloudRequest("/v1/me", signedIn.accessToken).optJSONObject("user")
+            if (profile != null) {
+                presenceStatus = profile.optString("presenceStatus", "在线")
+                customPresenceText = profile.optString("customPresenceText", "")
+                presenceSymbol = profile.optString("presenceSymbol", "●")
+                prefs.edit()
+                    .putString(storagePrefix + "_presence_status", presenceStatus)
+                    .putString(storagePrefix + "_presence_custom", customPresenceText)
+                    .putString(storagePrefix + "_presence_symbol", presenceSymbol)
+                    .putBoolean(migratedKey, true)
+                    .apply()
+            }
+        } catch (_: Exception) {
+            // Keep local cache during temporary offline periods; retry next launch.
+        }
+    }
     LaunchedEffect(presenceStatus, customPresenceText, presenceSymbol, storagePrefix) {
         withContext(kotlinx.coroutines.Dispatchers.IO) {
             prefs.edit()
@@ -841,6 +869,18 @@ private fun XiaXiaoJiApp() {
         realtimeEvents.collect { raw ->
             val event = runCatching { JSONObject(raw) }.getOrNull() ?: return@collect
             when (event.optString("type")) {
+                "presence.updated" -> {
+                    if (event.optString("userId") == signedIn.userId) {
+                        presenceStatus = event.optString("presenceStatus", presenceStatus)
+                        customPresenceText = event.optString("customPresenceText", customPresenceText)
+                        presenceSymbol = event.optString("presenceSymbol", presenceSymbol)
+                        prefs.edit()
+                            .putString(storagePrefix + "_presence_status", presenceStatus)
+                            .putString(storagePrefix + "_presence_custom", customPresenceText)
+                            .putString(storagePrefix + "_presence_symbol", presenceSymbol)
+                            .apply()
+                    }
+                }
                 "conversation.deleted" -> {
                     val conversationId = event.optString("conversationId")
                     if (conversationId.isNotBlank() && event.optString("userId") == signedIn.userId) {
@@ -1548,9 +1588,26 @@ private fun XiaXiaoJiApp() {
                             customPresenceText = customPresenceText,
                             presenceSymbol = presenceSymbol,
                             onPresenceChange = { status, customText, symbol ->
-                                presenceStatus = status
-                                customPresenceText = customText
-                                presenceSymbol = symbol
+                                scope.launch {
+                                    try {
+                                        cloudRequest(
+                                            "/v1/me/presence",
+                                            signedIn.accessToken,
+                                            "PATCH",
+                                            JSONObject()
+                                                .put("presenceStatus", status)
+                                                .put("customPresenceText", customText)
+                                                .put("presenceSymbol", symbol)
+                                        )
+                                        presenceStatus = status
+                                        customPresenceText = customText
+                                        presenceSymbol = symbol
+                                        prefs.edit().putBoolean(storagePrefix + "_presence_migrated", true).apply()
+                                        syncMessage = "在线状态已同步到账号"
+                                    } catch (e: Exception) {
+                                        syncMessage = e.message ?: "在线状态保存失败，请重试"
+                                    }
+                                }
                             },
                             notice = syncMessage
                         )
