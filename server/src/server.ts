@@ -1549,7 +1549,7 @@ app.post("/v1/auth/refresh", {
   };
 });
 
-app.post("/v1/auth/session/upgrade", async (request, reply) => {
+app.post("/v1/auth/session/upgrade", { config: { rateLimit: { max: 5, timeWindow: "1 minute" } } }, async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const parsed = sessionUpgradeSchema.safeParse(request.body ?? {});
