@@ -834,6 +834,23 @@ private fun XiaXiaoJiApp() {
                         syncMessage = "聊天已在其他设备删除"
                     }
                 }
+                "conversation.preferences.updated" -> {
+                    if (event.optString("userId") == signedIn.userId) {
+                        val conversationId = event.optString("conversationId")
+                        if (conversationId.isNotBlank()) {
+                            pinnedConversationIds = if (event.optBoolean("isPinned")) {
+                                pinnedConversationIds + conversationId
+                            } else {
+                                pinnedConversationIds - conversationId
+                            }
+                            mutedConversationIds = if (event.optBoolean("isMuted")) {
+                                mutedConversationIds + conversationId
+                            } else {
+                                mutedConversationIds - conversationId
+                            }
+                        }
+                    }
+                }
                 "message.created", "message.hidden", "message.recalled" -> {
                     conversationRefreshSignal += 1
                 }
@@ -927,9 +944,14 @@ private fun XiaXiaoJiApp() {
         try {
             val result = cloudRequest("/v1/conversations", signedIn.accessToken)
             val arr = result.optJSONArray("conversations") ?: JSONArray()
+            val refreshedPinned = mutableSetOf<String>()
+            val refreshedMuted = mutableSetOf<String>()
             val refreshed = buildList {
                 for (i in 0 until arr.length()) {
                     val item = arr.getJSONObject(i)
+                    val conversationId = item.optString("id")
+                    if (conversationId.isNotBlank() && item.optBoolean("isPinned")) refreshedPinned += conversationId
+                    if (conversationId.isNotBlank() && item.optBoolean("isMuted")) refreshedMuted += conversationId
                     val members = item.optJSONArray("members") ?: JSONArray()
                     var title = item.optString("title", "群聊")
                     var avatarUrl: String? = null
@@ -968,8 +990,10 @@ private fun XiaXiaoJiApp() {
             if (rejoinedConversationIds.isNotEmpty()) {
                 deletedConversationIds = deletedConversationIds - rejoinedConversationIds
             }
-            // The authenticated server membership list is authoritative.
+            // The authenticated server membership list and account-level preferences are authoritative.
             conversations = refreshed
+            pinnedConversationIds = refreshedPinned
+            mutedConversationIds = refreshedMuted
             syncMessage = if (conversations.isEmpty()) "云端已连接 · 暂无会话，请到通讯录添加朋友" else "实时消息已连接"
         } catch (e: Exception) {
             syncMessage = e.message ?: "云端同步暂不可用"
@@ -1369,7 +1393,23 @@ private fun XiaXiaoJiApp() {
                             conversations = conversations.sortedByDescending { it.id in pinnedConversationIds },
                             pinnedConversationIds = pinnedConversationIds,
                             mutedConversationIds = mutedConversationIds,
-                            onTogglePin = { id -> pinnedConversationIds = if (id in pinnedConversationIds) pinnedConversationIds - id else pinnedConversationIds + id },
+                            onTogglePin = { id ->
+                                scope.launch {
+                                    val shouldPin = id !in pinnedConversationIds
+                                    try {
+                                        cloudRequest(
+                                            "/v1/conversations/$id/preferences",
+                                            signedIn.accessToken,
+                                            "PATCH",
+                                            JSONObject().put("isPinned", shouldPin)
+                                        )
+                                        pinnedConversationIds = if (shouldPin) pinnedConversationIds + id else pinnedConversationIds - id
+                                        syncMessage = if (shouldPin) "已置顶，同账号设备同步生效" else "已取消置顶，同账号设备同步生效"
+                                    } catch (error: Exception) {
+                                        syncMessage = error.message ?: "置顶设置同步失败，请重试"
+                                    }
+                                }
+                            },
                             onMarkUnread = { id ->
                                 scope.launch {
                                     try {
