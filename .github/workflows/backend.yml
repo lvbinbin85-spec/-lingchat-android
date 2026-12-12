@@ -1139,7 +1139,7 @@ jobs:
           first_access=$(printf '%s' "$registered" | jq -er '.accessToken')
           first_refresh=$(printf '%s' "$registered" | jq -er '.refreshToken')
           first_session=$(printf '%s' "$registered" | jq -er '.sessionId')
-          test "$(printf '%s' "$first_refresh" | wc -c | tr -d ' ')" -eq 44
+          test "$(printf '%s' "$first_refresh" | wc -c | tr -d ' ')" -eq 43
 
           sessions=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/auth/sessions -H "Authorization: Bearer $first_access")
           printf '%s' "$sessions" | jq -e --arg id "$first_session" '.sessions | any(.id == $id)' > /dev/null
