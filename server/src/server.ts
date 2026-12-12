@@ -1635,7 +1635,9 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 2000, timeWindow: "1 
         // other installation rows are never removed by this operation.
         await tx.pushDevice.deleteMany({
           where: {
-            userId,
+            // Installation IDs are app-instance scoped, not account scoped.
+            // If the user switches accounts on this same phone, remove the
+            // previous account's old FCM token before assigning the new one.
             deviceId: parsed.data.deviceId,
             token: { not: parsed.data.token }
           }
