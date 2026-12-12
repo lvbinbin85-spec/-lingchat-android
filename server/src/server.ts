@@ -48,6 +48,15 @@ const configuredRateLimitMax = Number.parseInt(process.env.API_GLOBAL_RATE_LIMIT
 const globalRateLimitMax = Number.isFinite(configuredRateLimitMax)
   ? Math.min(10000, Math.max(1, configuredRateLimitMax))
   : 120;
+// Authentication route defaults remain strict in production. CI may raise these
+// bounded limits because integration suites create several isolated test users
+// against one loopback IP within a single rate-limit window.
+function authRouteRateLimit(name: string, fallback: number): number {
+  const configured = Number.parseInt(process.env[name] ?? String(fallback), 10);
+  return Number.isFinite(configured) ? Math.min(100, Math.max(1, configured)) : fallback;
+}
+const authRegisterRateLimitMax = authRouteRateLimit("AUTH_REGISTER_RATE_LIMIT_MAX", 5);
+const authLoginRateLimitMax = authRouteRateLimit("AUTH_LOGIN_RATE_LIMIT_MAX", 10);
 const app = Fastify({
   logger: true,
   bodyLimit: 1024 * 1024,
@@ -1433,7 +1442,7 @@ app.get("/v1/app/update-manifest", {
 });
 
 app.post("/v1/auth/register", {
-  config: { rateLimit: { max: 5, timeWindow: "1 minute" } }
+  config: { rateLimit: { max: authRegisterRateLimitMax, timeWindow: "1 minute" } }
 }, async (request, reply) => {
   const parsed = registerSchema.safeParse(request.body);
   if (!parsed.success) {
@@ -1468,7 +1477,7 @@ app.post("/v1/auth/register", {
 });
 
 app.post("/v1/auth/login", {
-  config: { rateLimit: { max: 10, timeWindow: "1 minute" } }
+  config: { rateLimit: { max: authLoginRateLimitMax, timeWindow: "1 minute" } }
 }, async (request, reply) => {
   const parsed = loginSchema.safeParse(request.body);
   if (!parsed.success) {
