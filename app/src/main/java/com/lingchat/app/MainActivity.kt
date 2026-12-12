@@ -853,7 +853,7 @@ private fun XiaXiaoJiApp() {
                         syncMessage = "聊天已在其他设备删除"
                     }
                 }
-                "message.created", "message.hidden", "message.recalled" -> {
+                "message.created", "message.hidden", "message.recalled", "conversation.preferences.updated" -> {
                     conversationRefreshSignal += 1
                 }
                 "conversation.read" -> {
@@ -944,12 +944,41 @@ private fun XiaXiaoJiApp() {
 
     suspend fun refreshCloudConversations() {
         try {
+            val preferencesMigrationKey = storagePrefix + "_conversation_preferences_migrated"
+            if (!prefs.getBoolean(preferencesMigrationKey, false)) {
+                val legacyPinned = prefs.getStringSet(storagePrefix + "_pinned_conversations", emptySet()).orEmpty()
+                val legacyMuted = prefs.getStringSet(storagePrefix + "_muted_conversations", emptySet()).orEmpty()
+                if (legacyPinned.isNotEmpty() || legacyMuted.isNotEmpty()) {
+                    val migrationPayload = JSONObject()
+                        .put("pinnedConversationIds", JSONArray().also { array -> legacyPinned.forEach(array::put) })
+                        .put("mutedConversationIds", JSONArray().also { array -> legacyMuted.forEach(array::put) })
+                    runCatching {
+                        cloudRequest(
+                            "/v1/conversations/preferences/migrate",
+                            signedIn.accessToken,
+                            "POST",
+                            migrationPayload
+                        )
+                    }.onSuccess {
+                        prefs.edit().putBoolean(preferencesMigrationKey, true).apply()
+                    }
+                }
+            }
+
             val result = cloudRequest("/v1/conversations", signedIn.accessToken)
             val arr = result.optJSONArray("conversations") ?: JSONArray()
+            val refreshedPinned = mutableSetOf<String>()
+            val refreshedMuted = mutableSetOf<String>()
             val refreshed = buildList {
                 for (i in 0 until arr.length()) {
                     val item = arr.getJSONObject(i)
+                    val conversationId = item.getString("id")
                     val members = item.optJSONArray("members") ?: JSONArray()
+                    val currentMember = (0 until members.length())
+                        .mapNotNull { members.optJSONObject(it) }
+                        .firstOrNull { it.optString("userId") == signedIn.userId }
+                    if (currentMember?.optBoolean("isPinned") == true) refreshedPinned.add(conversationId)
+                    if (currentMember?.optBoolean("isMuted") == true) refreshedMuted.add(conversationId)
                     var title = item.optString("title", "群聊")
                     var avatarUrl: String? = null
                     if (!item.optBoolean("isGroup")) {
@@ -970,7 +999,7 @@ private fun XiaXiaoJiApp() {
                         ?: item.optString("updatedAt").takeIf { it.isNotBlank() && it != "null" }
                     add(
                         Conversation(
-                            item.getString("id"),
+                            conversationId,
                             title,
                             preview,
                             formatConversationTime(timestamp),
@@ -987,8 +1016,10 @@ private fun XiaXiaoJiApp() {
             if (rejoinedConversationIds.isNotEmpty()) {
                 deletedConversationIds = deletedConversationIds - rejoinedConversationIds
             }
-            // The authenticated server membership list is authoritative.
+            // The authenticated server membership list and member preferences are authoritative.
             conversations = refreshed
+            pinnedConversationIds = refreshedPinned
+            mutedConversationIds = refreshedMuted
             syncMessage = if (conversations.isEmpty()) "云端已连接 · 暂无会话，请到通讯录添加朋友" else "实时消息已连接"
         } catch (e: Exception) {
             syncMessage = e.message ?: "云端同步暂不可用"
@@ -1406,7 +1437,42 @@ private fun XiaXiaoJiApp() {
                             conversations = conversations.sortedByDescending { it.id in pinnedConversationIds },
                             pinnedConversationIds = pinnedConversationIds,
                             mutedConversationIds = mutedConversationIds,
-                            onTogglePin = { id -> pinnedConversationIds = if (id in pinnedConversationIds) pinnedConversationIds - id else pinnedConversationIds + id },
+                            onTogglePin = { id ->
+                                val nextPinned = id !in pinnedConversationIds
+                                scope.launch {
+                                    try {
+                                        val response = cloudRequest(
+                                            "/v1/conversations/$id/preferences",
+                                            signedIn.accessToken,
+                                            "PATCH",
+                                            JSONObject().put("isPinned", nextPinned)
+                                        )
+                                        val saved = response.optJSONObject("preferences")?.optBoolean("isPinned") ?: nextPinned
+                                        pinnedConversationIds = if (saved) pinnedConversationIds + id else pinnedConversationIds - id
+                                        prefs.edit().putBoolean(storagePrefix + "_conversation_preferences_migrated", true).apply()
+                                    } catch (e: Exception) {
+                                        syncMessage = e.message ?: "置顶设置同步失败，请重试"
+                                    }
+                                }
+                            },
+                            onToggleMute = { id ->
+                                val nextMuted = id !in mutedConversationIds
+                                scope.launch {
+                                    try {
+                                        val response = cloudRequest(
+                                            "/v1/conversations/$id/preferences",
+                                            signedIn.accessToken,
+                                            "PATCH",
+                                            JSONObject().put("isMuted", nextMuted)
+                                        )
+                                        val saved = response.optJSONObject("preferences")?.optBoolean("isMuted") ?: nextMuted
+                                        mutedConversationIds = if (saved) mutedConversationIds + id else mutedConversationIds - id
+                                        prefs.edit().putBoolean(storagePrefix + "_conversation_preferences_migrated", true).apply()
+                                    } catch (e: Exception) {
+                                        syncMessage = e.message ?: "免打扰设置同步失败，请重试"
+                                    }
+                                }
+                            },
                             onMarkUnread = { id ->
                                 scope.launch {
                                     try {
@@ -2495,6 +2561,7 @@ private fun MessagesScreen(
     pinnedConversationIds: Set<String>,
     mutedConversationIds: Set<String>,
     onTogglePin: (String) -> Unit,
+    onToggleMute: (String) -> Unit,
     onMarkUnread: (String) -> Unit,
     onHideConversation: (Conversation) -> Unit,
     onDeleteConversation: (Conversation, (Boolean) -> Unit) -> Unit,
@@ -2541,6 +2608,7 @@ private fun MessagesScreen(
                     isMuted = conversation.id in mutedConversationIds,
                     accessToken = session.accessToken,
                     onTogglePin = { onTogglePin(conversation.id) },
+                    onToggleMute = { onToggleMute(conversation.id) },
                     onMarkUnread = { onMarkUnread(conversation.id) },
                     onHideConversation = { onHideConversation(conversation) },
                     onDeleteConversation = { onComplete -> onDeleteConversation(conversation, onComplete) },
@@ -2724,6 +2792,7 @@ private fun ConversationRow(
     isMuted: Boolean,
     accessToken: String,
     onTogglePin: () -> Unit,
+    onToggleMute: () -> Unit,
     onMarkUnread: () -> Unit,
     onHideConversation: () -> Unit,
     onDeleteConversation: ((Boolean) -> Unit) -> Unit,
@@ -2827,6 +2896,11 @@ private fun ConversationRow(
                     DropdownMenuItem(
                         text = { Text(if (isPinned) "取消置顶" else "置顶聊天", color = Color(0xFFE8E8E8), fontSize = 14.sp) },
                         onClick = { menuExpanded = false; onTogglePin() },
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (isMuted) "取消消息免打扰" else "消息免打扰", color = Color(0xFFE8E8E8), fontSize = 14.sp) },
+                        onClick = { menuExpanded = false; onToggleMute() },
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
                     )
                     DropdownMenuItem(
