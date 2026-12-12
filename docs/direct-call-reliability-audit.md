@@ -14,7 +14,7 @@
 
 ## 本轮源码审计与已做修改
 
-- 0.9.53 修正本机预览 TextureView 透明度为 1，绑定摄像头轨道后取消 FPS reduction 并请求布局/绘制刷新。
+- 0.9.54 延续本机预览 TextureView 透明度为 1 的处理，绑定摄像头轨道后取消 FPS reduction 并请求布局/绘制刷新；是否解决用户设备上的黑屏仍须双手机实测。
 - 增加首帧诊断，区分摄像头帧、远端解码帧、渲染器收到帧、EGL 首帧和 TextureView 更新。
 - Cloudflare TURN 代码会在最近 10 分钟监控不健康或数据库不可用时 fail closed，回退 STUN。
 - 当前生产数据库的流量监控记录在最近一次审计读取时为 monitor_ok=true、blocked=false；只能说明该时间点监控状态，不代表供应商连通性已实测。
