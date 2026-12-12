@@ -205,16 +205,19 @@ model Favorite {
 }
 
 model PushDevice {
-  id         String   @id @default(cuid())
-  userId     String
-  token      String   @unique
-  platform   String   @default("ANDROID")
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-  lastSeenAt DateTime @default(now())
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id            String       @id @default(cuid())
+  userId        String
+  authSessionId String?
+  token         String       @unique
+  platform      String       @default("ANDROID")
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  lastSeenAt    DateTime     @default(now())
+  user          User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  authSession   AuthSession? @relation(fields: [authSessionId], references: [id], onDelete: SetNull)
 
   @@index([userId, lastSeenAt])
+  @@index([authSessionId])
 }
 
 
@@ -229,6 +232,7 @@ model AuthSession {
   revokedAt         DateTime?
   user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   tokens            AuthRefreshToken[]
+  pushDevices       PushDevice[]
 
   @@index([userId, revokedAt, lastUsedAt])
   @@index([expiresAt])
