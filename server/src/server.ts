@@ -1548,7 +1548,7 @@ app.post("/v1/auth/logout", async (request, reply) => {
       refreshTokenHash: hashRefreshToken(parsed.data.refreshToken),
       revokedAt: null
     },
-    select: { id: true, userId: true }
+    select: { id: true, userId: true, deviceId: true }
   });
   if (session) {
     await prisma.$transaction([
