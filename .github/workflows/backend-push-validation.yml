@@ -117,6 +117,10 @@ jobs:
           JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
           PORT: "8080"
           HOST: 0.0.0.0
+      - name: Validate refresh-session lifecycle against PostgreSQL
+        run: node scripts/auth-session-validation.mjs
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
       - name: Validate multi-account and multi-device push delivery
         run: node scripts/push-validation.mjs
       - name: Show API and mock FCM logs on failure
