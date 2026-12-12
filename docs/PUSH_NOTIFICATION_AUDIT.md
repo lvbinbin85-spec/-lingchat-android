@@ -1,35 +1,76 @@
-# 夏小集推送链路审计
+# 夏小集推送链路与多设备登记审计
 
 最后核对：2026-12-12。
 
-## 当前实现
+## 设计原则
 
-- Android 工程包含 Firebase Google Services 配置；项目 ID 为 xxji-c710e，包名 com.lingchat.app。
-- Server 通过 Firebase Admin HTTP v1（服务账号 JWT/OAuth）向用户在 PushDevice 表中登记的设备 token 发送数据消息。
-- Android 的 PushNotifications 实现 token 获取、有限重试、设备注册/注销/核验、通知渠道和 token 轮换后的重新登记。
-- 消息推送会尊重账号设置中的新消息通知开关，并在应用处于前台且当前会话正在打开时抑制系统通知。
-- 来电 FCM 只是唤醒提示；客户端收到后会请求认证的 /v1/calls/incoming API 核实 callId 和 conversationId，再显示来电提醒。
-- 由于 FCM 的后台投递受 Android 通知权限、厂商后台策略、Google Play 服务和网络影响，服务端接受消息不等于用户屏幕一定显示。
+夏小集按“安装实例”而不是固定设备数量管理推送。一个账号可以关联任意数量的有效安装实例；代码和数据库不设“两台”“十台”等产品上限。每个安装实例拥有独立 FCM Token 和独立登录会话，服务端把同账号的消息/来电通知发送给该账号全部有效 Token。
 
-## 生产观察
+设备数量不等于同时在线承载能力。当前 Render 生产服务为 Free 单实例，不能据此承诺 1000 台设备同时活跃、长连接或通话具备生产 SLA；横向扩容需要共享 WebSocket 广播、通话活动状态和推送任务队列。
 
-Neon 生产库在本次审计读取时只有 1 个 ANDROID PushDevice token。生产库有 2 个用户，但这两个计数不能证明第二台手机一定缺少登记，因为设备 token 与账号不是一一对应关系；若一台设备切换账号，同一个 token 会被关联到当前账号。
+## Android 自动登记逻辑（当前分支）
 
-**要求：**每台要接收推送的实体手机必须分别登录目标账号，并在设置页执行“重新登记本机推送设备”，直到显示“当前手机已登记”。然后在另一台设备发送消息/呼叫，测试本机前台、后台、锁屏和进程终止状态。
+1. 用户在新安装实例上完成一次账号登录后，会将会话保存在 Android Keystore AES-GCM 加密存储中。
+2. MainActivity 恢复已有加密会话、应用登录成功或重新进入前台时，自动读取当前 FCM Token 并登记到后端。
+3. Firebase 调用 `onNewToken` 通知 Token 轮换时，客户端自动更新本机缓存并安排后台登记任务。
+4. 即时登记遇到网络或服务器暂时性错误时，WorkManager 在网络重新可用后按退避策略自动重试；不要求用户进入设置页手动登记。
+5. Worker 不把 bearer token 或用户 ID 放入 WorkManager 输入数据；任务运行时从 Keystore 读取当前有效会话，防止账号切换后沿用旧账号凭据。
+6. 退出登录会调用本机设备 Token 注销接口；重新登录其他账号时，新的账号会通过同一安装实例 Token 自动登记。
+7. 设置页已移除“重新登记本机推送设备”和逐台服务器核验按钮，只保留消息通知偏好与 Android 系统通知权限入口。
 
-## 安全存储修复（当前分支）
+## 新设备登录与自动恢复的边界
 
-- 当前分支把会话访问令牌和会话资料保存在 Android Keystore AES-GCM 加密的 SharedPreferences 记录中。
-- FCM token 刷新、设备登记 stale-session 检查、通知偏好和来电验证必须使用相同 Keystore 解密入口；不得再从旧的明文 cloud_access_token、cloud_user_id 键读取。
-- 首次启动会从旧版明文偏好迁移到加密记录并删除旧键；若 Keystore 解密失败则 fail closed，需要重新登录。
-- 应用设置 allowBackup=false，避免把应用私有数据备份到其他设备后出现原设备 Keystore key 缺失。
+- 已经登录过的设备会自动恢复本机加密会话，不需要每次启动手动输入密码。
+- 全新安装/新设备第一次使用时，必须先完成账号身份验证；不能在没有密码、可信设备授权或其他身份凭据的情况下自动登录某个账号。
+- 如产品未来要实现“新设备免输密码”，应设计可信设备绑定/二维码授权/一次性设备登录批准流程，而不是关闭身份验证。
+- Android 13+ 的 `POST_NOTIFICATIONS` 权限只能由 Android 系统授权。夏小集可在首次登录后自动发起权限请求，但不能静默绕过用户授权。用户拒绝后可在系统应用通知设置中开启。
 
-上述会话加密已随 0.9.54 正式 APK 发布。仍需在 0.9.53 已登录设备升级后，核验无需重新登录、FCM token 自动登记、后台消息/来电及退出登录清理；未完成真机测试前不宣称推送链路全部验收。
+## 服务端多设备模型与扇出
 
-## 关键故障定位
+- Prisma `PushDevice.token` 为唯一键，`userId` 有索引；没有每账号设备数量上限字段或两台设备硬编码。
+- 注册接口通过 token upsert：同一个安装 Token 重新登录时更新归属账号和 lastSeenAt；不同安装的 Token 会作为不同设备记录。
+- 消息推送、来电推送和 Cloudflare 用量提醒都查询该用户的全部已登记 Token。
+- FCM fan-out 使用最多 20 个并发请求的 worker pool；它限制同时进行的上游请求数量，不截断目标设备数组。
+- FCM 明确返回 UNREGISTERED/404 时，服务端清理无效 Token；其他错误只记录不敏感错误信息，不删除仍可能有效的设备。
+- WebSocket 服务端按用户维护 Socket Set，可为同一账号的多个实时连接广播事件；但当前集合存于单实例进程内，不能直接视作多实例共享广播。
 
-1. 设置页“服务器核验”显示当前手机未登记：检查 FCM token 获取、系统 Google Play 服务、网络、Firebase Android project 和服务端 service account project 是否匹配。
-2. token 获取失败 SERVICE_NOT_AVAILABLE：Android 有限退避重试；若持续失败，检查网络、日期时间、Google Play 服务和 Firebase 项目状态。
-3. Server healthz 的 pushConfig.projectsMatch 必须为 true 才能证明 Firebase server account 与 Android project 配对。
-4. 服务端登记设备数量只代表 token 行数；要判断某台设备，必须发送 token 核验请求。
-5. Android 系统通知关闭或 Android 13+ 没有 POST_NOTIFICATIONS 授权时，推送可能收到但不显示。
+## 自动化规模验证
+
+Backend push validation workflow 已将推送测试扩展为 **100 个模拟安装实例**：
+- 同一账号下 100 个独立 FCM Token。
+- 每个模拟安装使用独立 JWT session，避免把同一个设备会话复制 100 次。
+- 逐个登记并检查账号设备计数增长至 100。
+- 验证 REST 消息推送和来电通知均扇出到全部 100 个 Token。
+- 验证 WebSocket 消息推送、未登记 Token 核验和账号隔离。
+
+该测试验证服务端没有两台设备的固定限制和推送扇出逻辑；它不是 100 或 1000 台真实手机同时在线/承压的容量测试。
+
+## 生产环境观察
+
+Neon 生产库此前一次只读审计时观察到 1 条 Android PushDevice 记录。这只是当时数据库里的真实登记快照，不表示系统只允许 1 台或 2 台设备，也不表示其他设备受到账号区别对待。
+
+生产 FCM 能否真正送达仍取决于：
+- Firebase 服务端 service account 与 Android Firebase project 匹配。
+- 该安装实例是否登录并自动登记了有效 Token。
+- Android 通知权限、通知渠道是否被用户关闭。
+- 设备网络、Google Play 服务和厂商后台省电策略。
+- Render 服务与 FCM 上游的运行状态。
+
+## 会话安全
+
+- 会话访问令牌及资料存放于 Android Keystore AES-GCM 加密的 SharedPreferences 记录。
+- FCM Token 刷新、自动登记、通知偏好和来电校验使用相同 Keystore 解密入口；不能读取旧明文 `cloud_access_token` 或 `cloud_user_id`。
+- 从旧版本升级时会迁移旧版明文会话并删除旧键；若 Keystore 解密失败则 fail closed，要求重新完成登录。
+- 应用 Manifest 设置 `allowBackup=false)，避免将原设备加密偏好备份到其他设备后丢失原 Keystore key。
+- 当前服务端访问 JWT 有效期为 7 天，尚无 refresh-token/会话续期端点；长期免手动重新登录仍需后续实施会话续期方案。
+
+## 未完成的扩展能力
+
+- Render Free 单实例仍有资源和可用性限制；扩展为多实例前要把 WebSocket 广播迁至 Redis Pub/Sub 或同类事件总线。
+- P2P 通话的活动状态与信令集合部分保存在进程内；多实例需迁至共享状态或专门信令服务。
+- 应补充 1000 安装模拟的长时间压力测试、注册突发流量、推送队列背压、FCM 配额和失败重试观测。
+- 必须用不同真实硬件、Android 版本、网络环境抽样验收锁屏、后台、进程终止和来电行为。
+
+## 重要结论
+
+**不需要用户手动登记设备。** 登录后由应用自动登记，失败由系统任务重试。服务端没有两台设备数量上限，并向账号全部有效 Token 发送推送；当前生产托管方案尚未达到 1000 台同时在线的容量承诺。
