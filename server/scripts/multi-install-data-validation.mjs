@@ -113,6 +113,26 @@ async function main() {
   const conversationId = conversationResult.conversation.id;
   assert.ok(conversationId, "Conversation must be created in the cloud");
 
+  await api(`/v1/conversations/${conversationId}/preferences`, {
+    method: "PATCH",
+    token: firstInstall.accessToken,
+    body: { isPinned: true, isMuted: true }
+  });
+  const preferencesFromSecondInstall = await api("/v1/conversations", { token: secondInstall.accessToken });
+  const conversationPreferencesOnSecond = preferencesFromSecondInstall.conversations.find((item) => item.id === conversationId);
+  assert.equal(conversationPreferencesOnSecond?.isPinned, true, "Pin preference must sync to every install of the same account");
+  assert.equal(conversationPreferencesOnSecond?.isMuted, true, "Mute preference must sync to every install of the same account");
+
+  await api(`/v1/conversations/${conversationId}/preferences`, {
+    method: "PATCH",
+    token: secondInstall.accessToken,
+    body: { isPinned: false, isMuted: false }
+  });
+  const preferencesFromFirstInstall = await api("/v1/conversations", { token: firstInstall.accessToken });
+  const conversationPreferencesOnFirst = preferencesFromFirstInstall.conversations.find((item) => item.id === conversationId);
+  assert.equal(conversationPreferencesOnFirst?.isPinned, false, "Pin changes from one install must update every other install");
+  assert.equal(conversationPreferencesOnFirst?.isMuted, false, "Mute changes from one install must update every other install");
+
   const messageContent = `message-from-install-one-${suffix}`;
   await api(`/v1/conversations/${conversationId}/messages`, {
     method: "POST",
