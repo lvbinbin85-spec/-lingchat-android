@@ -3621,7 +3621,9 @@ private fun AssistantScreen(session: CloudSession, realtimeEvents: kotlinx.corou
                 val remote = ensureAiHistoryMessageIds(decodeAiHistory(cloud.optJSONArray("messages")?.toString()))
                 val clearedAt = cloud.optString("clearedAt").takeIf { it.isNotBlank() && it != "null" }
                 val remoteIds = remote.mapNotNull { it.id }.toSet()
-                val localOnly = if (clearedAt != null && remote.isEmpty()) {
+                // A cloud clear marker is a durable boundary: never merge older device-only
+                // history back, even when the account has started a new conversation.
+                val localOnly = if (clearedAt != null) {
                     emptyList()
                 } else {
                     local.filter { !it.id.isNullOrBlank() && it.id !in remoteIds && !it.id.startsWith("welcome-") }
@@ -3645,8 +3647,7 @@ private fun AssistantScreen(session: CloudSession, realtimeEvents: kotlinx.corou
                 runCatching {
                     val cloud = cloudRequest("/v1/ai/history", session.accessToken)
                     val remote = ensureAiHistoryMessageIds(decodeAiHistory(cloud.optJSONArray("messages")?.toString()))
-                    val clearedAt = cloud.optString("clearedAt").takeIf { it.isNotBlank() && it != "null" }
-                    messages = if (clearedAt != null && remote.isEmpty()) welcomeMessages else remote.ifEmpty { welcomeMessages }
+                    messages = remote.ifEmpty { welcomeMessages }
                     syncedFingerprints = remote.mapNotNull { item ->
                         item.id?.let { it to aiHistoryFingerprint(item) }
                     }.toMap()
@@ -3720,6 +3721,10 @@ private fun AssistantScreen(session: CloudSession, realtimeEvents: kotlinx.corou
     Column(Modifier.fillMaxSize()) {
         TopBar("AI 助手", "新对话", onRight = {
             scope.launch {
+                if (!historyLoaded) {
+                    aiError = "AI 对话正在同步，请稍后重试"
+                    return@launch
+                }
                 historySyncMutex.withLock {
                     try {
                         cloudRequest("/v1/ai/history", session.accessToken, "DELETE")
@@ -3791,7 +3796,7 @@ private fun AssistantScreen(session: CloudSession, realtimeEvents: kotlinx.corou
                 )
                 Spacer(Modifier.width(8.dp))
                 Button(
-                    enabled = !sending && (aiMode != "video" || videoServiceEnabled),
+                    enabled = historyLoaded && !sending && (aiMode != "video" || videoServiceEnabled),
                     onClick = {
                         if (draft.isNotBlank() && !sending) {
                             if (aiMode == "video") {
