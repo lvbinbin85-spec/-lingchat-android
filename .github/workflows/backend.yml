@@ -969,6 +969,26 @@ jobs:
           test "$(printf '%s' "$first" | jq -r '.deviceId')" = "$device_one"
           test "$(printf '%s' "$second" | jq -r '.deviceId')" = "$device_two"
 
+          first_fcm="ci-installation-one-fcm-token-abcdefghijklmnopqrstuvwxyz"
+          second_fcm="ci-installation-two-fcm-token-abcdefghijklmnopqrstuvwxyz"
+          first_push=$(curl --fail --silent --show-error -X POST "$base/v1/push/devices" \
+            -H "Authorization: Bearer $first_access" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$first_fcm\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_one\"}")
+          second_push=$(curl --fail --silent --show-error -X POST "$base/v1/push/devices" \
+            -H "Authorization: Bearer $second_access" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$second_fcm\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_two\"}")
+          device_one_token_theft=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \
+            -X POST "$base/v1/push/devices" -H "Authorization: Bearer $first_access" \
+            -H "Content-Type: application/json" \
+            -d "{\"token\":\"$second_fcm\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_one\"}")
+          test "$device_one_token_theft" = "409"
+
+          # Verify both installations are registered separately before sign-out.
+          second_device_verify=$(curl --fail --silent --show-error -X POST "$base/v1/push/devices/verify" \
+            -H "Authorization: Bearer $second_access" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$second_fcm\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_two\"}")
+          test "$(printf '%s' "$second_device_verify" | jq -r '.currentDeviceRegistered')" = "true"
+
           # Rotate only device one's refresh token; replay of the previous token must fail.
           rotated=$(curl --fail --silent --show-error -X POST "$base/v1/auth/refresh" \
             -H "X-Forwarded-For: $shared_ip" -H "Content-Type: application/json" \
@@ -985,7 +1005,7 @@ jobs:
           # Sign out device one. Its access token must stop working; device two stays active.
           logout_status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \
             -X POST "$base/v1/auth/logout" -H "Content-Type: application/json" \
-            -d "{\"sessionId\":\"$first_session\",\"deviceId\":\"$device_one\",\"refreshToken\":\"$rotated_refresh\",\"fcmToken\":null}")
+            -d "{\"sessionId\":\"$first_session\",\"deviceId\":\"$device_one\",\"refreshToken\":\"$rotated_refresh\",\"fcmToken\":\"$first_fcm\"}")
           test "$logout_status" = "204"
           first_after_logout=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \
             -H "Authorization: Bearer $rotated_access" "$base/v1/me")
@@ -994,12 +1014,18 @@ jobs:
           test "$first_after_logout" = "401"
           test "$second_after_logout" = "200"
 
+          second_device_after_logout=$(curl --fail --silent --show-error -X POST "$base/v1/push/devices/verify" \
+            -H "Authorization: Bearer $second_access" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$second_fcm\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_two\"}")
+          test "$(printf '%s' "$second_device_after_logout" | jq -r '.currentDeviceRegistered')" = "true"
+          test "$(printf '%s' "$second_device_after_logout" | jq -r '.deviceCount')" = "1"
+
           # Device two can still independently rotate its own refresh credential.
           second_rotated=$(curl --fail --silent --show-error -X POST "$base/v1/auth/refresh" \
             -H "Content-Type: application/json" \
             -d "{\"sessionId\":\"$second_session\",\"deviceId\":\"$device_two\",\"refreshToken\":\"$second_refresh\"}")
           test "$(printf '%s' "$second_rotated" | jq -r '.sessionId')" = "$second_session"
-          echo "Per-installation refresh rotation and one-device logout isolation passed."
+          echo "Per-installation refresh rotation, push-token ownership, and one-device logout isolation passed."
       - name: Verify Firebase new-message push delivery
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
