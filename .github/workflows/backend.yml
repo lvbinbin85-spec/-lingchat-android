@@ -1092,8 +1092,14 @@ jobs:
           session_b=$(printf '%s' "$device_b" | jq -er '.sessionId')
           test "$session_a" != "$session_b"
 
+          push_test_token="ci-push-token-for-logout-00000000000001"
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/push/devices \
+            -H "Authorization: Bearer $access_a" -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg token "$push_test_token" '{token:$token,platform:"ANDROID"}')"
           curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/logout \
-            -H "Content-Type: application/json" -d "$(jq -nc --arg token "$refresh_a" '{refreshToken:$token}')" | jq -e '.success == true' > /dev/null
+            -H "Content-Type: application/json" -d "$(jq -nc --arg token "$refresh_a" --arg push "$push_test_token" '{refreshToken:$token,pushToken:$push}')" | jq -e '.success == true' > /dev/null
+          remaining_push_devices=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/push/devices/status -H "Authorization: Bearer $access_b")
+          printf '%s' "$remaining_push_devices" | jq -e '.deviceCount == 0' > /dev/null
           access_a_status=$(curl --silent --show-error -o /tmp/xiaxiaoji-device-a-revoked.json -w "%{http_code}" \
             http://127.0.0.1:8080/v1/me -H "Authorization: Bearer $access_a")
           access_b_status=$(curl --silent --show-error -o /tmp/xiaxiaoji-device-b-active.json -w "%{http_code}" \
