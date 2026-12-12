@@ -858,6 +858,7 @@ private fun XiaXiaoJiApp() {
     var syncMessage by remember { mutableStateOf("正在连接实时消息…") }
     var conversationRefreshSignal by remember { mutableIntStateOf(0) }
     var aiHistoryRefreshSignal by remember { mutableIntStateOf(0) }
+    var profilePrivacyRefreshSignal by remember { mutableIntStateOf(0) }
     val realtimeEvents = remember { kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 128) }
     val latestActiveCall by rememberUpdatedState(activeCall)
     val latestIncomingCall by rememberUpdatedState(incomingCall)
@@ -899,6 +900,13 @@ private fun XiaXiaoJiApp() {
                 }
                 "ai.history.updated" -> {
                     aiHistoryRefreshSignal += 1
+                }
+                "profile.privacy.updated" -> {
+                    if (event.optString("userId") == signedIn.userId) {
+                        val visible = event.optBoolean("profilePublic", true)
+                        prefs.edit().putBoolean(storagePrefix + "_profile_public", visible).apply()
+                        profilePrivacyRefreshSignal += 1
+                    }
                 }
                 "conversation.read" -> {
                     if (event.optString("userId") == signedIn.userId) {
@@ -1459,7 +1467,13 @@ private fun XiaXiaoJiApp() {
         detailTitle == "小说阅读" && novelSelectedBookId != null -> NovelReaderScreen(session = signedIn, bookId = novelSelectedBookId!!, chapterNumber = novelSelectedChapterNumber, onBack = { detailTitle = "小说详情" }, onChapterChange = { novelSelectedChapterNumber = it })
         detailTitle == "AI助手" -> AssistantScreen(session = signedIn, historyRefreshSignal = aiHistoryRefreshSignal, initialPrompt = aiPrefill, onPromptConsumed = { aiPrefill = "" })
         detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
-        detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, session = signedIn, onBack = { detailTitle = null })
+        detailTitle == "设置" -> SettingsScreen(
+            prefs = prefs,
+            storagePrefix = storagePrefix,
+            session = signedIn,
+            privacyRefreshSignal = profilePrivacyRefreshSignal,
+            onBack = { detailTitle = null }
+        )
         detailTitle == "扫一扫" -> QrScanScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle == "我的二维码" -> MyQrCodeScreen(
             session = signedIn,
@@ -8262,12 +8276,31 @@ private fun SettingsScreen(
     prefs: android.content.SharedPreferences,
     storagePrefix: String,
     session: CloudSession,
+    privacyRefreshSignal: Int = 0,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var notifications by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_notifications", true)) }
     var sounds by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_message_sounds", true)) }
     var privacy by remember { mutableStateOf(prefs.getBoolean(storagePrefix + "_profile_public", true)) }
+    var privacyLoading by remember { mutableStateOf(true) }
+    var privacySaving by remember { mutableStateOf(false) }
+    var privacyNotice by remember { mutableStateOf("") }
+    LaunchedEffect(session.accessToken, privacyRefreshSignal) {
+        try {
+            val profile = cloudRequest("/v1/me", session.accessToken).optJSONObject("user")
+            if (profile != null) {
+                privacy = profile.optBoolean("profilePublic", true)
+                prefs.edit().putBoolean(storagePrefix + "_profile_public", privacy).apply()
+                privacyNotice = ""
+            }
+        } catch (error: Exception) {
+            privacyNotice = error.message ?: "隐私设置同步失败，当前显示的是本机缓存"
+        } finally {
+            privacyLoading = false
+        }
+    }
     var notificationPermissionMessage by remember { mutableStateOf("") }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -8290,7 +8323,46 @@ private fun SettingsScreen(
             DividerLine()
             SettingToggleRow("消息提示音", "控制应用内消息提示音开关", sounds) { sounds = it; prefs.edit().putBoolean(storagePrefix + "_message_sounds", it).apply() }
             DividerLine()
-            SettingToggleRow("个人资料可见", "关闭后减少个人资料展示", privacy) { privacy = it; prefs.edit().putBoolean(storagePrefix + "_profile_public", it).apply() }
+            SettingToggleRow(
+                "个人资料可见",
+                if (privacySaving) "正在同步账号隐私设置…" else "关闭后，陌生人无法通过搜索发现你或查看头像；好友不受影响",
+                privacy,
+                enabled = !privacyLoading && !privacySaving
+            ) { visible ->
+                if (!privacyLoading && !privacySaving && visible != privacy) {
+                    val previous = privacy
+                    privacy = visible
+                    privacySaving = true
+                    privacyNotice = ""
+                    scope.launch {
+                        try {
+                            val result = cloudRequest(
+                                "/v1/me",
+                                session.accessToken,
+                                "PATCH",
+                                JSONObject().put("profilePublic", visible)
+                            )
+                            val saved = result.optJSONObject("user")?.optBoolean("profilePublic", visible) ?: visible
+                            privacy = saved
+                            prefs.edit().putBoolean(storagePrefix + "_profile_public", saved).apply()
+                            privacyNotice = if (saved) "资料可见范围已恢复为公开" else "隐私设置已同步，陌生人无法搜索或查看你的头像"
+                        } catch (error: Exception) {
+                            privacy = previous
+                            privacyNotice = error.message ?: "保存失败，已恢复原设置"
+                        } finally {
+                            privacySaving = false
+                        }
+                    }
+                }
+            }
+            if (privacyNotice.isNotBlank()) {
+                Text(
+                    privacyNotice,
+                    color = if (privacyNotice.contains("失败") || privacyNotice.contains("无法")) Sub else Green,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
         }
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
@@ -8328,13 +8400,19 @@ private fun SettingsScreen(
 }
 
 @Composable
-private fun SettingToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SettingToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit
+) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, color = Ink, fontSize = 14.sp)
             Text(subtitle, color = Sub, fontSize = 11.sp)
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
     }
 }
 private fun createFriendQrBitmap(payload: String): Bitmap {
