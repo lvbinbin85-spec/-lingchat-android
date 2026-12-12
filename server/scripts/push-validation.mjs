@@ -153,17 +153,17 @@ async function main() {
   const conversationB = await createConversation(sender, recipientB);
 
   const senderDevice = "ci-device-sender-abcdefghijklmnopqrstuvwxyz";
-  const recipientADeviceCount = 100;
+  const recipientADeviceCount = 1000;
   const recipientADevices = Array.from(
     { length: recipientADeviceCount },
-    (_, index) => "ci-device-friend-a-" + String(index + 1).padStart(3, "0") + "-abcdefghijklmnopqrstuvwxyz"
+    (_, index) => "ci-device-friend-a-" + String(index + 1).padStart(4, "0") + "-abcdefghijklmnopqrstuvwxyz"
   );
   const recipientBDevice1 = "ci-device-friend-b-one-abcdefghijklmnopqrstuvwxyz";
 
   const senderStatus = await registerDevice(sender, senderDevice);
   assert(senderStatus.deviceCount === 1, "sender should have one device");
 
-  // Simulate 100 independently signed-in installations belonging to the same
+  // Simulate 1000 independently signed-in installations belonging to the same
   // account. Each installation has a unique JWT session and FCM token, just as
   // separate real app installs do. No two-device assumption is built into CI.
   let recipientAStatus;
@@ -178,7 +178,7 @@ async function main() {
       "friend A registered-device count should increase without a fixed device cap"
     );
   }
-  assert(recipientAStatus?.deviceCount === recipientADeviceCount, "friend A should support 100 installations under one account");
+  assert(recipientAStatus?.deviceCount === recipientADeviceCount, "friend A should support 1000 installations under one account");
 
   const bStatus = await registerDevice(recipientB, recipientBDevice1);
   assert(bStatus.deviceCount === 1, "friend B should have one device");
@@ -201,10 +201,10 @@ async function main() {
   const restPushes = await waitForMessages(
     (entry) => entry.data?.type === "message.new" && entry.data?.messageId === restMessageId,
     recipientADeviceCount,
-    "REST 100-installation message push",
+    "REST 1000-installation message push",
   );
   const restTokens = new Set(restPushes.map((entry) => entry.token));
-  assert(recipientADevices.every((token) => restTokens.has(token)), "REST message must reach all 100 registered installations for friend A");
+  assert(recipientADevices.every((token) => restTokens.has(token)), "REST message must reach all 1000 registered installations for friend A");
   assert(!restTokens.has(senderDevice) && !restTokens.has(recipientBDevice1), "REST message must not leak to unrelated accounts");
 
   const wsContent = "WebSocket push fanout check";
@@ -227,13 +227,13 @@ async function main() {
   const callPushes = await waitForMessages(
     (entry) => entry.data?.type === "call.invite" && entry.data?.callId === callId,
     recipientADeviceCount,
-    "incoming call 100-installation push"
+    "incoming call 1000-installation push"
   );
   const callTokens = new Set(callPushes.map((entry) => entry.token));
-  assert(recipientADevices.every((token) => callTokens.has(token)), "incoming call must reach all 100 registered installations for the callee");
+  assert(recipientADevices.every((token) => callTokens.has(token)), "incoming call must reach all 1000 registered installations for the callee");
   assert(!callTokens.has(senderDevice) && !callTokens.has(recipientBDevice1), "incoming call must not be sent to other accounts");
 
-  process.stdout.write("PUSH_VALIDATION_PASSED: device verification, account isolation, 100-installation REST/call fanout, and WebSocket push.\n");
+  process.stdout.write("PUSH_VALIDATION_PASSED: device verification, account isolation, 1000-installation REST/call fanout, and WebSocket push.\n");
 }
 
 main().catch((error) => {
