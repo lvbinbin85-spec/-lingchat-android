@@ -9,6 +9,14 @@ import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
 import { createHash, createHmac, createSign, createPrivateKey } from "node:crypto";
+import {
+  ACCESS_TOKEN_TTL,
+  ACCESS_TOKEN_TTL_SECONDS,
+  REFRESH_SESSION_ABSOLUTE_TTL_MS,
+  createRefreshToken,
+  hashRefreshToken,
+  nextRefreshExpiry
+} from "./auth-session.js";
 import { Transform, type Readable } from "node:stream";
 import { createMediaUploadTicket, verifyMediaUploadTicket } from "./media-upload-ticket.js";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
@@ -1144,12 +1152,23 @@ const identifierSchema = z.string().trim().min(3).max(190);
 const registerSchema = z.object({
   identifier: identifierSchema,
   displayName: z.string().trim().min(1).max(32),
-  password: z.string().min(8).max(128)
+  password: z.string().min(8).max(128),
+  refreshSessions: z.boolean().optional().default(false),
+  deviceName: z.string().trim().min(1).max(80).optional()
 });
 const loginSchema = z.object({
   identifier: identifierSchema,
-  password: z.string().min(1).max(128)
+  password: z.string().min(1).max(128),
+  refreshSessions: z.boolean().optional().default(false),
+  deviceName: z.string().trim().min(1).max(80).optional()
 });
+const refreshSchema = z.object({
+  refreshToken: z.string().min(40).max(128)
+});
+const sessionUpgradeSchema = z.object({
+  deviceName: z.string().trim().min(1).max(80).optional()
+});
+const sessionIdParamsSchema = z.object({ sessionId: z.string().cuid() });
 const pushDeviceSchema = z.object({
   token: z.string().trim().min(20).max(4096),
   platform: z.enum(["ANDROID"]).default("ANDROID")
@@ -1186,6 +1205,32 @@ function normalizeIdentifier(value: string): string {
   return value.trim().toLowerCase();
 }
 
+async function createAuthSession(userId: string, deviceName?: string) {
+  const now = new Date();
+  const absoluteExpiresAt = new Date(now.getTime() + REFRESH_SESSION_ABSOLUTE_TTL_MS);
+  const refreshToken = createRefreshToken();
+  const session = await prisma.authSession.create({
+    data: {
+      userId,
+      deviceName: deviceName?.trim().slice(0, 80) || "Android 设备",
+      expiresAt: nextRefreshExpiry(now, absoluteExpiresAt),
+      absoluteExpiresAt,
+      tokens: {
+        create: { tokenHash: hashRefreshToken(refreshToken), generation: 0 }
+      }
+    }
+  });
+  return {
+    accessToken: app.jwt.sign(
+      { sub: userId, sid: session.id, jti: crypto.randomUUID() },
+      { expiresIn: ACCESS_TOKEN_TTL }
+    ),
+    refreshToken,
+    sessionId: session.id,
+    expiresIn: ACCESS_TOKEN_TTL_SECONDS
+  };
+}
+
 async function authenticate(request: FastifyRequest, reply: FastifyReply): Promise<string | null> {
   const authorization = request.headers.authorization;
   if (!authorization?.startsWith("Bearer ")) {
@@ -1193,8 +1238,22 @@ async function authenticate(request: FastifyRequest, reply: FastifyReply): Promi
     return null;
   }
   try {
-    const payload = await app.jwt.verify<{ sub: string }>(authorization.slice(7));
+    const payload = await app.jwt.verify<{ sub: string; sid?: string }>(authorization.slice(7));
     if (!payload.sub) throw new Error("Missing subject");
+    // Legacy 0.9.56 tokens have no sid and remain valid for their original
+    // seven-day lifetime. New refresh-session tokens are revocable per install.
+    if (payload.sid) {
+      const session = await prisma.authSession.findFirst({
+        where: {
+          id: payload.sid,
+          userId: payload.sub,
+          revokedAt: null,
+          expiresAt: { gt: new Date() }
+        },
+        select: { id: true }
+      });
+      if (!session) throw new Error("Session revoked or expired");
+    }
     return payload.sub;
   } catch {
     await reply.code(401).send({ error: "INVALID_TOKEN", message: "登录状态已失效，请重新登录。" });
@@ -1357,6 +1416,15 @@ app.post("/v1/auth/register", {
     const user = await prisma.user.create({
       data: { identifier, displayName: parsed.data.displayName, passwordHash }
     });
+    if (parsed.data.refreshSessions) {
+      const credentials = await createAuthSession(user.id, parsed.data.deviceName);
+      return reply.code(201).send({
+        ...credentials,
+        tokenType: "Bearer",
+        user: publicUser(user)
+      });
+    }
+    // Keep existing installed clients working until they upgrade to refresh sessions.
     const accessToken = app.jwt.sign(
       { sub: user.id, jti: crypto.randomUUID() },
       { expiresIn: "7d" }
@@ -1383,11 +1451,164 @@ app.post("/v1/auth/login", {
   if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
     return reply.code(401).send({ error: "INVALID_CREDENTIALS", message: "账号或密码不正确。" });
   }
+  if (parsed.data.refreshSessions) {
+    const credentials = await createAuthSession(user.id, parsed.data.deviceName);
+    return { ...credentials, tokenType: "Bearer", user: publicUser(user) };
+  }
+  // Legacy clients do not understand refresh tokens; retain their seven-day JWT.
   const accessToken = app.jwt.sign(
     { sub: user.id, jti: crypto.randomUUID() },
     { expiresIn: "7d" }
   );
   return { accessToken, tokenType: "Bearer", user: publicUser(user) };
+});
+
+app.post("/v1/auth/refresh", {
+  config: { rateLimit: { max: 30, timeWindow: "1 minute" } }
+}, async (request, reply) => {
+  const parsed = refreshSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_REFRESH_TOKEN" });
+
+  const tokenHash = hashRefreshToken(parsed.data.refreshToken);
+  const now = new Date();
+  const outcome = await prisma.$transaction(async (tx) => {
+    const stored = await tx.authRefreshToken.findUnique({
+      where: { tokenHash },
+      include: { session: { include: { user: true } } }
+    });
+    if (!stored) return { kind: "invalid" as const };
+
+    const session = stored.session;
+    if (stored.consumedAt) {
+      // Reuse of any rotated token is treated as a replay and revokes the
+      // complete installation session, not just the presented token.
+      await tx.authSession.updateMany({
+        where: { id: session.id, revokedAt: null },
+        data: { revokedAt: now }
+      });
+      return { kind: "replayed" as const };
+    }
+    if (session.revokedAt || session.expiresAt <= now || session.absoluteExpiresAt <= now) {
+      if (!session.revokedAt) {
+        await tx.authSession.updateMany({
+          where: { id: session.id, revokedAt: null },
+          data: { revokedAt: now }
+        });
+      }
+      return { kind: "invalid" as const };
+    }
+
+    // Conditional consume prevents two concurrent refresh requests from both
+    // issuing valid successors for the same opaque token.
+    const consumed = await tx.authRefreshToken.updateMany({
+      where: { id: stored.id, consumedAt: null },
+      data: { consumedAt: now }
+    });
+    if (consumed.count !== 1) {
+      await tx.authSession.updateMany({
+        where: { id: session.id, revokedAt: null },
+        data: { revokedAt: now }
+      });
+      return { kind: "replayed" as const };
+    }
+
+    const nextToken = createRefreshToken();
+    await tx.authRefreshToken.create({
+      data: {
+        sessionId: session.id,
+        tokenHash: hashRefreshToken(nextToken),
+        generation: stored.generation + 1
+      }
+    });
+    await tx.authSession.update({
+      where: { id: session.id },
+      data: {
+        lastUsedAt: now,
+        expiresAt: nextRefreshExpiry(now, session.absoluteExpiresAt)
+      }
+    });
+    return { kind: "ok" as const, session, user: session.user, refreshToken: nextToken };
+  });
+
+  if (outcome.kind !== "ok") {
+    return reply.code(401).send({
+      error: outcome.kind === "replayed" ? "REFRESH_TOKEN_REUSE" : "INVALID_REFRESH_TOKEN",
+      message: "登录会话已失效，请重新登录。"
+    });
+  }
+  return {
+    accessToken: app.jwt.sign(
+      { sub: outcome.session.userId, sid: outcome.session.id, jti: crypto.randomUUID() },
+      { expiresIn: ACCESS_TOKEN_TTL }
+    ),
+    refreshToken: outcome.refreshToken,
+    sessionId: outcome.session.id,
+    expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+    tokenType: "Bearer",
+    user: publicUser(outcome.user)
+  };
+});
+
+app.post("/v1/auth/session/upgrade", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = sessionUpgradeSchema.safeParse(request.body ?? {});
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user) return reply.code(404).send({ error: "USER_NOT_FOUND" });
+  const credentials = await createAuthSession(userId, parsed.data.deviceName);
+  return { ...credentials, tokenType: "Bearer", user: publicUser(user) };
+});
+
+app.post("/v1/auth/logout", async (request, reply) => {
+  const parsed = refreshSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const stored = await prisma.authRefreshToken.findUnique({
+    where: { tokenHash: hashRefreshToken(parsed.data.refreshToken) },
+    select: { sessionId: true }
+  });
+  if (stored) {
+    await prisma.authSession.updateMany({
+      where: { id: stored.sessionId, revokedAt: null },
+      data: { revokedAt: new Date() }
+    });
+  }
+  return { success: true };
+});
+
+app.post("/v1/auth/logout-all", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const result = await prisma.authSession.updateMany({
+    where: { userId, revokedAt: null },
+    data: { revokedAt: new Date() }
+  });
+  return { success: true, revokedSessions: result.count };
+});
+
+app.get("/v1/auth/sessions", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const sessions = await prisma.authSession.findMany({
+    where: { userId, revokedAt: null, expiresAt: { gt: new Date() } },
+    orderBy: { lastUsedAt: "desc" },
+    select: {
+      id: true, deviceName: true, createdAt: true, lastUsedAt: true, expiresAt: true
+    }
+  });
+  return { sessions };
+});
+
+app.delete("/v1/auth/sessions/:sessionId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = sessionIdParamsSchema.safeParse(request.params);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_SESSION_ID" });
+  const result = await prisma.authSession.updateMany({
+    where: { id: parsed.data.sessionId, userId, revokedAt: null },
+    data: { revokedAt: new Date() }
+  });
+  return { success: true, revoked: result.count === 1 };
 });
 
 app.get("/v1/me", async (request, reply) => {
