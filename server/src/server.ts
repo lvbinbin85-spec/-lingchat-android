@@ -3986,7 +3986,8 @@ app.post("/v1/ai/history", { config: { rateLimit: { max: 60, timeWindow: "1 minu
       where: { userId, clientMessageId: { in: parsed.data.messages.map((entry) => entry.id) } },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }]
     });
-    await tx.user.update({ where: { id: userId }, data: { aiHistoryClearedAt: null } });
+    // Keep the clear marker as a durable sync boundary. Other installs must not
+    // merge an old device-only cache back after the account has cleared history.
     return rows;
   });
 
