@@ -49,6 +49,7 @@ model User {
   novelShelfItems        NovelShelfItem[]
   novelReadingProgress   NovelReadingProgress[]
   aiChatMessages          AiChatMessage[]
+  aiHistoryClearedAt      DateTime?
 }
 
 model FriendRequest {
