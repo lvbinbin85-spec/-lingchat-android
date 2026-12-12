@@ -1,12 +1,12 @@
 {
   "packageName": "com.lingchat.app",
-  "versionName": "0.9.56",
-  "versionCode": 75,
-  "apkSizeBytes": 171827509,
+  "versionName": "0.9.57",
+  "versionCode": 76,
+  "apkSizeBytes": 171843889,
   "minSupportedVersionCode": 21,
-  "releasedAt": "2026-12-12T03:33:09Z",
-  "notes": "- 修复首次登录后 Android 通知权限请求可能重复弹出的情况，统一为首次认证后只请求一次。\n- 设置页不再显示推送登记技术状态或重复的设备推送说明；用户只在 Android 系统未授予通知权限时看到开启系统权限的入口。\n- 保持 0.9.55 的多设备自动登记、FCM Token 轮换更新、WorkManager 网络恢复重试和服务端全设备推送扇出能力。",
-  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.56-75/xiaxiaoji-release.apk",
-  "sha256": "00d1d7767bf283d99e7bf9d1b3b4e78818c450423548776b54bf66f866caeb2d",
+  "releasedAt": "2026-12-12T04:49:35Z",
+  "notes": "- 继续统一账号多安装实例体验：账号在线状态和会话偏好由云端同步，设备数量不写死为两台。\n- 保持每个安装实例独立自动登记推送令牌、令牌轮换自动更新、网络恢复后台重试；消息与来电推送遍历账号全部有效设备令牌。\n- 设置页不要求用户手动登记推送设备；Android 系统通知权限仍由用户按系统提示授权。\n- 新设备首次登录仍需完成账号身份验证；已登录设备恢复加密会话并自动续期/重连的能力按当前认证实现执行。",
+  "apkUrl": "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.57-76/xiaxiaoji-release.apk",
+  "sha256": "c4428247a46c99081a81f13979810c35fe1608e0e0fc0ba7fe0add3793dd11c3",
   "signerSha256": "a4d5836099368b73662f6e3c64c9a6a48aea1458f8c107c560ed5dc27f1b1f31"
 }
