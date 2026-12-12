@@ -1139,9 +1139,10 @@ private fun XiaXiaoJiApp() {
         }
         connect = {
             if (!disposed && foreground) {
+                val latestAccessToken = CloudSessionRuntime.currentAccessToken(signedIn.accessToken)
                 val request = Request.Builder()
                     .url(API_BASE_URL.replace("https://", "wss://") + "/v1/realtime")
-                    .header("Authorization", "Bearer " + signedIn.accessToken)
+                    .header("Authorization", "Bearer " + latestAccessToken)
                     .build()
                 currentSocket = appRealtimeClient.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -1358,6 +1359,7 @@ private fun XiaXiaoJiApp() {
                 } else {
                     PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
                 }
+                CloudSessionRuntime.clear(signedIn.userId)
                 clearCloudSession(prefs)
                 activeAccount = null
             },
@@ -1527,6 +1529,7 @@ private fun XiaXiaoJiApp() {
                                 } else {
                                     PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
                                 }
+                                CloudSessionRuntime.clear(signedIn.userId)
                                 clearCloudSession(prefs)
                                 activeAccount = null
                             },
@@ -1918,6 +1921,15 @@ private object CloudSessionRuntime {
     fun unbind(userId: String, expectedAccessToken: String) {
         val current = session
         if (current?.userId == userId && current.accessToken == expectedAccessToken) {
+            session = null
+            preferences = null
+            onUpdated = null
+            onInvalid = null
+        }
+    }
+
+    fun clear(userId: String) {
+        if (session?.userId == userId) {
             session = null
             preferences = null
             onUpdated = null
