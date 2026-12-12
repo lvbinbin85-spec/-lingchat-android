@@ -1206,6 +1206,7 @@ function publicUser(user: {
   region: string;
   avatarUrl: string | null;
   profilePublic?: boolean;
+  profilePrivacyMigratedAt?: Date | null;
   presenceStatus?: string;
   customPresenceText?: string;
   presenceSymbol?: string;
@@ -1220,6 +1221,7 @@ function publicUser(user: {
     region: user.region,
     avatarUrl: user.avatarUrl,
     profilePublic: user.profilePublic ?? true,
+    profilePrivacyMigrated: Boolean(user.profilePrivacyMigratedAt),
     presenceStatus: user.presenceStatus ?? "在线",
     customPresenceText: user.customPresenceText ?? "",
     presenceSymbol: user.presenceSymbol ?? "●",
@@ -1454,7 +1456,14 @@ app.post("/v1/auth/register", {
   const passwordHash = await bcrypt.hash(parsed.data.password, 12);
   try {
     const user = await prisma.user.create({
-      data: { identifier, displayName: parsed.data.displayName, passwordHash }
+      data: {
+        identifier,
+        displayName: parsed.data.displayName,
+        passwordHash,
+        // New accounts start from the server default; only pre-existing
+        // accounts need a one-time import from legacy local preferences.
+        profilePrivacyMigratedAt: new Date()
+      }
     });
     if (parsed.data.refreshSessions) {
       const credentials = await createAuthSession(user.id, parsed.data.deviceName);
@@ -1687,6 +1696,34 @@ app.get("/v1/me", async (request, reply) => {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) return reply.code(404).send({ error: "USER_NOT_FOUND" });
   return { user: publicUser(user) };
+});
+
+app.post("/v1/me/privacy/migrate", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = z.object({ profilePublic: z.boolean() }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_PRIVACY_MIGRATION" });
+
+  const outcome = await prisma.$transaction(async (tx) => {
+    const claim = await tx.user.updateMany({
+      where: { id: userId, profilePrivacyMigratedAt: null },
+      data: {
+        profilePublic: parsed.data.profilePublic,
+        profilePrivacyMigratedAt: new Date()
+      }
+    });
+    const user = await tx.user.findUnique({ where: { id: userId } });
+    return { user, migrated: claim.count === 1 };
+  });
+  if (!outcome.user) return reply.code(404).send({ error: "USER_NOT_FOUND" });
+  if (outcome.migrated) {
+    sendRealtimeEvent(userId, {
+      type: "profile.privacy.updated",
+      userId,
+      profilePublic: outcome.user.profilePublic
+    });
+  }
+  return { user: publicUser(outcome.user), migrated: outcome.migrated };
 });
 
 app.patch("/v1/me/presence", async (request, reply) => {
@@ -3553,7 +3590,12 @@ app.patch("/v1/me", async (request, reply) => {
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", details: parsed.error.flatten() });
   const user = await prisma.user.update({
     where: { id: userId },
-    data: parsed.data,
+    data: {
+      ...parsed.data,
+      ...(typeof parsed.data.profilePublic === "boolean"
+        ? { profilePrivacyMigratedAt: new Date() }
+        : {})
+    },
     select: {
       id: true, identifier: true, displayName: true, bio: true, gender: true,
       region: true, avatarUrl: true, profilePublic: true, createdAt: true
