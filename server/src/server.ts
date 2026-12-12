@@ -1455,7 +1455,7 @@ app.post("/v1/auth/login", {
 });
 
 app.post("/v1/auth/session/upgrade", {
-  config: { rateLimit: { max: 10, timeWindow: "1 minute" } }
+  config: { rateLimit: { max: 2000, timeWindow: "1 minute" } }
 }, async (request, reply) => {
   // One-time compatibility bridge for accounts upgrading from 0.9.56 or older.
   // The old access token must still be valid; after this exchange the device
@@ -1471,7 +1471,7 @@ app.post("/v1/auth/session/upgrade", {
 });
 
 app.post("/v1/auth/refresh", {
-  config: { rateLimit: { max: 60, timeWindow: "1 minute" } }
+  config: { rateLimit: { max: 2000, timeWindow: "1 minute" } }
 }, async (request, reply) => {
   const parsed = refreshSessionSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_REFRESH_REQUEST" });
