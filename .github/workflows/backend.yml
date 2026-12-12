@@ -244,6 +244,33 @@ jobs:
             -d "{\"participantIds\":[\"$second_id\"]}")
           conversation_id=$(printf '%s' "$conversation" | jq -r '.conversation.id')
 
+          # Legacy local pin/mute values are imported once per account, then
+          # the same membership preferences are visible from another install.
+          migrated_preferences=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/conversations/preferences/migrate \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg id "$conversation_id" '{pinnedConversationIds:[$id],mutedConversationIds:[$id]}')")
+          printf '%s' "$migrated_preferences" | jq -e '.migrated == true'
+          cross_device_preferences=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
+            -H "Authorization: Bearer $second_device_token")
+          printf '%s' "$cross_device_preferences" | jq --arg id "$conversation_id" --arg user "$first_id" -e \
+            'any(.conversations[]; .id == $id and any(.members[]; .userId == $user and .isPinned == true and .isMuted == true))'
+
+          curl --fail --silent --show-error -X PATCH "http://127.0.0.1:8080/v1/conversations/$conversation_id/preferences" \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d '{"isPinned":false}' | jq -e '.preferences.isPinned == false and .preferences.isMuted == true'
+          cross_device_unpinned=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
+            -H "Authorization: Bearer $second_device_token")
+          printf '%s' "$cross_device_unpinned" | jq --arg id "$conversation_id" --arg user "$first_id" -e \
+            'any(.conversations[]; .id == $id and any(.members[]; .userId == $user and .isPinned == false and .isMuted == true))'
+
+          curl --fail --silent --show-error -X PATCH "http://127.0.0.1:8080/v1/conversations/$conversation_id/preferences" \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d '{"isMuted":false}' | jq -e '.preferences.isPinned == false and .preferences.isMuted == false'
+          second_user_preferences=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/conversations \
+            -H "Authorization: Bearer $second_token")
+          printf '%s' "$second_user_preferences" | jq --arg id "$conversation_id" --arg user "$second_id" -e \
+            'any(.conversations[]; .id == $id and any(.members[]; .userId == $user and .isPinned == false and .isMuted == false))'
+
           curl --fail --silent --show-error -X POST "http://127.0.0.1:8080/v1/conversations/$conversation_id/messages" \
             -H "Authorization: Bearer $first_token" \
             -H "Content-Type: application/json" \
