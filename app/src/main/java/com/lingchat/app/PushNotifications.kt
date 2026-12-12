@@ -265,9 +265,10 @@ object PushNotifications {
         onResult: ((Boolean, String?) -> Unit)?
     ) {
         deviceRegistrationExecutor.execute {
+            var installationId: String? = null
             if (method == "POST") {
-                val currentAccessToken = CloudSessionVault.readAccessToken(context)
-                if (currentAccessToken != accessToken) {
+                val currentSession = CloudSessionVault.readSession(context)
+                if (currentSession?.accessToken != accessToken) {
                     onResult?.let { callback ->
                         Handler(Looper.getMainLooper()).post {
                             callback(false, "登录状态已变化，已取消旧账号的迟到设备登记")
@@ -275,6 +276,11 @@ object PushNotifications {
                     }
                     return@execute
                 }
+                // Do not bind a legacy JWT to a device ID until it has been
+                // exchanged for a server AuthSession; keep legacy clients working
+                // during the one-time upgrade window.
+                installationId = currentSession.deviceId
+                    .takeIf { currentSession.sessionId.isNotBlank() && it.isNotBlank() }
             }
             var result: Pair<Boolean, String?> = false to "设备登记请求未完成"
             for (attempt in 0 until REQUEST_MAX_ATTEMPTS) {
@@ -289,8 +295,12 @@ object PushNotifications {
                     connection.setRequestProperty("Authorization", "Bearer $accessToken")
                     connection.setRequestProperty("Content-Type", "application/json")
                     connection.doOutput = true
+                    val payload = JSONObject()
+                        .put("token", token)
+                        .put("platform", "ANDROID")
+                    installationId?.let { payload.put("deviceId", it) }
                     connection.outputStream.use {
-                        it.write(JSONObject().put("token", token).put("platform", "ANDROID").toString().toByteArray(Charsets.UTF_8))
+                        it.write(payload.toString().toByteArray(Charsets.UTF_8))
                     }
                     val code = connection.responseCode
                     if (code in 200..299) {
