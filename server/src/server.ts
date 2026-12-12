@@ -1144,11 +1144,13 @@ const identifierSchema = z.string().trim().min(3).max(190);
 const registerSchema = z.object({
   identifier: identifierSchema,
   displayName: z.string().trim().min(1).max(32),
-  password: z.string().min(8).max(128)
+  password: z.string().min(8).max(128),
+  deviceId: z.string().uuid().optional()
 });
 const loginSchema = z.object({
   identifier: identifierSchema,
-  password: z.string().min(1).max(128)
+  password: z.string().min(1).max(128),
+  deviceId: z.string().uuid().optional()
 });
 const authDeviceSchema = z.string().uuid();
 const refreshSessionSchema = z.object({
@@ -1544,7 +1546,7 @@ app.post("/v1/auth/logout", async (request, reply) => {
     data: { revokedAt: new Date() }
   });
   // Idempotent logout: do not reveal whether a supplied device session existed.
-  return reply.code(204).send({ revoked: revoked.count === 1 });
+  return reply.code(204).send();
 });
 
 app.get("/v1/me", async (request, reply) => {
@@ -3094,7 +3096,7 @@ app.get("/ws/:callId", { websocket: true }, (socket, request) => {
 });
 
 
-app.get("/v1/realtime", { websocket: true }, (socket, request) => {
+app.get("/v1/realtime", { websocket: true }, async (socket, request) => {
   const authorization = request.headers.authorization;
   if (!authorization?.startsWith("Bearer ")) {
     socket.close(1008, "Authentication required");
