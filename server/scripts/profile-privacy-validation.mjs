@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
+import WebSocket from "ws";
 
 const apiBase = process.env.XIA_XIAOJI_TEST_API ?? "http://127.0.0.1:8080";
 
@@ -61,6 +62,35 @@ async function search(token, query) {
   const path = "/v1/users/search?" + new URLSearchParams({ q: query }).toString();
   const result = await ok(path, { token });
   return result.users ?? [];
+}
+
+async function openProfileSocket(account) {
+  const socket = new WebSocket(apiBase.replace(/^http/, "ws") + "/v1/realtime", {
+    headers: { authorization: "Bearer " + account.accessToken }
+  });
+  await new Promise((resolve, reject) => {
+    socket.once("open", resolve);
+    socket.once("error", reject);
+  });
+  return socket;
+}
+
+function nextProfileEvent(socket, expectedUserId) {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      socket.off("message", onMessage);
+      reject(new Error("Timed out waiting for account profile.updated realtime event"));
+    }, 5000);
+    const onMessage = raw => {
+      let event;
+      try { event = JSON.parse(raw.toString()); } catch { return; }
+      if (event.type !== "profile.updated" || event.userId !== expectedUserId) return;
+      clearTimeout(timeout);
+      socket.off("message", onMessage);
+      resolve(event);
+    };
+    socket.on("message", onMessage);
+  });
 }
 
 async function main() {
@@ -177,6 +207,50 @@ async function main() {
   assert.ok(nowPublicSearch.some(user => user.id === target.user.id),
     "restoring public visibility must restore account search visibility");
 
+  // Profile fields and avatar changes must reach every connected installation,
+  // not only become visible after the next manual API refresh.
+  const profileSocket = await openProfileSocket(target);
+  try {
+    const nameEventPromise = nextProfileEvent(profileSocket, target.user.id);
+    const profileUpdate = await ok("/v1/me", {
+      token: targetDeviceB.accessToken,
+      method: "PATCH",
+      body: {
+        displayName: "跨设备昵称已更新",
+        bio: "跨设备签名已更新",
+        gender: "其他",
+        region: "云端同步测试"
+      }
+    });
+    assert.equal(profileUpdate.user.displayName, "跨设备昵称已更新");
+    const nameEvent = await nameEventPromise;
+    assert.equal(nameEvent.displayName, "跨设备昵称已更新", "connected installations must receive profile field changes");
+    assert.equal(nameEvent.bio, "跨设备签名已更新");
+    assert.equal(nameEvent.region, "云端同步测试");
+    const profileOnDeviceA = await ok("/v1/me", { token: target.accessToken });
+    assert.equal(profileOnDeviceA.user.displayName, "跨设备昵称已更新");
+    assert.equal(profileOnDeviceA.user.bio, "跨设备签名已更新");
+
+    const host = new URL(apiBase).hostname;
+    const avatarKey = "users/" + target.user.id + "/avatar/profile-ci-" + randomUUID() + ".jpg";
+    const avatarUrl = "https://" + host + "/v1/users/" + target.user.id +
+      "/avatar?key=" + encodeURIComponent(avatarKey);
+    const avatarEventPromise = nextProfileEvent(profileSocket, target.user.id);
+    const avatarUpdate = await ok("/v1/me/avatar", {
+      token: targetDeviceB.accessToken,
+      method: "PATCH",
+      body: { avatarUrl }
+    });
+    assert.equal(avatarUpdate.user.avatarUrl, avatarUrl);
+    const avatarEvent = await avatarEventPromise;
+    assert.equal(avatarEvent.avatarUrl, avatarUrl, "avatar changes must be broadcast to connected installations");
+    const avatarOnDeviceA = await ok("/v1/me", { token: target.accessToken });
+    assert.equal(avatarOnDeviceA.user.avatarUrl, avatarUrl,
+      "a second installation must read the updated avatar from the account API");
+  } finally {
+    profileSocket.close();
+  }
+
   const invalid = await request("/v1/me", {
     token: target.accessToken,
     method: "PATCH",
@@ -184,7 +258,7 @@ async function main() {
   });
   assert.equal(invalid.status, 400, "the API must reject non-boolean privacy values");
 
-  process.stdout.write("PROFILE_PRIVACY_VALIDATION_PASSED: account-wide persistence, exact/name search visibility, pending-vs-accepted friendship, private/public avatar authorization, and cross-device updates.\\n");
+  process.stdout.write("PROFILE_PRIVACY_VALIDATION_PASSED: account-wide visibility, search/avatar authorization, legacy migration, cross-device profile and avatar persistence, and realtime events.\\n");
 }
 
 main().catch(error => {
