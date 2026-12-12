@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Client } from "pg";
 import { randomUUID } from "node:crypto";
 
 const apiBase = process.env.XIA_XIAOJI_TEST_API ?? "http://127.0.0.1:8080";
@@ -75,7 +76,8 @@ async function main() {
     { role: "assistant", content: "你好，我是夏小集 AI 助手。", mode: "chat", type: "TEXT" },
     { role: "user", content: "帮我总结这段内容。", mode: "summary", type: "TEXT" },
     { role: "assistant", content: "重点有三个。", mode: "summary", type: "TEXT" },
-    { role: "assistant", content: "图片已生成。", mode: "image", type: "IMAGE", attachmentKey: "users/" + account.user.id + "/generated/ai-history-test.png" }
+    { role: "assistant", content: "图片已生成。", mode: "image", type: "IMAGE", attachmentKey: "users/" + account.user.id + "/generated/ai-history-test.png" },
+    { role: "assistant", content: "视频已生成。", mode: "video", type: "FILE", attachmentKey: "users/" + account.user.id + "/generated/ai-history-test.mp4" }
   ];
   const imported = await ok("/v1/ai/history/import", {
     token: deviceA.accessToken,
@@ -84,11 +86,11 @@ async function main() {
   });
   assert.equal(imported.success, true);
   assert.equal(imported.imported, true);
-  assert.equal(imported.importedCount, 4);
+  assert.equal(imported.importedCount, 5);
 
   const readOnOtherDevice = await ok("/v1/ai/history", { token: deviceB.accessToken });
   assert.equal(readOnOtherDevice.initialized, true, "second installation must see account initialization");
-  assert.equal(readOnOtherDevice.messages.length, 4, "second installation must see the imported account history");
+  assert.equal(readOnOtherDevice.messages.length, 5, "second installation must see the imported account history");
   assert.deepEqual(
     readOnOtherDevice.messages.map(item => [item.role, item.mode, item.content, item.type]),
     localHistory.map(item => [item.role, item.mode, item.content, item.type]),
@@ -99,6 +101,26 @@ async function main() {
     localHistory[3].attachmentKey,
     "same-account AI image history attachment key must be synchronized"
   );
+  assert.equal(readOnOtherDevice.messages[4].type, "FILE", "video/file result type must survive legacy history import");
+  assert.equal(readOnOtherDevice.messages[4].attachmentKey, localHistory[4].attachmentKey,
+    "same-account AI video result key must be synchronized");
+
+  // Video tasks are stored independently from the chat transcript, so another
+  // device can discover a generation task even after app process loss.
+  const db = new Client({ connectionString: process.env.DATABASE_URL });
+  await db.connect();
+  const videoJobId = "ai-history-video-" + randomUUID();
+  try {
+    await db.query(
+      'INSERT INTO "VideoGenerationJob" ("id", "userId", "providerTaskId", "prompt", "modelName", "modelVersion", "duration", "aspectRatio", "resolution", "status", "videoObjectKey") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
+      [videoJobId, account.user.id, "provider-" + randomUUID(), "测试视频任务", "ci-model", "2.5", 5, "16:9", "720P", "DONE", "users/" + account.user.id + "/generated/task.mp4"]
+    );
+  } finally {
+    await db.end();
+  }
+  const videosOnOtherDevice = await ok("/v1/ai/videos", { token: deviceB.accessToken });
+  assert.ok(videosOnOtherDevice.jobs.some(job => job.id === videoJobId),
+    "second installation must discover account-owned AI video jobs");
 
   const staleSecondImport = await ok("/v1/ai/history/import", {
     token: deviceB.accessToken,
@@ -132,6 +154,8 @@ async function main() {
   const isolated = await ok("/v1/ai/history", { token: otherAccount.accessToken });
   assert.equal(isolated.initialized, false);
   assert.deepEqual(isolated.messages, [], "AI history must remain isolated between accounts");
+  const isolatedVideos = await ok("/v1/ai/videos", { token: otherAccount.accessToken });
+  assert.deepEqual(isolatedVideos.jobs, [], "AI video jobs must remain isolated between accounts");
 
   process.stdout.write("AI_HISTORY_VALIDATION_PASSED: account-wide visibility, one-time import, attachment ownership, clear, and account isolation.\\n");
 }
