@@ -1047,6 +1047,86 @@ jobs:
           '
           echo "Firebase new-message push reached only the recipient device with text/media previews."
           kill "$push_api_pid" "$mock_pid" 2>/dev/null || true
+      - name: Smoke test refresh sessions, legacy upgrade and per-device revocation
+        run: |
+          set -euo pipefail
+
+          registered=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"refresh-session@example.test","displayName":"刷新会话测试","password":"refresh-password-123","refreshSessions":true,"deviceName":"CI 初始设备"}')
+          first_access=$(printf '%s' "$registered" | jq -er '.accessToken')
+          first_refresh=$(printf '%s' "$registered" | jq -er '.refreshToken')
+          first_session=$(printf '%s' "$registered" | jq -er '.sessionId')
+          test "$(printf '%s' "$first_refresh" | wc -c | tr -d ' ')" -eq 44
+
+          sessions=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/auth/sessions -H "Authorization: Bearer $first_access")
+          printf '%s' "$sessions" | jq -e --arg id "$first_session" '.sessions | any(.id == $id)' > /dev/null
+
+          rotated=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/refresh \
+            -H "Content-Type: application/json" -d "$(jq -nc --arg token "$first_refresh" '{refreshToken:$token}')")
+          rotated_access=$(printf '%s' "$rotated" | jq -er '.accessToken')
+          rotated_refresh=$(printf '%s' "$rotated" | jq -er '.refreshToken')
+          test "$first_refresh" != "$rotated_refresh"
+          test "$(printf '%s' "$rotated" | jq -er '.sessionId')" = "$first_session"
+
+          replay_status=$(curl --silent --show-error -o /tmp/xiaxiaoji-refresh-replay.json -w "%{http_code}" \
+            -X POST http://127.0.0.1:8080/v1/auth/refresh -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg token "$first_refresh" '{refreshToken:$token}')")
+          test "$replay_status" = "401"
+          jq -e '.error == "REFRESH_TOKEN_REUSE"' /tmp/xiaxiaoji-refresh-replay.json > /dev/null
+          revoked_access_status=$(curl --silent --show-error -o /tmp/xiaxiaoji-revoked-access.json -w "%{http_code}" \
+            http://127.0.0.1:8080/v1/me -H "Authorization: Bearer $rotated_access")
+          test "$revoked_access_status" = "401"
+
+          device_a=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/login \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"refresh-session@example.test","password":"refresh-password-123","refreshSessions":true,"deviceName":"CI 设备 A"}')
+          device_b=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/login \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"refresh-session@example.test","password":"refresh-password-123","refreshSessions":true,"deviceName":"CI 设备 B"}')
+          access_a=$(printf '%s' "$device_a" | jq -er '.accessToken')
+          refresh_a=$(printf '%s' "$device_a" | jq -er '.refreshToken')
+          access_b=$(printf '%s' "$device_b" | jq -er '.accessToken')
+          refresh_b=$(printf '%s' "$device_b" | jq -er '.refreshToken')
+          session_a=$(printf '%s' "$device_a" | jq -er '.sessionId')
+          session_b=$(printf '%s' "$device_b" | jq -er '.sessionId')
+          test "$session_a" != "$session_b"
+
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/logout \
+            -H "Content-Type: application/json" -d "$(jq -nc --arg token "$refresh_a" '{refreshToken:$token}')" | jq -e '.success == true' > /dev/null
+          access_a_status=$(curl --silent --show-error -o /tmp/xiaxiaoji-device-a-revoked.json -w "%{http_code}" \
+            http://127.0.0.1:8080/v1/me -H "Authorization: Bearer $access_a")
+          access_b_status=$(curl --silent --show-error -o /tmp/xiaxiaoji-device-b-active.json -w "%{http_code}" \
+            http://127.0.0.1:8080/v1/me -H "Authorization: Bearer $access_b")
+          test "$access_a_status" = "401"
+          test "$access_b_status" = "200"
+
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/logout-all \
+            -H "Authorization: Bearer $access_b" -H "Content-Type: application/json" -d '{}' \
+            | jq -e '.success == true and .revokedSessions >= 1' > /dev/null
+          access_b_after_all=$(curl --silent --show-error -o /tmp/xiaxiaoji-device-b-revoked.json -w "%{http_code}" \
+            http://127.0.0.1:8080/v1/me -H "Authorization: Bearer $access_b")
+          test "$access_b_after_all" = "401"
+
+          # Old clients that omit refreshSessions must still receive a 7-day
+          # bearer token, and the new client can upgrade that active session.
+          legacy=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"legacy-session@example.test","displayName":"旧版兼容测试","password":"legacy-password-123"}')
+          legacy_access=$(printf '%s' "$legacy" | jq -er '.accessToken')
+          printf '%s' "$legacy" | jq -e '.refreshToken == null' > /dev/null
+          legacy_me_status=$(curl --silent --show-error -o /tmp/xiaxiaoji-legacy-me.json -w "%{http_code}" \
+            http://127.0.0.1:8080/v1/me -H "Authorization: Bearer $legacy_access")
+          test "$legacy_me_status" = "200"
+          upgraded=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/session/upgrade \
+            -H "Authorization: Bearer $legacy_access" -H "Content-Type: application/json" -d '{"deviceName":"CI 升级设备"}')
+          upgraded_refresh=$(printf '%s' "$upgraded" | jq -er '.refreshToken')
+          upgraded_access=$(printf '%s' "$upgraded" | jq -er '.accessToken')
+          test -n "$upgraded_refresh"
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/me \
+            -H "Authorization: Bearer $upgraded_access" | jq -e '.user.identifier == "legacy-session@example.test"' > /dev/null
+
+          echo "Refresh rotation, replay revocation, per-device logout, logout-all and legacy-session upgrade passed."
       - name: Build deployment Docker image
         run: docker build -t xiaxiaoji-api:ci .
       - name: Report API log on failure
