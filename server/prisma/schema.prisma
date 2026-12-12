@@ -45,6 +45,7 @@ model User {
   favorites              Favorite[]
   videoGenerationJobs    VideoGenerationJob[]
   pushDevices            PushDevice[]
+  authSessions           AuthSession[]
   messageDeletions       MessageDeletion[]
   novelShelfItems        NovelShelfItem[]
   novelReadingProgress   NovelReadingProgress[]
@@ -214,6 +215,36 @@ model PushDevice {
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, lastSeenAt])
+}
+
+
+model AuthSession {
+  id                String             @id @default(cuid())
+  userId            String
+  deviceName        String?
+  createdAt         DateTime           @default(now())
+  lastUsedAt        DateTime           @default(now())
+  expiresAt         DateTime
+  absoluteExpiresAt DateTime
+  revokedAt         DateTime?
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokens            AuthRefreshToken[]
+
+  @@index([userId, revokedAt, lastUsedAt])
+  @@index([expiresAt])
+}
+
+model AuthRefreshToken {
+  id         String      @id @default(cuid())
+  sessionId  String
+  tokenHash  String      @unique
+  generation Int         @default(0)
+  createdAt  DateTime    @default(now())
+  consumedAt DateTime?
+  session    AuthSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, generation])
+  @@index([sessionId, createdAt])
 }
 
 model RtcCall {
