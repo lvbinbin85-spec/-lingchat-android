@@ -216,6 +216,30 @@ jobs:
             -H "Authorization: Bearer $second_device_token")
           test "$(printf '%s' "$second_device_user" | jq -r '.user.id')" = "$first_id"
 
+          # Legacy presence migrates once, then profile status is shared by
+          # the same account on another independently authenticated install.
+          legacy_presence=$(curl --fail --silent --show-error -X PATCH http://127.0.0.1:8080/v1/me/presence \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d '{"presenceStatus":"自定义状态","customPresenceText":"CI 正在测试","presenceSymbol":"◇","migrateLegacy":true}')
+          printf '%s' "$legacy_presence" | jq -e '.presence.presenceStatus == "自定义状态" and .presence.customPresenceText == "CI 正在测试"'
+          second_device_presence=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/me \
+            -H "Authorization: Bearer $second_device_token")
+          printf '%s' "$second_device_presence" | jq -e '.user.presenceStatus == "自定义状态" and .user.customPresenceText == "CI 正在测试" and .user.presenceSymbol == "◇"'
+
+          curl --fail --silent --show-error -X PATCH http://127.0.0.1:8080/v1/me/presence \
+            -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" \
+            -d '{"presenceStatus":"忙碌","customPresenceText":"正在开会","presenceSymbol":"●"}' \
+            | jq -e '.presence.presenceStatus == "忙碌" and .presence.customPresenceText == "正在开会"'
+          second_device_presence=$(curl --fail --silent --show-error http://127.0.0.1:8080/v1/me \
+            -H "Authorization: Bearer $second_device_token")
+          printf '%s' "$second_device_presence" | jq -e '.user.presenceStatus == "忙碌" and .user.customPresenceText == "正在开会"'
+
+          # A second stale installation cannot overwrite the account's migrated presence.
+          stale_presence_migration=$(curl --fail --silent --show-error -X PATCH http://127.0.0.1:8080/v1/me/presence \
+            -H "Authorization: Bearer $second_device_token" -H "Content-Type: application/json" \
+            -d '{"presenceStatus":"在线","customPresenceText":"","presenceSymbol":"●","migrateLegacy":true}')
+          printf '%s' "$stale_presence_migration" | jq -e '.presence.presenceStatus == "忙碌" and .presence.customPresenceText == "正在开会"'
+
           push_token="ci-fcm-registration-token-for-first-device-123456"
           register_status=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/push/devices -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"token\":\"$push_token\",\"platform\":\"ANDROID\"}")
           test "$register_status" = "204"
