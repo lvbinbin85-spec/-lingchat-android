@@ -3560,6 +3560,21 @@ private fun decodeAiHistory(raw: String?): List<ChatMessage> {
     }.getOrDefault(emptyList())
 }
 
+private fun ensureAiHistoryMessageIds(messages: List<ChatMessage>): List<ChatMessage> =
+    messages.map { message ->
+        if (message.id.isNullOrBlank()) message.copy(id = java.util.UUID.randomUUID().toString()) else message
+    }
+
+private fun aiHistoryFingerprint(message: ChatMessage): String =
+    listOf(
+        message.text,
+        message.fromMe.toString(),
+        message.time,
+        message.type,
+        message.attachmentKey.orEmpty(),
+        message.deliveryStatus
+    ).joinToString("\u0000")
+
 @Composable
 private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", onPromptConsumed: () -> Unit = {}) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -3584,15 +3599,83 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
             videoServiceEnabled = capabilities?.optBoolean("aiVideo") == true
         } catch (_: Exception) { videoServiceEnabled = false }
     }
+    val historySyncMutex = remember(session.userId) { Mutex() }
+    var historyLoaded by remember(session.userId) { mutableStateOf(false) }
+    var syncedFingerprints by remember(session.userId) { mutableStateOf(emptyMap<String, String>()) }
     val welcomeMessages = remember {
         listOf(
-            ChatMessage("你好，我是夏小集 AI 助手。", false, "现在"),
-            ChatMessage("可以直接问答、总结、翻译、智能回复，也可以使用 AI 生图和 AI 生视频。", false, "现在")
+            ChatMessage("你好，我是夏小集 AI 助手。", false, "现在", "welcome-1"),
+            ChatMessage("可以直接问答、总结、翻译、智能回复，也可以使用 AI 生图和 AI 生视频。", false, "现在", "welcome-2")
         )
     }
     var messages by remember(session.userId) {
-        val restored = decodeAiHistory(historyPrefs.getString(historyKey, null))
+        val restored = ensureAiHistoryMessageIds(decodeAiHistory(historyPrefs.getString(historyKey, null)))
         mutableStateOf(restored.ifEmpty { welcomeMessages })
+    }
+    LaunchedEffect(session.userId, session.accessToken) {
+        historySyncMutex.withLock {
+            try {
+                val local = ensureAiHistoryMessageIds(decodeAiHistory(historyPrefs.getString(historyKey, null)))
+                val cloud = cloudRequest("/v1/ai/history", session.accessToken)
+                val remote = ensureAiHistoryMessageIds(decodeAiHistory(cloud.optJSONArray("messages")?.toString()))
+                val clearedAt = cloud.optString("clearedAt").takeIf { it.isNotBlank() && it != "null" }
+                val remoteIds = remote.mapNotNull { it.id }.toSet()
+                val localOnly = if (clearedAt != null && remote.isEmpty()) {
+                    emptyList()
+                } else {
+                    local.filter { !it.id.isNullOrBlank() && it.id !in remoteIds && !it.id.startsWith("welcome-") }
+                }
+                messages = (remote + localOnly).takeLast(300).ifEmpty { welcomeMessages }
+                syncedFingerprints = remote.mapNotNull { item ->
+                    item.id?.let { it to aiHistoryFingerprint(item) }
+                }.toMap()
+            } catch (_: Exception) {
+                // Keep this installation's cached history available while the cloud is unreachable.
+            } finally {
+                historyLoaded = true
+            }
+        }
+    }
+    LaunchedEffect(messages, historyLoaded) {
+        if (!historyLoaded) return@LaunchedEffect
+        val candidates = ensureAiHistoryMessageIds(messages).filter { message ->
+            val id = message.id
+            id != null && !id.startsWith("welcome-") &&
+                syncedFingerprints[id] != aiHistoryFingerprint(message)
+        }
+        if (candidates.isEmpty()) return@LaunchedEffect
+        historySyncMutex.withLock {
+            val latest = ensureAiHistoryMessageIds(messages)
+            val pending = latest.filter { message ->
+                val id = message.id
+                id != null && !id.startsWith("welcome-") &&
+                    syncedFingerprints[id] != aiHistoryFingerprint(message)
+            }
+            for (batch in pending.chunked(20)) {
+                val payload = JSONObject().put("messages", JSONArray().apply {
+                    batch.forEach { message ->
+                        put(
+                            JSONObject()
+                                .put("id", message.id)
+                                .put("text", message.text)
+                                .put("fromMe", message.fromMe)
+                                .put("time", message.time)
+                                .put("type", message.type)
+                                .put("attachmentKey", message.attachmentKey)
+                        )
+                    }
+                })
+                try {
+                    cloudRequest("/v1/ai/history", session.accessToken, "POST", payload)
+                    syncedFingerprints = syncedFingerprints + batch.mapNotNull { message ->
+                        message.id?.let { it to aiHistoryFingerprint(message) }
+                    }.toMap()
+                } catch (_: Exception) {
+                    // Retain unsynced messages locally; a later edit/re-entry can retry.
+                    break
+                }
+            }
+        }
     }
     LaunchedEffect(messages, historyKey) {
         val historySnapshot = withContext(kotlinx.coroutines.Dispatchers.Default) { encodeAiHistory(messages) }
@@ -3600,15 +3683,37 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
             historyPrefs.edit().putString(historyKey, historySnapshot).apply()
         }
     }
+    fun appendAiMessage(message: ChatMessage) {
+        val identified = if (message.id.isNullOrBlank()) {
+            message.copy(id = java.util.UUID.randomUUID().toString())
+        } else message
+        messages = messages + identified
+    }
+    fun replaceAiProgressMessage(index: Int, message: ChatMessage) {
+        if (index !in messages.indices) return
+        val current = messages[index]
+        val identified = message.copy(id = current.id ?: java.util.UUID.randomUUID().toString())
+        messages = messages.toMutableList().also { it[index] = identified }
+    }
     // Drafts are small; keep their in-memory preference update immediate so fast navigation cannot lose text.
     SideEffect {
         historyPrefs.edit().putString(draftKey, draft).apply()
     }
     Column(Modifier.fillMaxSize()) {
         TopBar("AI 助手", "新对话", onRight = {
-            messages = welcomeMessages
-            draft = ""
-            historyPrefs.edit().remove(draftKey).apply()
+            scope.launch {
+                historySyncMutex.withLock {
+                    try {
+                        cloudRequest("/v1/ai/history", session.accessToken, "DELETE")
+                        syncedFingerprints = emptyMap()
+                        messages = welcomeMessages
+                        draft = ""
+                        historyPrefs.edit().remove(draftKey).apply()
+                    } catch (error: Exception) {
+                        aiError = error.message ?: "清空 AI 对话失败，请重试"
+                    }
+                }
+            }
         })
         Column(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp)) {
@@ -3675,7 +3780,7 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
                                 showVideoConfirm = true
                             } else {
                             val q = draft.trim()
-                            messages = messages + ChatMessage(q, true, "现在")
+                            appendAiMessage(ChatMessage(q, true, "现在"))
                             draft = ""
                             sending = true
                             aiError = ""
@@ -3689,7 +3794,7 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
                                             JSONObject().put("prompt", q).put("size", imageSize),
                                             readTimeoutMs = 300000
                                         )
-                                        messages = messages + ChatMessage("AI 图片已生成，点击打开查看。", false, "现在", null, "IMAGE", result.optString("key"))
+                                        appendAiMessage(ChatMessage("AI 图片已生成，点击打开查看。", false, "现在", null, "IMAGE", result.optString("key")))
                                     } else {
                                         val history = JSONArray()
                                         messages.takeLast(20).forEach { message ->
@@ -3697,11 +3802,11 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
                                         }
                                         val payload = JSONObject().put("prompt", q).put("mode", aiMode).put("history", history)
                                         val result = cloudRequest("/v1/ai/chat", session.accessToken, "POST", payload)
-                                        messages = messages + ChatMessage(result.optString("answer"), false, "现在")
+                                        appendAiMessage(ChatMessage(result.optString("answer"), false, "现在"))
                                     }
                                 } catch (e: Exception) {
                                     aiError = e.message ?: "AI 暂时不可用"
-                                    messages = messages + ChatMessage("这次没有连接成功：${aiError}", false, "现在")
+                                    appendAiMessage(ChatMessage("这次没有连接成功：${aiError}", false, "现在"))
                                 } finally { sending = false }
                             }
                             }
@@ -3721,13 +3826,13 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
                 showVideoConfirm = false
                 val prompt = draft.trim()
                 draft = ""
-                messages = messages + ChatMessage(prompt, true, "现在")
+                appendAiMessage(ChatMessage(prompt, true, "现在"))
                 sending = true
                 scope.launch {
                     try {
                         val payload = JSONObject().put("prompt", prompt).put("duration", videoDuration).put("aspectRatio", videoAspectRatio)
                         if (videoImageUrl.startsWith("https://")) payload.put("imageUrl", videoImageUrl.trim())
-                        messages = messages + ChatMessage("正在连接视频生成服务…", false, "现在")
+                        appendAiMessage(ChatMessage("正在连接视频生成服务…", false, "现在"))
                         val progressIndex = messages.lastIndex
                         val retryDelays = listOf(30_000L, 60_000L, 120_000L)
                         var created: JSONObject? = null
@@ -3742,13 +3847,13 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
                                 val waitMs = retryDelays[attempt]
                                 val waitSeconds = waitMs / 1000
                                 val waiting = ChatMessage("视频服务当前繁忙，${waitSeconds}秒后自动重试（${attempt + 1}/3）…", false, "现在")
-                                messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = waiting }
+                                replaceAiProgressMessage(progressIndex, waiting)
                                 delay(waitMs)
                             }
                         }
                         val createdJob = created ?: throw IllegalStateException("视频服务暂时繁忙，请稍后再试。")
                         val jobId = createdJob.getString("id")
-                        messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = ChatMessage("视频任务已提交，正在排队生成…", false, "现在") }
+                        replaceAiProgressMessage(progressIndex, ChatMessage("视频任务已提交，正在排队生成…", false, "现在"))
                         var finished = false
                         for (attempt in 0 until 180) {
                             delay(5000)
@@ -3757,23 +3862,23 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
                             if (status == "DONE") {
                                 val key = polled.optString("key")
                                 val completed = ChatMessage("视频已生成，点击播放。", false, "现在", null, "FILE", key)
-                                messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = completed }
+                                replaceAiProgressMessage(progressIndex, completed)
                                 finished = true
                                 break
                             }
                             if (status == "FAIL") {
                                 val failed = ChatMessage("视频生成失败：" + polled.optString("failureMessage", "请调整提示词后重试"), false, "现在")
-                                messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = failed }
+                                replaceAiProgressMessage(progressIndex, failed)
                                 finished = true
                                 break
                             }
                             val progress = ChatMessage(if (status == "WAIT") "视频任务排队中…" else "视频正在生成，请稍候…", false, "现在")
-                            messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = progress }
+                            replaceAiProgressMessage(progressIndex, progress)
                         }
-                        if (!finished) messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = ChatMessage("生成任务仍在云端运行，可稍后重新进入查看任务状态。", false, "现在") }
+                        if (!finished) replaceAiProgressMessage(progressIndex, ChatMessage("生成任务仍在云端运行，可稍后重新进入查看任务状态。", false, "现在"))
                     } catch (e: Exception) {
                         aiError = e.message ?: "视频生成暂时不可用"
-                        messages = messages + ChatMessage("视频任务未能提交：" + aiError, false, "现在")
+                        appendAiMessage(ChatMessage("视频任务未能提交：" + aiError, false, "现在"))
                     } finally { sending = false }
                 }
             }) { Text("确认生成") }
