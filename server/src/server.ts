@@ -3926,11 +3926,14 @@ const aiHistoryBatchSchema = z.object({
 app.get("/v1/ai/history", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
-  const latest = await prisma.aiChatMessage.findMany({
-    where: { userId },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    take: 300
-  });
+  const [latest, user] = await Promise.all([
+    prisma.aiChatMessage.findMany({
+      where: { userId },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 300
+    }),
+    prisma.user.findUnique({ where: { id: userId }, select: { aiHistoryClearedAt: true } })
+  ]);
   return {
     messages: latest.reverse().map((entry) => ({
       id: entry.clientMessageId,
@@ -3940,7 +3943,8 @@ app.get("/v1/ai/history", async (request, reply) => {
       type: entry.type,
       attachmentKey: entry.attachmentKey,
       deliveryStatus: "SENT"
-    }))
+    })),
+    clearedAt: user?.aiHistoryClearedAt?.toISOString() ?? null
   };
 });
 
@@ -3978,10 +3982,12 @@ app.post("/v1/ai/history", { config: { rateLimit: { max: 60, timeWindow: "1 minu
         }
       });
     }
-    return tx.aiChatMessage.findMany({
+    const rows = await tx.aiChatMessage.findMany({
       where: { userId, clientMessageId: { in: parsed.data.messages.map((entry) => entry.id) } },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }]
     });
+    await tx.user.update({ where: { id: userId }, data: { aiHistoryClearedAt: null } });
+    return rows;
   });
 
   sendRealtimeEvent(userId, { type: "ai.history.updated" });
@@ -4001,9 +4007,13 @@ app.post("/v1/ai/history", { config: { rateLimit: { max: 60, timeWindow: "1 minu
 app.delete("/v1/ai/history", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
-  await prisma.aiChatMessage.deleteMany({ where: { userId } });
+  const clearedAt = new Date();
+  await prisma.$transaction([
+    prisma.aiChatMessage.deleteMany({ where: { userId } }),
+    prisma.user.update({ where: { id: userId }, data: { aiHistoryClearedAt: clearedAt } })
+  ]);
   sendRealtimeEvent(userId, { type: "ai.history.updated" });
-  return { success: true };
+  return { success: true, clearedAt: clearedAt.toISOString() };
 });
 
 app.get("/v1/ai/capabilities", async (request, reply) => {
