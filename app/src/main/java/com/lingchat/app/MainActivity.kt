@@ -569,6 +569,7 @@ private fun XiaXiaoJiApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
     var activeAccount by remember { mutableStateOf(loadCloudSession(prefs)) }
+    var sessionBootstrapComplete by remember { mutableStateOf(activeAccount == null) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
     var aiPrefill by remember { mutableStateOf("") }
     var openAddFriendOnContacts by remember { mutableStateOf(false) }
@@ -608,8 +609,43 @@ private fun XiaXiaoJiApp() {
                 migrateLegacyDataOnce(prefs, prefix)
                 saveCloudSession(prefs, session)
                 activeAccount = session
+                sessionBootstrapComplete = true
+                PushNotifications.scheduleAutomaticDeviceMaintenance(context)
             }
         )
+        return
+    }
+
+    // Restore or upgrade this installation's session before loading any
+    // authenticated feature screen. Transient network failures do not discard
+    // a still-valid local session; background WorkManager will retry.
+    LaunchedEffect(signedIn.userId) {
+        val cachedUserId = signedIn.userId
+        when (withContext(Dispatchers.IO) { CloudSessionVault.refreshSession(context) }) {
+            SessionRefreshResult.SUCCESS -> {
+                CloudSessionVault.readSession(context)?.let { restored ->
+                    if (restored.userId == cachedUserId) activeAccount = restored
+                }
+            }
+            SessionRefreshResult.UNAUTHORIZED -> {
+                clearCloudSession(prefs)
+                activeAccount = null
+            }
+            SessionRefreshResult.TRANSIENT_FAILURE,
+            SessionRefreshResult.NO_SESSION -> Unit
+        }
+        sessionBootstrapComplete = true
+        PushNotifications.scheduleAutomaticDeviceMaintenance(context)
+    }
+
+    if (!sessionBootstrapComplete) {
+        Box(Modifier.fillMaxSize().background(AppBg), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = Green)
+                Spacer(Modifier.height(12.dp))
+                Text("正在安全恢复登录状态…", color = Sub, fontSize = 13.sp)
+            }
+        }
         return
     }
 
@@ -623,6 +659,22 @@ private fun XiaXiaoJiApp() {
             prefs.edit().putBoolean("push_notification_permission_prompted", true).commit()
             delay(900)
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(signedIn.userId) {
+        PushNotifications.scheduleAutomaticDeviceMaintenance(context)
+        // WorkManager can rotate this installation's token while the app stays
+        // open. Re-read the vault periodically so REST and WebSocket requests
+        // always adopt the latest access token without manual sign-in.
+        while (true) {
+            delay(60L * 60L * 1000L)
+            val latest = withContext(Dispatchers.IO) { CloudSessionVault.readSession(context) }
+            if (latest != null && latest.userId == signedIn.userId &&
+                latest.accessToken != activeAccount?.accessToken
+            ) {
+                activeAccount = latest
+            }
         }
     }
 
@@ -1120,8 +1172,12 @@ private fun XiaXiaoJiApp() {
         }
         fun registerPushDevice() {
             if (pushRegistrationInFlight || disposed) return
+            val latestSession = CloudSessionVault.readSession(context)
+                ?.takeIf { it.userId == signedIn.userId }
+                ?: signedIn
+            if (latestSession.accessToken != activeAccount?.accessToken) activeAccount = latestSession
             pushRegistrationInFlight = true
-            PushNotifications.registerCurrentToken(context, signedIn.accessToken) { registered, detail ->
+            PushNotifications.registerCurrentToken(context, latestSession.accessToken) { registered, detail ->
                 pushRegistrationInFlight = false
                 // The registration retry is durable and automatic. Only expose a
                 // quiet sync hint for permanent configuration errors; never ask
@@ -1346,7 +1402,10 @@ private fun XiaXiaoJiApp() {
             avatarUrl = signedIn.avatarUrl,
             accessToken = signedIn.accessToken,
             onLogout = {
-                PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
+                scope.launch(Dispatchers.IO) {
+                    CloudSessionVault.revokeSession(context, signedIn)
+                }
+                PushNotifications.cancelAutomaticDeviceMaintenance(context)
                 clearCloudSession(prefs)
                 activeAccount = null
             },
@@ -1525,7 +1584,10 @@ private fun XiaXiaoJiApp() {
                             avatarUrl = signedIn.avatarUrl,
                             accessToken = signedIn.accessToken,
                             onLogout = {
-                                PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
+                                scope.launch(Dispatchers.IO) {
+                                    CloudSessionVault.revokeSession(context, signedIn)
+                                }
+                                PushNotifications.cancelAutomaticDeviceMaintenance(context)
                                 clearCloudSession(prefs)
                                 activeAccount = null
                             },
@@ -1629,16 +1691,21 @@ private fun XiaXiaoJiApp() {
 }
 
 
-private data class CloudSession(
+internal data class CloudSession(
     val userId: String,
     val identifier: String,
     val displayName: String,
     val accessToken: String,
     val bio: String = "",
-    val avatarUrl: String? = null
+    val avatarUrl: String? = null,
+    val refreshToken: String = "",
+    val sessionId: String = "",
+    val deviceId: String = ""
 )
 
-private const val API_BASE_URL = "https://xiaxiaoji-api-difc.onrender.com"
+internal const val API_BASE_URL = "https://xiaxiaoji-api-difc.onrender.com"
+
+internal enum class SessionRefreshResult { SUCCESS, TRANSIENT_FAILURE, UNAUTHORIZED, NO_SESSION }
 
 /**
  * Encrypts the bearer token and session metadata with a non-exportable AES key
@@ -1712,17 +1779,153 @@ internal object CloudSessionVault {
     fun preferenceKey(): String = PREF_KEY
     fun legacyPreferenceKeys(): List<String> = legacyKeys
 
-    private fun readSession(context: Context): CloudSession? {
+    private val refreshLock = Any()
+
+    fun getOrCreateInstallationId(prefs: android.content.SharedPreferences): String {
+        val existing = prefs.getString("xiaxiaoji_installation_id", null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = java.util.UUID.randomUUID().toString()
+        check(prefs.edit().putString("xiaxiaoji_installation_id", created).commit()) {
+            "无法保存本机安装标识"
+        }
+        return created
+    }
+
+    fun readSession(context: Context): CloudSession? {
         val prefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
         val encrypted = prefs.getString(PREF_KEY, null) ?: return null
         return decrypt(encrypted)?.let(::parseCloudSession)
     }
 
-    fun readAccessToken(context: Context): String? =
-        readSession(context)?.accessToken
+    fun readAccessToken(context: Context): String? = readSession(context)?.accessToken
+    fun readUserId(context: Context): String? = readSession(context)?.userId
 
-    fun readUserId(context: Context): String? =
-        readSession(context)?.userId
+    /**
+     * Upgrade a legacy 0.9.56 session once, then rotate the per-installation
+     * refresh token. The synchronized section prevents WorkManager and the UI
+     * from rotating the same refresh token concurrently in one app process.
+     */
+    fun refreshSession(context: Context): SessionRefreshResult = synchronized(refreshLock) {
+        val prefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
+        val current = readSession(context) ?: return@synchronized SessionRefreshResult.NO_SESSION
+        val deviceId = current.deviceId.ifBlank { getOrCreateInstallationId(prefs) }
+        val upgradingLegacySession = current.refreshToken.isBlank() || current.sessionId.isBlank()
+        val endpoint = if (upgradingLegacySession) {
+            "$API_BASE_URL/v1/auth/session/upgrade"
+        } else {
+            "$API_BASE_URL/v1/auth/refresh"
+        }
+        var connection: java.net.HttpURLConnection? = null
+        try {
+            connection = (java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 20000
+                readTimeout = 25000
+                doOutput = true
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                if (upgradingLegacySession) {
+                    setRequestProperty("Authorization", "Bearer ${current.accessToken}")
+                }
+            }
+            val requestBody = if (upgradingLegacySession) {
+                JSONObject().put("deviceId", deviceId)
+            } else {
+                JSONObject()
+                    .put("sessionId", current.sessionId)
+                    .put("deviceId", deviceId)
+                    .put("refreshToken", current.refreshToken)
+            }
+            connection.outputStream.use {
+                it.write(requestBody.toString().toByteArray(Charsets.UTF_8))
+            }
+            val status = connection.responseCode
+            val body = (if (status in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (status == 401 || status == 403) return@synchronized SessionRefreshResult.UNAUTHORIZED
+            if (status == 409 || status == 408 || status == 429 || status >= 500) {
+                return@synchronized SessionRefreshResult.TRANSIENT_FAILURE
+            }
+            if (status !in 200..299) return@synchronized SessionRefreshResult.TRANSIENT_FAILURE
+
+            val response = JSONObject(body)
+            val user = response.optJSONObject("user") ?: return@synchronized SessionRefreshResult.TRANSIENT_FAILURE
+            val updated = CloudSession(
+                userId = user.optString("id").ifBlank { current.userId },
+                identifier = user.optString("identifier").ifBlank { current.identifier },
+                displayName = user.optString("displayName").ifBlank { current.displayName },
+                accessToken = response.optString("accessToken"),
+                bio = user.optString("bio"),
+                avatarUrl = user.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" },
+                refreshToken = response.optString("refreshToken"),
+                sessionId = response.optString("sessionId"),
+                deviceId = response.optString("deviceId").ifBlank { deviceId }
+            )
+            if (updated.accessToken.isBlank() || updated.refreshToken.isBlank() || updated.sessionId.isBlank()) {
+                return@synchronized SessionRefreshResult.TRANSIENT_FAILURE
+            }
+            saveCloudSession(prefs, updated)
+            SessionRefreshResult.SUCCESS
+        } catch (_: java.net.SocketTimeoutException) {
+            SessionRefreshResult.TRANSIENT_FAILURE
+        } catch (_: java.io.IOException) {
+            SessionRefreshResult.TRANSIENT_FAILURE
+        } catch (_: Exception) {
+            SessionRefreshResult.TRANSIENT_FAILURE
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    fun revokeSession(context: Context, session: CloudSession) {
+        synchronized(refreshLock) {
+            val prefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
+            val fcmToken = prefs.getString("fcm_device_token", null)
+            var connection: java.net.HttpURLConnection? = null
+            try {
+                if (session.refreshToken.isBlank() || session.sessionId.isBlank() || session.deviceId.isBlank()) {
+                    // A user upgrading from the previous 7-day-token app may sign
+                    // out before the one-time session upgrade succeeds. Remove only
+                    // this installation's FCM token while the legacy access token
+                    // is still valid; its JWT cannot be revoked server-side.
+                    if (fcmToken.isNullOrBlank()) return
+                    connection = (java.net.URL("$API_BASE_URL/v1/push/devices").openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "DELETE"
+                        connectTimeout = 8000
+                        readTimeout = 8000
+                        doOutput = true
+                        setRequestProperty("Authorization", "Bearer ${session.accessToken}")
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    connection.outputStream.use {
+                        it.write(JSONObject().put("token", fcmToken).toString().toByteArray(Charsets.UTF_8))
+                    }
+                    connection.responseCode
+                    return
+                }
+
+                connection = (java.net.URL("$API_BASE_URL/v1/auth/logout").openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                val body = JSONObject()
+                    .put("sessionId", session.sessionId)
+                    .put("deviceId", session.deviceId)
+                    .put("refreshToken", session.refreshToken)
+                    .put("fcmToken", fcmToken ?: JSONObject.NULL)
+                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                connection.responseCode
+            } catch (_: Exception) {
+                // Local logout still succeeds; an unrevoked server session expires
+                // automatically after its rolling 365-day inactivity window.
+            } finally {
+                connection?.disconnect()
+            }
+        }
+    }
 }
 
 private fun cloudSessionJson(session: CloudSession): String =
@@ -1733,6 +1936,9 @@ private fun cloudSessionJson(session: CloudSession): String =
         .put("accessToken", session.accessToken)
         .put("bio", session.bio)
         .put("avatarUrl", session.avatarUrl)
+        .put("refreshToken", session.refreshToken)
+        .put("sessionId", session.sessionId)
+        .put("deviceId", session.deviceId)
         .toString()
 
 private fun parseCloudSession(raw: String): CloudSession? = runCatching {
@@ -1750,7 +1956,10 @@ private fun parseCloudSession(raw: String): CloudSession? = runCatching {
         displayName = displayName,
         accessToken = token,
         bio = value.optString("bio"),
-        avatarUrl = value.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
+        avatarUrl = value.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" },
+        refreshToken = value.optString("refreshToken"),
+        sessionId = value.optString("sessionId"),
+        deviceId = value.optString("deviceId")
     )
 }.getOrNull()
 
@@ -1776,7 +1985,8 @@ private fun loadCloudSession(prefs: android.content.SharedPreferences): CloudSes
         displayName = prefs.getString("cloud_display_name", null).orEmpty(),
         accessToken = legacyToken,
         bio = prefs.getString("cloud_bio", "").orEmpty(),
-        avatarUrl = prefs.getString("cloud_avatar_url", null)
+        avatarUrl = prefs.getString("cloud_avatar_url", null),
+        deviceId = CloudSessionVault.getOrCreateInstallationId(prefs)
     )
     if (legacySession.userId.isBlank() || legacySession.identifier.isBlank() || legacySession.displayName.isBlank()) {
         clearCloudSession(prefs)
@@ -1869,7 +2079,10 @@ private suspend fun requestCloudAuth(path: String, payload: JSONObject): CloudSe
                 displayName = user.getString("displayName"),
                 accessToken = response.getString("accessToken"),
                 bio = user.optString("bio"),
-                avatarUrl = user.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
+                avatarUrl = user.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" },
+                refreshToken = response.optString("refreshToken"),
+                sessionId = response.optString("sessionId"),
+                deviceId = response.optString("deviceId")
             )
         } finally {
             connection.disconnect()
@@ -1878,6 +2091,7 @@ private suspend fun requestCloudAuth(path: String, payload: JSONObject): CloudSe
 
 @Composable
 private fun AuthScreen(onLogin: (CloudSession) -> Unit) {
+    val context = LocalContext.current
     var registerMode by remember { mutableStateOf(false) }
     var identifier by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
@@ -1954,9 +2168,11 @@ private fun AuthScreen(onLogin: (CloudSession) -> Unit) {
                             error = ""
                             scope.launch {
                                 try {
+                                    val authPrefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
                                     val payload = JSONObject()
                                         .put("identifier", id)
                                         .put("password", password)
+                                        .put("deviceId", CloudSessionVault.getOrCreateInstallationId(authPrefs))
                                     if (registerMode) payload.put("displayName", displayName.trim())
                                     val session = requestCloudAuth(
                                         if (registerMode) "/v1/auth/register" else "/v1/auth/login",

@@ -217,7 +217,8 @@ jobs:
           test "$(printf '%s' "$second_device_user" | jq -r '.user.id')" = "$first_id"
 
           push_token="ci-fcm-registration-token-for-first-device-123456"
-          register_status=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/push/devices -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"token\":\"$push_token\",\"platform\":\"ANDROID\"}")
+          first_device_id=$(printf '%s' "$first" | jq -r '.deviceId')
+          register_status=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/push/devices -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"token\":\"$push_token\",\"platform\":\"ANDROID\",\"deviceId\":\"$first_device_id\"}")
           test "$register_status" = "204"
           delete_status=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X DELETE http://127.0.0.1:8080/v1/push/devices -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"token\":\"$push_token\"}")
           test "$delete_status" = "204"
@@ -929,6 +930,103 @@ jobs:
             test "$limited_status" = "429"
           done
           echo "Two sessions for one account sharing one client IP have independent rate-limit buckets."
+      - name: Verify independent installation refresh and logout
+        working-directory: server
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+          JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
+          PORT: "8088"
+          HOST: 0.0.0.0
+        run: |
+          set -euo pipefail
+          npm start > /tmp/xiaxiaoji-installation-sessions-api.log 2>&1 &
+          api_pid=$!
+          trap "kill $api_pid 2>/dev/null || true" EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8088/healthz > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:8088/healthz > /dev/null
+
+          base="http://127.0.0.1:8088"
+          shared_ip="192.0.2.56"
+          device_one="11111111-1111-4111-8111-111111111111"
+          device_two="22222222-2222-4222-8222-222222222222"
+          first=$(curl --fail --silent --show-error -X POST "$base/v1/auth/register" \
+            -H "X-Forwarded-For: $shared_ip" -H "Content-Type: application/json" \
+            -d "{\"identifier\":\"installation-session@example.test\",\"displayName\":\"多设备会话测试\",\"password\":\"device-test-password-123\",\"deviceId\":\"$device_one\"}")
+          first_access=$(printf '%s' "$first" | jq -r '.accessToken')
+          first_refresh=$(printf '%s' "$first" | jq -r '.refreshToken')
+          first_session=$(printf '%s' "$first" | jq -r '.sessionId')
+          second=$(curl --fail --silent --show-error -X POST "$base/v1/auth/login" \
+            -H "X-Forwarded-For: $shared_ip" -H "Content-Type: application/json" \
+            -d "{\"identifier\":\"installation-session@example.test\",\"password\":\"device-test-password-123\",\"deviceId\":\"$device_two\"}")
+          second_access=$(printf '%s' "$second" | jq -r '.accessToken')
+          second_refresh=$(printf '%s' "$second" | jq -r '.refreshToken')
+          second_session=$(printf '%s' "$second" | jq -r '.sessionId')
+          test -n "$first_access" -a -n "$first_refresh" -a -n "$first_session"
+          test -n "$second_access" -a -n "$second_refresh" -a -n "$second_session"
+          test "$first_session" != "$second_session"
+          test "$(printf '%s' "$first" | jq -r '.deviceId')" = "$device_one"
+          test "$(printf '%s' "$second" | jq -r '.deviceId')" = "$device_two"
+
+          first_fcm="ci-installation-one-fcm-token-abcdefghijklmnopqrstuvwxyz"
+          second_fcm="ci-installation-two-fcm-token-abcdefghijklmnopqrstuvwxyz"
+          first_push=$(curl --fail --silent --show-error -X POST "$base/v1/push/devices" \
+            -H "Authorization: Bearer $first_access" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$first_fcm\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_one\"}")
+          second_push=$(curl --fail --silent --show-error -X POST "$base/v1/push/devices" \
+            -H "Authorization: Bearer $second_access" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$second_fcm\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_two\"}")
+          device_one_token_theft=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \
+            -X POST "$base/v1/push/devices" -H "Authorization: Bearer $first_access" \
+            -H "Content-Type: application/json" \
+            -d "{\"token\":\"$second_fcm\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_one\"}")
+          test "$device_one_token_theft" = "409"
+
+          # Verify both installations are registered separately before sign-out.
+          second_device_verify=$(curl --fail --silent --show-error -X POST "$base/v1/push/devices/verify" \
+            -H "Authorization: Bearer $second_access" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$second_fcm\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_two\"}")
+          test "$(printf '%s' "$second_device_verify" | jq -r '.currentDeviceRegistered')" = "true"
+
+          # Rotate only device one's refresh token; replay of the previous token must fail.
+          rotated=$(curl --fail --silent --show-error -X POST "$base/v1/auth/refresh" \
+            -H "X-Forwarded-For: $shared_ip" -H "Content-Type: application/json" \
+            -d "{\"sessionId\":\"$first_session\",\"deviceId\":\"$device_one\",\"refreshToken\":\"$first_refresh\"}")
+          rotated_access=$(printf '%s' "$rotated" | jq -r '.accessToken')
+          rotated_refresh=$(printf '%s' "$rotated" | jq -r '.refreshToken')
+          test -n "$rotated_access" -a -n "$rotated_refresh"
+          test "$rotated_refresh" != "$first_refresh"
+          replay_status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \
+            -X POST "$base/v1/auth/refresh" -H "Content-Type: application/json" \
+            -d "{\"sessionId\":\"$first_session\",\"deviceId\":\"$device_one\",\"refreshToken\":\"$first_refresh\"}")
+          test "$replay_status" = "401"
+
+          # Sign out device one. Its access token must stop working; device two stays active.
+          logout_status=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \
+            -X POST "$base/v1/auth/logout" -H "Content-Type: application/json" \
+            -d "{\"sessionId\":\"$first_session\",\"deviceId\":\"$device_one\",\"refreshToken\":\"$rotated_refresh\",\"fcmToken\":\"$first_fcm\"}")
+          test "$logout_status" = "204"
+          first_after_logout=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer $rotated_access" "$base/v1/me")
+          second_after_logout=$(curl --silent --show-error -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer $second_access" "$base/v1/me")
+          test "$first_after_logout" = "401"
+          test "$second_after_logout" = "200"
+
+          second_device_after_logout=$(curl --fail --silent --show-error -X POST "$base/v1/push/devices/verify" \
+            -H "Authorization: Bearer $second_access" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$second_fcm\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_two\"}")
+          test "$(printf '%s' "$second_device_after_logout" | jq -r '.currentDeviceRegistered')" = "true"
+          test "$(printf '%s' "$second_device_after_logout" | jq -r '.deviceCount')" = "1"
+
+          # Device two can still independently rotate its own refresh credential.
+          second_rotated=$(curl --fail --silent --show-error -X POST "$base/v1/auth/refresh" \
+            -H "Content-Type: application/json" \
+            -d "{\"sessionId\":\"$second_session\",\"deviceId\":\"$device_two\",\"refreshToken\":\"$second_refresh\"}")
+          test "$(printf '%s' "$second_rotated" | jq -r '.sessionId')" = "$second_session"
+          echo "Per-installation refresh rotation, push-token ownership, and one-device logout isolation passed."
       - name: Verify Firebase new-message push delivery
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
