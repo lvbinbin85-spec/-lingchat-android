@@ -1345,7 +1345,7 @@ private fun XiaXiaoJiApp() {
         detailTitle == "七猫免费书库" -> QimaoFreeBooksScreen(onBack = { detailTitle = "小说" })
         detailTitle == "小说详情" && novelSelectedBookId != null -> NovelDetailScreen(session = signedIn, bookId = novelSelectedBookId!!, onBack = { detailTitle = "小说" }, onRead = { n -> novelSelectedChapterNumber = n; detailTitle = "小说阅读" })
         detailTitle == "小说阅读" && novelSelectedBookId != null -> NovelReaderScreen(session = signedIn, bookId = novelSelectedBookId!!, chapterNumber = novelSelectedChapterNumber, onBack = { detailTitle = "小说详情" }, onChapterChange = { novelSelectedChapterNumber = it })
-        detailTitle == "AI助手" -> AssistantScreen(session = signedIn, initialPrompt = aiPrefill, onPromptConsumed = { aiPrefill = "" })
+        detailTitle == "AI助手" -> AssistantScreen(session = signedIn, realtimeEvents = realtimeEvents, initialPrompt = aiPrefill, onPromptConsumed = { aiPrefill = "" })
         detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, session = signedIn, onBack = { detailTitle = null })
         detailTitle == "扫一扫" -> QrScanScreen(session = signedIn, onBack = { detailTitle = null })
@@ -1474,6 +1474,7 @@ private fun XiaXiaoJiApp() {
                         )
                         MainTab.Assistant -> AssistantScreen(
                             session = signedIn,
+                            realtimeEvents = realtimeEvents,
                             initialPrompt = aiPrefill,
                             onPromptConsumed = { aiPrefill = "" }
                         )
@@ -3576,7 +3577,7 @@ private fun aiHistoryFingerprint(message: ChatMessage): String =
     ).joinToString("\u0000")
 
 @Composable
-private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", onPromptConsumed: () -> Unit = {}) {
+private fun AssistantScreen(session: CloudSession, realtimeEvents: kotlinx.coroutines.flow.SharedFlow<String>, initialPrompt: String = "", onPromptConsumed: () -> Unit = {}) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val context = LocalContext.current
     val historyPrefs = remember(session.userId) { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
@@ -3633,6 +3634,23 @@ private fun AssistantScreen(session: CloudSession, initialPrompt: String = "", o
                 // Keep this installation's cached history available while the cloud is unreachable.
             } finally {
                 historyLoaded = true
+            }
+        }
+    }
+    LaunchedEffect(realtimeEvents, session.userId, session.accessToken) {
+        realtimeEvents.collect { raw ->
+            val event = runCatching { JSONObject(raw) }.getOrNull() ?: return@collect
+            if (event.optString("type") != "ai.history.updated") return@collect
+            historySyncMutex.withLock {
+                runCatching {
+                    val cloud = cloudRequest("/v1/ai/history", session.accessToken)
+                    val remote = ensureAiHistoryMessageIds(decodeAiHistory(cloud.optJSONArray("messages")?.toString()))
+                    val clearedAt = cloud.optString("clearedAt").takeIf { it.isNotBlank() && it != "null" }
+                    messages = if (clearedAt != null && remote.isEmpty()) welcomeMessages else remote.ifEmpty { welcomeMessages }
+                    syncedFingerprints = remote.mapNotNull { item ->
+                        item.id?.let { it to aiHistoryFingerprint(item) }
+                    }.toMap()
+                }
             }
         }
     }
