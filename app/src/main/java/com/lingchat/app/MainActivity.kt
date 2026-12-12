@@ -4003,7 +4003,7 @@ private fun AssistantScreen(
                         .put("role", if (message.fromMe) "user" else "assistant")
                         .put("content", message.text)
                         .put("mode", "chat")
-                        .put("type", if (message.type == "IMAGE") "IMAGE" else "TEXT")
+                        .put("type", when (message.type) { "IMAGE" -> "IMAGE"; "FILE" -> "FILE"; else -> "TEXT" })
                         .put("attachmentKey", message.attachmentKey)
                 )
             }
@@ -4015,25 +4015,75 @@ private fun AssistantScreen(
             )
         }
         val latest = cloudRequest("/v1/ai/history", session.accessToken)
+        val timeline = mutableListOf<Pair<Long, ChatMessage>>()
+        fun timestampOf(raw: String): Long = runCatching {
+            java.time.Instant.parse(raw).toEpochMilli()
+        }.getOrDefault(0L)
         val array = latest.optJSONArray("messages") ?: JSONArray()
-        val restored = buildList {
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                val rawCreatedAt = item.optString("createdAt")
-                add(
-                    ChatMessage(
-                        text = item.optString("content"),
-                        fromMe = item.optString("role") == "user",
-                        time = if (rawCreatedAt.isBlank()) "现在" else formatConversationTime(rawCreatedAt),
-                        id = item.optString("id").takeIf { it.isNotBlank() && it != "null" },
-                        type = item.optString("type", "TEXT"),
-                        attachmentKey = item.optString("attachmentKey").takeIf { it.isNotBlank() && it != "null" },
-                        deliveryStatus = "SENT"
-                    )
-                )
-            }
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val rawCreatedAt = item.optString("createdAt")
+            val timestamp = timestampOf(rawCreatedAt)
+            timeline += timestamp to ChatMessage(
+                text = item.optString("content"),
+                fromMe = item.optString("role") == "user",
+                time = if (rawCreatedAt.isBlank()) "现在" else formatConversationTime(rawCreatedAt),
+                id = item.optString("id").takeIf { it.isNotBlank() && it != "null" },
+                type = item.optString("type", "TEXT"),
+                attachmentKey = item.optString("attachmentKey").takeIf { it.isNotBlank() && it != "null" },
+                deliveryStatus = "SENT"
+            )
         }
-        messages = restored.ifEmpty { welcomeMessages }
+
+        // Video jobs are account-owned PostgreSQL records. Restore them alongside
+        // text/image history so another installation can discover generated work.
+        var videoHistory = cloudRequest("/v1/ai/videos", session.accessToken)
+        var videoJobs = videoHistory.optJSONArray("jobs") ?: JSONArray()
+        val activeJob = (0 until videoJobs.length())
+            .mapNotNull { videoJobs.optJSONObject(it) }
+            .firstOrNull { it.optString("status") == "WAIT" || it.optString("status") == "RUN" }
+        if (activeJob != null) {
+            // Job detail polling updates cloud status and the saved video object key.
+            runCatching {
+                cloudRequest("/v1/ai/video/" + activeJob.optString("id"), session.accessToken)
+            }
+            videoHistory = cloudRequest("/v1/ai/videos", session.accessToken)
+            videoJobs = videoHistory.optJSONArray("jobs") ?: JSONArray()
+        }
+        for (index in 0 until videoJobs.length()) {
+            val job = videoJobs.optJSONObject(index) ?: continue
+            val jobId = job.optString("id")
+            val createdAt = job.optString("createdAt")
+            val timestamp = timestampOf(createdAt)
+            val time = if (createdAt.isBlank()) "现在" else formatConversationTime(createdAt)
+            val status = job.optString("status")
+            val key = job.optString("videoObjectKey").takeIf { it.isNotBlank() && it != "null" }
+            val seconds = job.optInt("duration")
+            val ratio = job.optString("aspectRatio")
+            val resultText = when (status) {
+                "DONE" -> "视频已生成（" + seconds + "秒 · " + ratio + "），点击播放。"
+                "FAIL" -> "视频生成失败：" + job.optString("failureMessage", "请调整提示词后重试")
+                "RUN" -> "视频正在生成，请稍候…"
+                else -> "视频任务排队中…"
+            }
+            timeline += timestamp to ChatMessage(
+                text = job.optString("prompt"),
+                fromMe = true,
+                time = time,
+                id = "ai-video-prompt-" + jobId,
+                type = "TEXT"
+            )
+            timeline += (timestamp + 1L) to ChatMessage(
+                text = resultText,
+                fromMe = false,
+                time = time,
+                id = "ai-video-result-" + jobId,
+                type = if (status == "DONE" && key != null) "FILE" else "TEXT",
+                attachmentKey = if (status == "DONE") key else null,
+                deliveryStatus = "SENT"
+            )
+        }
+        messages = timeline.sortedBy { it.first }.map { it.second }.ifEmpty { welcomeMessages }
     }
     LaunchedEffect(session.accessToken, historyRefreshSignal) {
         try {
@@ -4145,7 +4195,7 @@ private fun AssistantScreen(
                                             JSONObject().put("prompt", q).put("size", imageSize),
                                             readTimeoutMs = 300000
                                         )
-                                        messages = messages + ChatMessage("AI 图片已生成，点击打开查看。", false, "现在", null, "IMAGE", result.optString("key"))
+                                        refreshCloudAiHistory()
                                     } else {
                                         val history = JSONArray()
                                         messages.takeLast(20).forEach { message ->
