@@ -115,6 +115,8 @@ jobs:
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
           JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
+          AUTH_REGISTER_RATE_LIMIT_MAX: "30"
+          AUTH_LOGIN_RATE_LIMIT_MAX: "30"
           PORT: "8080"
           HOST: 0.0.0.0
       - name: Validate refresh-session lifecycle against PostgreSQL
