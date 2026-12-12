@@ -2122,6 +2122,59 @@ private object CloudSessionRuntime {
     fun currentAccessToken(fallback: String): String =
         session?.accessToken ?: fallback
 
+    suspend fun accessTokenForBackground(context: Context): String? =
+        refreshMutex.withLock {
+            val prefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
+            val current = loadCloudSession(prefs) ?: return@withLock null
+            val needsUpgrade = current.refreshToken.isNullOrBlank()
+            val expiresAt = current.accessTokenExpiresAt ?: 0L
+            if (!needsUpgrade && expiresAt > System.currentTimeMillis() + 120_000L) {
+                session = current
+                return@withLock current.accessToken
+            }
+
+            try {
+                val updated = if (needsUpgrade) requestCloudSessionUpgrade(current)
+                    else requestCloudSessionRefresh(current)
+
+                // Never restore a session after the user has logged out or switched accounts
+                // while the refresh request was in flight.
+                val latest = loadCloudSession(prefs) ?: return@withLock null
+                if (latest.userId != current.userId ||
+                    latest.sessionId != current.sessionId ||
+                    latest.refreshToken != current.refreshToken ||
+                    latest.accessToken != current.accessToken
+                ) {
+                    session = latest
+                    return@withLock latest.accessToken
+                }
+
+                saveCloudSession(prefs, updated)
+                session = updated
+                withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    onUpdated?.invoke(updated)
+                }
+                updated.accessToken
+            } catch (_: CloudSessionRejectedException) {
+                val latest = loadCloudSession(prefs)
+                if (latest?.userId == current.userId &&
+                    latest.sessionId == current.sessionId &&
+                    latest.refreshToken == current.refreshToken &&
+                    latest.accessToken == current.accessToken
+                ) {
+                    clearCloudSession(prefs)
+                    session = null
+                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        onInvalid?.invoke()
+                    }
+                    null
+                } else {
+                    session = latest
+                    latest?.accessToken
+                }
+            }
+        }
+
     suspend fun ensureRefreshSession() {
         refreshMutex.withLock {
             val current = session ?: return@withLock
@@ -2176,6 +2229,9 @@ private object CloudSessionRuntime {
         }
     }
 }
+
+internal suspend fun getValidCloudAccessTokenForBackground(context: Context): String? =
+    CloudSessionRuntime.accessTokenForBackground(context)
 
 private suspend fun cloudRequest(
     path: String,
