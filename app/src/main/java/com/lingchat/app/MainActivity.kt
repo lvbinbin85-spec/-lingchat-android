@@ -809,6 +809,18 @@ private fun XiaXiaoJiApp() {
         }
     }
     var syncMessage by remember { mutableStateOf("正在连接实时消息…") }
+    LaunchedEffect(signedIn.userId, signedIn.accessToken) {
+        try {
+            val user = cloudRequest("/v1/me", signedIn.accessToken).optJSONObject("user")
+            if (user != null) {
+                presenceStatus = user.optString("presenceStatus", "在线")
+                customPresenceText = user.optString("presenceCustomText")
+                presenceSymbol = user.optString("presenceSymbol", "●")
+            }
+        } catch (_: Exception) {
+            // Retain the last account-scoped local snapshot while the network is unavailable.
+        }
+    }
     var conversationRefreshSignal by remember { mutableIntStateOf(0) }
     val realtimeEvents = remember { kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 128) }
     val latestActiveCall by rememberUpdatedState(activeCall)
@@ -849,6 +861,13 @@ private fun XiaXiaoJiApp() {
                                 mutedConversationIds - conversationId
                             }
                         }
+                    }
+                }
+                "user.presence.updated" -> {
+                    if (event.optString("userId") == signedIn.userId) {
+                        presenceStatus = event.optString("presenceStatus", "在线")
+                        customPresenceText = event.optString("presenceCustomText")
+                        presenceSymbol = event.optString("presenceSymbol", "●")
                     }
                 }
                 "message.created", "message.hidden", "message.recalled" -> {
@@ -1485,9 +1504,26 @@ private fun XiaXiaoJiApp() {
                             customPresenceText = customPresenceText,
                             presenceSymbol = presenceSymbol,
                             onPresenceChange = { status, customText, symbol ->
-                                presenceStatus = status
-                                customPresenceText = customText
-                                presenceSymbol = symbol
+                                scope.launch {
+                                    try {
+                                        val result = cloudRequest(
+                                            "/v1/me",
+                                            signedIn.accessToken,
+                                            "PATCH",
+                                            JSONObject()
+                                                .put("presenceStatus", status)
+                                                .put("presenceCustomText", customText)
+                                                .put("presenceSymbol", symbol)
+                                        )
+                                        val user = result.optJSONObject("user")
+                                        presenceStatus = user?.optString("presenceStatus", status) ?: status
+                                        customPresenceText = user?.optString("presenceCustomText", customText) ?: customText
+                                        presenceSymbol = user?.optString("presenceSymbol", symbol) ?: symbol
+                                        syncMessage = "在线状态已同步到账号的所有设备"
+                                    } catch (error: Exception) {
+                                        syncMessage = error.message ?: "在线状态同步失败，请重试"
+                                    }
+                                }
                             },
                             notice = syncMessage
                         )
