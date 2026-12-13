@@ -6263,7 +6263,7 @@ private fun CloudflareVideoSurface(
                     ) {
                         mainHandler.post {
                             latestRendererState.value.invoke(
-                                "收到 ${videoWidth}×${videoHeight} 视频帧，rotation=\$rotation"
+                                "收到 ${videoWidth}×${videoHeight} 视频帧，rotation=$rotation"
                             )
                         }
                     }
