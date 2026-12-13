@@ -6159,7 +6159,7 @@ private fun CloudflareCallScreen(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 5.dp)
                 )
-            }            } else {
+            } else {
                 Spacer(Modifier.weight(1f))
                 Box(Modifier.size(140.dp).background(Color(0xFF253D35), CircleShape), contentAlignment = Alignment.Center) {
                     Text(call.title.take(1).ifBlank { "友" }, color = Green, fontSize = 56.sp, fontWeight = FontWeight.Medium)
