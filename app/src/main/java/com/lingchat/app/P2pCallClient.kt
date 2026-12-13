@@ -733,7 +733,7 @@ internal class P2pCallClient(
                                 remoteVideoFrames.get() == 0L ->
                                     "视频诊断：对方视频已解码，但渲染器尚未收到可显示帧"
                                 !remoteRendererDisplayed.get() ->
-                                    "视频诊断：对方解码帧已到达渲染器，但远端 SurfaceView 尚未更新纹理"
+                                    "视频诊断：对方解码帧已到达，但远端 SurfaceViewRenderer 尚未触发 EGL 首帧绘制"
                                 !localRendererDisplayed.get() ->
                                     "视频诊断：远端 SurfaceViewRenderer 已触发 EGL 首帧绘制，但本机预览尚未触发"
                                 else ->
@@ -759,8 +759,8 @@ internal class P2pCallClient(
 
     /**
      * Mark renderer progress only after an actual first-frame render callback.
-     * The remote SurfaceView also reports its buffer update; the local preview
-     * uses SurfaceViewRenderer and therefore reports its EGL first-frame callback.
+     * EGL callbacks indicate that frames entered the renderer; PixelCopy below
+     * samples the actual SurfaceView buffers so black output is not misreported.
      */
     fun markRendererDisplayed(isLocal: Boolean) {
         if (closed) return
@@ -1017,7 +1017,7 @@ internal fun P2pCallScreen(
                                 onLocalRendererState = { localRendererState = it },
                                 onRemoteFirstFrameRendered = {
                                     activeClient.markRendererDisplayed(isLocal = false)
-                                     connectionState = "对方视频 EGL 首帧回调已触发，正在核验 Surface 实际像素"
+                                    connectionState = "对方视频 EGL 首帧回调已触发，正在核验 Surface 实际像素"
                                 },
                                 onLocalFirstFrameRendered = {
                                     activeClient.markRendererDisplayed(isLocal = true)
@@ -1346,7 +1346,6 @@ private fun P2pVideoCallSurface(
 
             remote?.apply {
                 visibility = if (remoteTrack != null) View.VISIBLE else View.INVISIBLE
-                isOpaque = true
                 setMirror(false)
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             }
