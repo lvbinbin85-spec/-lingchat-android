@@ -1085,62 +1085,110 @@ internal fun SharedVideoCallSurface(
     fun verifySurfacePixels(
         view: SurfaceViewRenderer,
         label: String,
-        report: (String) -> Unit
+        report: (String) -> Unit,
+        retryAttempt: Int = 0
     ) {
+        val maxRetries = 5
+        val retryDelaysMs = longArrayOf(250L, 450L, 750L, 1_200L, 1_800L)
+
+        fun retryOrReport(message: String) {
+            if (retryAttempt < maxRetries) {
+                val delay = retryDelaysMs[retryAttempt]
+                report("$label $message；${delay}ms 后重试（第 ${retryAttempt + 1}/$maxRetries 次）")
+                mainHandler.postDelayed({
+                    if (view.isAttachedToWindow) {
+                        verifySurfacePixels(view, label, report, retryAttempt + 1)
+                    } else {
+                        report("$label Surface 已离开窗口，停止像素核验")
+                    }
+                }, delay)
+            } else {
+                report("$label $message；已达到像素核验重试上限")
+            }
+        }
+
         val width = view.width
         val height = view.height
-        if (width <= 0 || height <= 0 || !view.holder.surface.isValid) {
-            report("$label Surface 尚不可读取：视图=${width}×${height}，surfaceValid=${view.holder.surface.isValid}")
+        val surfaceValid = runCatching { view.holder.surface.isValid }.getOrDefault(false)
+        if (width <= 0 || height <= 0 || !surfaceValid || !view.isAttachedToWindow) {
+            retryOrReport(
+                "Surface 尚未就绪：视图=${width}×${height}，surfaceValid=$surfaceValid，attached=${view.isAttachedToWindow}"
+            )
             return
         }
+
+        // A small destination is enough for a luma grid and avoids allocating a
+        // full-screen bitmap just to verify that the Surface contains video.
         val bitmap = runCatching {
-            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
         }.getOrElse {
             report("$label Surface 像素采样位图创建失败：${it.message ?: it.javaClass.simpleName}")
             return
         }
+
         try {
             PixelCopy.request(
                 view,
                 bitmap,
                 { result ->
                     try {
-                        if (result != PixelCopy.SUCCESS) {
-                            report("$label Surface 像素采样失败：PixelCopy result=$result")
-                        } else {
-                            var totalLuma = 0L
-                            var litSamples = 0
-                            var samples = 0
-                            for (row in 1..5) {
-                                for (column in 1..5) {
-                                    val x = (width * column / 6).coerceIn(0, width - 1)
-                                    val y = (height * row / 6).coerceIn(0, height - 1)
-                                    val pixel = bitmap.getPixel(x, y)
-                                    val red = android.graphics.Color.red(pixel)
-                                    val green = android.graphics.Color.green(pixel)
-                                    val blue = android.graphics.Color.blue(pixel)
-                                    val luma = (red * 299 + green * 587 + blue * 114) / 1000
-                                    totalLuma += luma
-                                    if (luma > 24) litSamples++
-                                    samples++
+                        when {
+                            result == PixelCopy.ERROR_SOURCE_NO_DATA -> {
+                                // EGL's first-frame callback can arrive before the
+                                // Surface has queued a buffer. Android documents
+                                // result=3 as ERROR_SOURCE_NO_DATA; retry instead
+                                // of immediately declaring the renderer broken.
+                                retryOrReport("Surface 尚无已提交的图像缓冲帧（PixelCopy result=3）")
+                            }
+                            result != PixelCopy.SUCCESS -> {
+                                val reason = when (result) {
+                                    PixelCopy.ERROR_TIMEOUT -> "读取 Surface 缓冲帧超时"
+                                    PixelCopy.ERROR_SOURCE_INVALID -> "Surface 无效或已销毁"
+                                    PixelCopy.ERROR_DESTINATION_INVALID -> "像素采样目标位图无效"
+                                    else -> "未知 PixelCopy 错误"
+                                }
+                                report("$label Surface 像素采样失败：$reason（result=$result）")
+                            }
+                            else -> {
+                                var totalLuma = 0L
+                                var litSamples = 0
+                                var samples = 0
+                                for (row in 1..5) {
+                                    for (column in 1..5) {
+                                        val x = (bitmap.width * column / 6).coerceIn(0, bitmap.width - 1)
+                                        val y = (bitmap.height * row / 6).coerceIn(0, bitmap.height - 1)
+                                        val pixel = bitmap.getPixel(x, y)
+                                        val red = android.graphics.Color.red(pixel)
+                                        val green = android.graphics.Color.green(pixel)
+                                        val blue = android.graphics.Color.blue(pixel)
+                                        val luma = (red * 299 + green * 587 + blue * 114) / 1000
+                                        totalLuma += luma
+                                        if (luma > 24) litSamples++
+                                        samples++
+                                    }
+                                }
+                                val average = if (samples == 0) 0 else (totalLuma / samples).toInt()
+                                val visible = average > 18 && litSamples >= 3
+                                if (visible) {
+                                    report(
+                                        "$label Surface 实际像素抽样：平均亮度 $average/255，亮点 $litSamples/$samples，检测到非黑画面"
+                                    )
+                                } else {
+                                    retryOrReport(
+                                        "Surface 已返回缓冲帧但抽样仍接近全黑：平均亮度 $average/255，亮点 $litSamples/$samples"
+                                    )
                                 }
                             }
-                            val average = if (samples == 0) 0 else (totalLuma / samples).toInt()
-                            val visible = average > 18 && litSamples >= 3
-                            report(
-                                "$label Surface 实际像素抽样：平均亮度 $average/255，亮点 $litSamples/$samples，" +
-                                    if (visible) "检测到非黑画面" else "画面仍接近全黑"
-                            )
                         }
                     } finally {
-                        bitmap.recycle()
+                        if (!bitmap.isRecycled) bitmap.recycle()
                     }
                 },
                 mainHandler
             )
         } catch (error: Exception) {
-            bitmap.recycle()
-            report("$label Surface 像素采样异常：${error.message ?: error.javaClass.simpleName}")
+            if (!bitmap.isRecycled) bitmap.recycle()
+            retryOrReport("Surface 像素采样异常：${error.message ?: error.javaClass.simpleName}")
         }
     }
 

@@ -1,5 +1,10 @@
 # 夏小集更新日志
 
+## 0.9.62（versionCode 81）
+- EGL 首帧回调后不再只做一次 Surface 像素核验；对 Surface 尚未提交缓冲帧（PixelCopy result=3）增加有界退避重试。
+- 像素核验改用小尺寸采样位图，减少大屏 Surface 取样时的内存占用；分别报告 Surface 未就绪、无缓冲帧、取样全黑和非黑画面。
+- 本版本仍需真机双向视频通话验收；构建通过不等于黑屏问题已在手机上解决。
+
 ## 0.9.61（versionCode 80）
 - 点对点与 Cloudflare 备用通话共用同一套双画面渲染容器：远端主画面和本机预览在同一个原生 FrameLayout 中管理，统一使用 SurfaceViewRenderer。
 - 统一远端底层、本机预览媒体叠加层的顺序，并共用 Surface 生命周期、EGL 首帧及 PixelCopy 实际像素核验，区分收到视频帧和真正显示画面。
