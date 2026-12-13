@@ -131,9 +131,9 @@ import com.google.zxing.qrcode.QRCodeWriter
 import io.livekit.android.compose.local.RoomScope
 import io.livekit.android.compose.state.rememberTracks
 import io.livekit.android.compose.ui.VideoTrackView
-import android.graphics.SurfaceTexture
-import io.livekit.android.renderer.TextureViewRenderer
+import io.livekit.android.renderer.SurfaceViewRenderer
 import livekit.org.webrtc.RendererCommon
+import livekit.org.webrtc.VideoFrame
 import livekit.org.webrtc.VideoTrack
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -6209,40 +6209,50 @@ private fun CloudflareVideoSurface(
 ) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val latestRendererState = rememberUpdatedState(onRendererState)
-    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
     val scalingType = if (mirror) RendererCommon.ScalingType.SCALE_ASPECT_FIT
         else RendererCommon.ScalingType.SCALE_ASPECT_FILL
 
     AndroidView(
         modifier = modifier,
         factory = { viewContext ->
-            val surfaceFrameReported = AtomicBoolean(false)
-            object : TextureViewRenderer(viewContext) {
-                override fun onSurfaceTextureAvailable(
-                    surface: SurfaceTexture,
-                    width: Int,
-                    height: Int
-                ) {
-                    super.onSurfaceTextureAvailable(surface, width, height)
+            val firstFrameReported = AtomicBoolean(false)
+            object : SurfaceViewRenderer(viewContext) {
+                override fun onAttachedToWindow() {
+                    super.onAttachedToWindow()
                     mainHandler.post {
-                        latestRendererState.value.invoke("显示表面就绪 ${width}×${height}")
+                        latestRendererState.value.invoke(
+                            "SurfaceView 已挂载：${width}×${height}"
+                        )
                     }
                 }
 
-                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                    super.onSurfaceTextureUpdated(surface)
-                    if (surfaceFrameReported.compareAndSet(false, true)) {
-                        mainHandler.post {
-                            latestRendererState.value.invoke("视频首帧已刷新到 TextureView")
-                        }
+                override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                    super.onSizeChanged(w, h, oldw, oldh)
+                    mainHandler.post {
+                        latestRendererState.value.invoke("SurfaceView 尺寸 ${w}×${h}")
                     }
                 }
+
+                override fun onFrame(frame: VideoFrame) {
+                    if (firstFrameReported.compareAndSet(false, true)) {
+                        mainHandler.post {
+                            latestRendererState.value.invoke(
+                                "SurfaceViewRenderer 已收到首帧 ${frame.buffer.width}×${frame.buffer.height}"
+                            )
+                        }
+                    }
+                    super.onFrame(frame)
+                }
             }.apply {
-                isOpaque = true
+                // Keep the remote surface below the local camera preview surface.
+                setZOrderMediaOverlay(mirror)
                 init(client.eglContext, object : RendererCommon.RendererEvents {
                     override fun onFirstFrameRendered() {
                         mainHandler.post {
-                            latestRendererState.value.invoke("EGL 已绘制首帧，等待 TextureView 刷新")
+                            latestRendererState.value.invoke(
+                                "EGL 已完成首帧绘制：${width}×${height}"
+                            )
                         }
                     }
 
@@ -6252,24 +6262,26 @@ private fun CloudflareVideoSurface(
                         rotation: Int
                     ) {
                         mainHandler.post {
-                            latestRendererState.value.invoke("收到 ${videoWidth}×${videoHeight} 视频帧")
+                            latestRendererState.value.invoke(
+                                "收到 ${videoWidth}×${videoHeight} 视频帧，rotation=\$rotation"
+                            )
                         }
                     }
                 })
-                setEnableHardwareScaler(true)
                 setMirror(mirror)
                 setScalingType(scalingType)
+                disableFpsReduction()
                 renderer = this
             }
         },
         update = { view ->
-            view.isOpaque = true
             view.setMirror(mirror)
             view.setScalingType(scalingType)
+            view.disableFpsReduction()
         }
     )
 
-    // Release the renderer only after its active video sink has been detached.
+    // Detach the active track sink before releasing its native renderer.
     DisposableEffect(renderer) {
         val currentRenderer = renderer
         onDispose { currentRenderer?.release() }
@@ -6280,7 +6292,7 @@ private fun CloudflareVideoSurface(
         val currentTrack = track
         if (currentRenderer != null && currentTrack != null) {
             currentTrack.addSink(currentRenderer)
-            latestRendererState.value.invoke("TextureView 已连接视频轨道")
+            latestRendererState.value.invoke("SurfaceViewRenderer 已连接视频轨道")
         }
         onDispose {
             if (currentRenderer != null && currentTrack != null) {
