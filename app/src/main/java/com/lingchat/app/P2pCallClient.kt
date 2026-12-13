@@ -1008,7 +1008,7 @@ internal fun P2pCallScreen(
                                     Text("等待对方画面…", color = CallSub)
                                 }
                             }
-                            P2pVideoCallSurface(
+                            SharedVideoCallSurface(
                                 remoteTrack = remoteTrack,
                                 localTrack = localTrack,
                                 eglContext = activeClient.eglContext,
@@ -1064,7 +1064,7 @@ internal fun P2pCallScreen(
 }
 
 @Composable
-private fun P2pVideoCallSurface(
+internal fun SharedVideoCallSurface(
     remoteTrack: VideoTrack?,
     localTrack: VideoTrack?,
     eglContext: EglBase.Context,

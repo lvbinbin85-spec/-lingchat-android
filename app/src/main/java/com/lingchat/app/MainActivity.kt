@@ -131,9 +131,6 @@ import com.google.zxing.qrcode.QRCodeWriter
 import io.livekit.android.compose.local.RoomScope
 import io.livekit.android.compose.state.rememberTracks
 import io.livekit.android.compose.ui.VideoTrackView
-import io.livekit.android.renderer.SurfaceViewRenderer
-import livekit.org.webrtc.RendererCommon
-import livekit.org.webrtc.VideoFrame
 import livekit.org.webrtc.VideoTrack
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -6129,34 +6126,31 @@ private fun CloudflareCallScreen(
             Spacer(Modifier.height(18.dp))
             if (call.mediaType == "VIDEO") {
                 Box(
-                    Modifier.weight(1f).fillMaxWidth().background(Color(0xFF20262D), RoundedCornerShape(18.dp)),
-                    contentAlignment = Alignment.Center
+                    Modifier.weight(1f).fillMaxWidth().padding(vertical = 14.dp)
                 ) {
-                    if (remoteVideo != null) {
-                        CloudflareVideoSurface(
-                            track = remoteVideo,
-                            client = client,
-                            mirror = false,
-                            modifier = Modifier.fillMaxSize(),
-                            onRendererState = { remoteRendererState = it }
-                        )
-                    } else {
-                        Text("等待好友画面…", color = Sub, fontSize = 14.sp)
-                    }
-                    if (localVideo != null) {
+                    if (remoteVideo == null) {
                         Box(
-                            Modifier.align(Alignment.TopEnd).padding(12.dp).width(112.dp).height(160.dp)
-                                .clip(RoundedCornerShape(12.dp)).background(Color(0xFF30363D))
+                            Modifier.fillMaxSize()
+                                .background(Color(0xFF20262D), RoundedCornerShape(18.dp)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            CloudflareVideoSurface(
-                                track = localVideo,
-                                client = client,
-                                mirror = true,
-                                modifier = Modifier.fillMaxSize(),
-                                onRendererState = { localRendererState = it }
-                            )
+                            Text("等待好友画面…", color = Sub, fontSize = 14.sp)
                         }
                     }
+                    SharedVideoCallSurface(
+                        remoteTrack = remoteVideo,
+                        localTrack = localVideo,
+                        eglContext = client.eglContext,
+                        modifier = Modifier.fillMaxSize(),
+                        onRemoteRendererState = { remoteRendererState = it },
+                        onLocalRendererState = { localRendererState = it },
+                        onRemoteFirstFrameRendered = {
+                            remoteRendererState = "对方 Surface EGL 首帧已绘制，正在核验最终画面像素"
+                        },
+                        onLocalFirstFrameRendered = {
+                            localRendererState = "本机 Surface EGL 首帧已绘制，正在核验最终画面像素"
+                        }
+                    )
                 }
                 Text(
                     "视频渲染：本机 $localRendererState · 对方 $remoteRendererState",
@@ -6165,7 +6159,7 @@ private fun CloudflareCallScreen(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 5.dp)
                 )
-            } else {
+            }            } else {
                 Spacer(Modifier.weight(1f))
                 Box(Modifier.size(140.dp).background(Color(0xFF253D35), CircleShape), contentAlignment = Alignment.Center) {
                     Text(call.title.take(1).ifBlank { "友" }, color = Green, fontSize = 56.sp, fontWeight = FontWeight.Medium)
@@ -6194,109 +6188,6 @@ private fun CloudflareCallScreen(
                 Button(onClick = onEnd, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFCE3F4B))) {
                     Text("挂断")
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CloudflareVideoSurface(
-    track: VideoTrack?,
-    client: CloudflareSfuCallClient,
-    mirror: Boolean,
-    modifier: Modifier = Modifier,
-    onRendererState: (String) -> Unit = {}
-) {
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val latestRendererState = rememberUpdatedState(onRendererState)
-    var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
-    val scalingType = if (mirror) RendererCommon.ScalingType.SCALE_ASPECT_FIT
-        else RendererCommon.ScalingType.SCALE_ASPECT_FILL
-
-    AndroidView(
-        modifier = modifier,
-        factory = { viewContext ->
-            val firstFrameReported = AtomicBoolean(false)
-            object : SurfaceViewRenderer(viewContext) {
-                override fun onAttachedToWindow() {
-                    super.onAttachedToWindow()
-                    mainHandler.post {
-                        latestRendererState.value.invoke(
-                            "SurfaceView 已挂载：${width}×${height}"
-                        )
-                    }
-                }
-
-                override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-                    super.onSizeChanged(w, h, oldw, oldh)
-                    mainHandler.post {
-                        latestRendererState.value.invoke("SurfaceView 尺寸 ${w}×${h}")
-                    }
-                }
-
-                override fun onFrame(frame: VideoFrame) {
-                    if (firstFrameReported.compareAndSet(false, true)) {
-                        mainHandler.post {
-                            latestRendererState.value.invoke(
-                                "SurfaceViewRenderer 已收到首帧 ${frame.buffer.width}×${frame.buffer.height}"
-                            )
-                        }
-                    }
-                    super.onFrame(frame)
-                }
-            }.apply {
-                // Keep the remote surface below the local camera preview surface.
-                setZOrderMediaOverlay(mirror)
-                init(client.eglContext, object : RendererCommon.RendererEvents {
-                    override fun onFirstFrameRendered() {
-                        mainHandler.post {
-                            latestRendererState.value.invoke(
-                                "EGL 已完成首帧绘制：${width}×${height}"
-                            )
-                        }
-                    }
-
-                    override fun onFrameResolutionChanged(
-                        videoWidth: Int,
-                        videoHeight: Int,
-                        rotation: Int
-                    ) {
-                        mainHandler.post {
-                            latestRendererState.value.invoke(
-                                "收到 ${videoWidth}×${videoHeight} 视频帧，rotation=$rotation"
-                            )
-                        }
-                    }
-                })
-                setMirror(mirror)
-                setScalingType(scalingType)
-                disableFpsReduction()
-                renderer = this
-            }
-        },
-        update = { view ->
-            view.setMirror(mirror)
-            view.setScalingType(scalingType)
-            view.disableFpsReduction()
-        }
-    )
-
-    // Detach the active track sink before releasing its native renderer.
-    DisposableEffect(renderer) {
-        val currentRenderer = renderer
-        onDispose { currentRenderer?.release() }
-    }
-
-    DisposableEffect(track, renderer) {
-        val currentRenderer = renderer
-        val currentTrack = track
-        if (currentRenderer != null && currentTrack != null) {
-            currentTrack.addSink(currentRenderer)
-            latestRendererState.value.invoke("SurfaceViewRenderer 已连接视频轨道")
-        }
-        onDispose {
-            if (currentRenderer != null && currentTrack != null) {
-                currentTrack.removeSink(currentRenderer)
             }
         }
     }
