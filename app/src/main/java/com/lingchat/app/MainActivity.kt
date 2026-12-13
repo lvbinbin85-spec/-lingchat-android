@@ -6145,10 +6145,10 @@ private fun CloudflareCallScreen(
                         onRemoteRendererState = { remoteRendererState = it },
                         onLocalRendererState = { localRendererState = it },
                         onRemoteFirstFrameRendered = {
-                            remoteRendererState = "对方 Surface EGL 首帧已绘制，正在核验最终画面像素"
+                            remoteRendererState = "对方 Surface 最终显示像素已确认非黑画面"
                         },
                         onLocalFirstFrameRendered = {
-                            localRendererState = "本机 Surface EGL 首帧已绘制，正在核验最终画面像素"
+                            localRendererState = "本机预览 Surface 最终显示像素已确认非黑画面"
                         }
                     )
                 }

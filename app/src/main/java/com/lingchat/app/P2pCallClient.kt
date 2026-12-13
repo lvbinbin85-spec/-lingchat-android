@@ -58,6 +58,7 @@ import livekit.org.webrtc.CameraVideoCapturer
 import livekit.org.webrtc.DefaultVideoDecoderFactory
 import livekit.org.webrtc.DefaultVideoEncoderFactory
 import livekit.org.webrtc.EglBase
+import livekit.org.webrtc.EglRenderer
 import livekit.org.webrtc.IceCandidate
 import livekit.org.webrtc.MediaConstraints
 import livekit.org.webrtc.MediaStream
@@ -733,11 +734,11 @@ internal class P2pCallClient(
                                 remoteVideoFrames.get() == 0L ->
                                     "视频诊断：对方视频已解码，但渲染器尚未收到可显示帧"
                                 !remoteRendererDisplayed.get() ->
-                                    "视频诊断：对方解码帧已到达，但远端 SurfaceViewRenderer 尚未触发 EGL 首帧绘制"
+                                    "视频诊断：对方视频帧已到达，但尚未确认 EGL 输出和远端 Surface 非黑像素"
                                 !localRendererDisplayed.get() ->
-                                    "视频诊断：远端 SurfaceViewRenderer 已触发 EGL 首帧绘制，但本机预览尚未触发"
+                                    "视频诊断：对方 Surface 已确认非黑画面，但本机预览尚未完成 EGL 输出和 Surface 像素核验"
                                 else ->
-                                    "视频诊断：本机与远端均已触发 EGL 首帧回调；请以底部 Surface 实际像素抽样判断是否显示"
+                                    "视频诊断：本机与远端 Surface 均已抽样确认非黑画面"
                             }
                             onState(diagnostic)
                         }
@@ -758,9 +759,10 @@ internal class P2pCallClient(
     }
 
     /**
-     * Mark renderer progress only after an actual first-frame render callback.
-     * EGL callbacks indicate that frames entered the renderer; PixelCopy below
-     * samples the actual SurfaceView buffers so black output is not misreported.
+     * Mark a renderer as displayed only after PixelCopy has sampled non-black
+     * pixels from its actual SurfaceView buffer. RendererEvents.onFirstFrameRendered
+     * fires before SurfaceViewRenderer forwards the frame to EglRenderer, so it
+     * must never be treated as proof that anything reached the display surface.
      */
     fun markRendererDisplayed(isLocal: Boolean) {
         if (closed) return
@@ -768,9 +770,9 @@ internal class P2pCallClient(
         if (!displayed.compareAndSet(false, true)) return
         val message = when {
             localRendererDisplayed.get() && remoteRendererDisplayed.get() ->
-                "本机与远端 SurfaceViewRenderer 均已触发 EGL 首帧回调，等待像素核验"
-            isLocal -> "本机预览 EGL 首帧回调已触发，等待对方"
-            else -> "对方预览 EGL 首帧回调已触发，等待本机预览"
+                "本机与远端 Surface 缓冲区均已抽样确认非黑画面"
+            isLocal -> "本机预览 Surface 已确认非黑画面，正在等待对方画面核验"
+            else -> "对方 Surface 已确认非黑画面，正在等待本机预览核验"
         }
         publishState(message)
     }
@@ -1017,11 +1019,11 @@ internal fun P2pCallScreen(
                                 onLocalRendererState = { localRendererState = it },
                                 onRemoteFirstFrameRendered = {
                                     activeClient.markRendererDisplayed(isLocal = false)
-                                    connectionState = "对方视频 EGL 首帧回调已触发，正在核验 Surface 实际像素"
+                                    connectionState = "对方 Surface 最终显示缓冲区已确认非黑画面"
                                 },
                                 onLocalFirstFrameRendered = {
                                     activeClient.markRendererDisplayed(isLocal = true)
-                                    connectionState = "本机预览 EGL 首帧回调已触发，正在核验 Surface 实际像素"
+                                    connectionState = "本机预览 Surface 最终显示缓冲区已确认非黑画面"
                                 }
                             )
                         }
@@ -1086,6 +1088,7 @@ internal fun SharedVideoCallSurface(
         view: SurfaceViewRenderer,
         label: String,
         report: (String) -> Unit,
+        onSurfaceConfirmed: () -> Unit,
         retryAttempt: Int = 0
     ) {
         val maxRetries = 5
@@ -1097,13 +1100,13 @@ internal fun SharedVideoCallSurface(
                 report("$label $message；${delay}ms 后重试（第 ${retryAttempt + 1}/$maxRetries 次）")
                 mainHandler.postDelayed({
                     if (view.isAttachedToWindow) {
-                        verifySurfacePixels(view, label, report, retryAttempt + 1)
+                        verifySurfacePixels(view, label, report, onSurfaceConfirmed, retryAttempt + 1)
                     } else {
                         report("$label Surface 已离开窗口，停止像素核验")
                     }
                 }, delay)
             } else {
-                report("$label $message；已达到像素核验重试上限")
+                report("$label $message；已达到 Surface 像素核验重试上限")
             }
         }
 
@@ -1117,8 +1120,6 @@ internal fun SharedVideoCallSurface(
             return
         }
 
-        // A small destination is enough for a luma grid and avoids allocating a
-        // full-screen bitmap just to verify that the Surface contains video.
         val bitmap = runCatching {
             Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
         }.getOrElse {
@@ -1134,15 +1135,13 @@ internal fun SharedVideoCallSurface(
                     try {
                         when {
                             result == PixelCopy.ERROR_SOURCE_NO_DATA -> {
-                                // EGL's first-frame callback can arrive before the
-                                // Surface has queued a buffer. Android documents
-                                // result=3 as ERROR_SOURCE_NO_DATA; retry instead
-                                // of immediately declaring the renderer broken.
-                                retryOrReport("Surface 尚无已提交的图像缓冲帧（PixelCopy result=3）")
+                                retryOrReport("Surface 尚无已提交的显示缓冲帧（PixelCopy result=3）")
+                            }
+                            result == PixelCopy.ERROR_TIMEOUT -> {
+                                retryOrReport("读取 Surface 显示缓冲帧超时（PixelCopy result=2）")
                             }
                             result != PixelCopy.SUCCESS -> {
                                 val reason = when (result) {
-                                    PixelCopy.ERROR_TIMEOUT -> "读取 Surface 缓冲帧超时"
                                     PixelCopy.ERROR_SOURCE_INVALID -> "Surface 无效或已销毁"
                                     PixelCopy.ERROR_DESTINATION_INVALID -> "像素采样目标位图无效"
                                     else -> "未知 PixelCopy 错误"
@@ -1171,11 +1170,12 @@ internal fun SharedVideoCallSurface(
                                 val visible = average > 18 && litSamples >= 3
                                 if (visible) {
                                     report(
-                                        "$label Surface 实际像素抽样：平均亮度 $average/255，亮点 $litSamples/$samples，检测到非黑画面"
+                                        "$label Surface 最终显示缓冲区像素：平均亮度 $average/255，亮点 $litSamples/$samples；已确认非黑画面"
                                     )
+                                    onSurfaceConfirmed()
                                 } else {
                                     retryOrReport(
-                                        "Surface 已返回缓冲帧但抽样仍接近全黑：平均亮度 $average/255，亮点 $litSamples/$samples"
+                                        "Surface 已返回显示缓冲帧但像素仍接近全黑：平均亮度 $average/255，亮点 $litSamples/$samples"
                                     )
                                 }
                             }
@@ -1190,6 +1190,101 @@ internal fun SharedVideoCallSurface(
             if (!bitmap.isRecycled) bitmap.recycle()
             retryOrReport("Surface 像素采样异常：${error.message ?: error.javaClass.simpleName}")
         }
+    }
+
+    /**
+     * RendererEvents.onFirstFrameRendered is emitted before SurfaceViewRenderer
+     * forwards the frame into EglRenderer. Register a one-shot frame listener
+     * and inspect its post-draw GL bitmap first; only then sample the actual
+     * SurfaceView buffer with PixelCopy.
+     */
+    fun verifyEglOutput(
+        view: SurfaceViewRenderer,
+        label: String,
+        report: (String) -> Unit,
+        onSurfaceConfirmed: () -> Unit,
+        retryAttempt: Int = 0
+    ) {
+        val maxRetries = 5
+        val retryDelaysMs = longArrayOf(400L, 700L, 1_000L, 1_500L, 2_000L)
+
+        fun retryOrReport(message: String) {
+            if (retryAttempt < maxRetries) {
+                val delay = retryDelaysMs[retryAttempt]
+                report("$label $message；等待下一帧后重试（${delay}ms，第 ${retryAttempt + 1}/$maxRetries 次）")
+                mainHandler.postDelayed({
+                    if (view.isAttachedToWindow) {
+                        verifyEglOutput(view, label, report, onSurfaceConfirmed, retryAttempt + 1)
+                    } else {
+                        report("$label SurfaceView 已离开窗口，停止 EGL 输出核验")
+                    }
+                }, delay)
+            } else {
+                report("$label $message；已达到 EGL 输出核验重试上限")
+            }
+        }
+
+        if (!view.isAttachedToWindow || view.width <= 0 || view.height <= 0) {
+            retryOrReport("渲染视图尚未挂载或尺寸为零")
+            return
+        }
+
+        val callbackReceived = AtomicBoolean(false)
+        lateinit var timeout: Runnable
+        val listener = EglRenderer.FrameListener { renderedBitmap ->
+            if (!callbackReceived.compareAndSet(false, true)) {
+                renderedBitmap?.recycle()
+            } else {
+                mainHandler.removeCallbacks(timeout)
+                if (renderedBitmap == null) {
+                    mainHandler.post {
+                        retryOrReport("EGL 渲染回调没有返回图像位图")
+                    }
+                } else {
+                    var totalLuma = 0L
+                    var litSamples = 0
+                    var samples = 0
+                    for (row in 1..5) {
+                        for (column in 1..5) {
+                            val x = (renderedBitmap.width * column / 6).coerceIn(0, renderedBitmap.width - 1)
+                            val y = (renderedBitmap.height * row / 6).coerceIn(0, renderedBitmap.height - 1)
+                            val pixel = renderedBitmap.getPixel(x, y)
+                            val red = android.graphics.Color.red(pixel)
+                            val green = android.graphics.Color.green(pixel)
+                            val blue = android.graphics.Color.blue(pixel)
+                            val luma = (red * 299 + green * 587 + blue * 114) / 1000
+                            totalLuma += luma
+                            if (luma > 24) litSamples++
+                            samples++
+                        }
+                    }
+                    val average = if (samples == 0) 0 else (totalLuma / samples).toInt()
+                    val visible = average > 18 && litSamples >= 3
+                    renderedBitmap.recycle()
+                    mainHandler.post {
+                        if (visible) {
+                            report(
+                                "$label EGL 实际渲染帧快照：平均亮度 $average/255，亮点 $litSamples/$samples；正在核验 Surface 最终显示缓冲区"
+                            )
+                            verifySurfacePixels(view, label, report, onSurfaceConfirmed)
+                        } else {
+                            retryOrReport(
+                                "EGL 已回送渲染快照但图像接近全黑：平均亮度 $average/255，亮点 $litSamples/$samples"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        timeout = Runnable {
+            if (callbackReceived.compareAndSet(false, true)) {
+                runCatching { view.removeFrameListener(listener) }
+                retryOrReport("EGL 渲染线程未回送绘制后帧快照（可能未创建 EGL Surface 或未完成 swap）")
+            }
+        }
+        view.addFrameListener(listener, 0.25f)
+        mainHandler.postDelayed(timeout, 2_000L)
     }
 
     fun attachSurfaceLifecycleDiagnostics(
@@ -1252,13 +1347,10 @@ internal fun SharedVideoCallSurface(
         renderer.init(eglContext, object : RendererCommon.RendererEvents {
             override fun onFirstFrameRendered() {
                 mainHandler.post {
-                    latestRemoteState.value("对方 SurfaceViewRenderer 已触发 EGL 首帧绘制，正在核验 Surface 实际像素")
-                    latestRemoteFirstFrame.value()
-                    mainHandler.postDelayed({
-                        if (renderer.isAttachedToWindow) {
-                            verifySurfacePixels(renderer, "对方", latestRemoteState.value)
-                        }
-                    }, 450L)
+                    latestRemoteState.value("对方视频帧已进入渲染器；首帧回调不代表已显示，正在检查 EGL 实际输出")
+                    verifyEglOutput(renderer, "对方", latestRemoteState.value) {
+                        latestRemoteFirstFrame.value()
+                    }
                 }
             }
 
@@ -1313,13 +1405,10 @@ internal fun SharedVideoCallSurface(
         renderer.init(eglContext, object : RendererCommon.RendererEvents {
             override fun onFirstFrameRendered() {
                 mainHandler.post {
-                    latestLocalState.value("本机 SurfaceViewRenderer 已触发 EGL 首帧绘制，正在核验 Surface 实际像素")
-                    latestLocalFirstFrame.value()
-                    mainHandler.postDelayed({
-                        if (renderer.isAttachedToWindow) {
-                            verifySurfacePixels(renderer, "本机", latestLocalState.value)
-                        }
-                    }, 450L)
+                    latestLocalState.value("本机视频帧已进入渲染器；首帧回调不代表已显示，正在检查 EGL 实际输出")
+                    verifyEglOutput(renderer, "本机", latestLocalState.value) {
+                        latestLocalFirstFrame.value()
+                    }
                 }
             }
 

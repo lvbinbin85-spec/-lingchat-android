@@ -1,5 +1,11 @@
 # 夏小集更新日志
 
+## 0.9.63（versionCode 82）
+- 修正 WebRTC 首帧诊断误判：`RendererEvents.onFirstFrameRendered()` 在帧进入渲染器时、EGL 实际绘制之前触发，不再把它作为画面已显示的依据。
+- 新增 EglRenderer 绘制后帧快照核验；先检测 EGL 输出位图亮度，再用 PixelCopy 检查 SurfaceView 最终显示缓冲区，仅在取得非黑显示像素后标记画面已显示。
+- EGL 无回调、渲染快照全黑、Surface 缓冲区无数据和 Surface 像素全黑分别报告并有限重试，便于直接定位黑屏所在层。
+- 本版本仍需真实手机互拨视频通话验收，CI 通过不代表真机画面已验证。
+
 ## 0.9.62（versionCode 81）
 - EGL 首帧回调后不再只做一次 Surface 像素核验；对 Surface 尚未提交缓冲帧（PixelCopy result=3）增加有界退避重试。
 - 像素核验改用小尺寸采样位图，减少大屏 Surface 取样时的内存占用；分别报告 Surface 未就绪、无缓冲帧、取样全黑和非黑画面。
