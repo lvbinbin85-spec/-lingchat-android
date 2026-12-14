@@ -1,5 +1,10 @@
 # 夏小集更新日志
 
+## 0.9.66（versionCode 85）
+- 修正 TextureView 最终像素核验：Android PixelCopy API 没有 TextureView 直接读取重载，改为在主线程使用 TextureView.getBitmap() 采样当前 SurfaceTexture 图像。
+- 保留 0.9.65 的双 TextureViewRenderer 与逐帧前置 EGL 帧监听注册，只有 EGL 绘制后帧和 TextureView 图像均确认非黑后才标记画面显示成功。
+- 本版本需重新通过编译、Lint、签名核验并进行真实手机互拨测试。
+
 ## 0.9.65（versionCode 84）
 - 视频双画面渲染由两个独立 SurfaceViewRenderer 改为两个 TextureViewRenderer，避免 SurfaceView 原生窗口层级和 Compose/FrameLayout 叠层问题。
 - EGL 绘制快照监听器改为在 TextureViewRenderer.onFrame() 中、调用 super.onFrame() 之前注册，保证监听注册任务先于同一帧的 EGL 绘制任务进入渲染线程队列。

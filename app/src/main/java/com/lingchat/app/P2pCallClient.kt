@@ -9,7 +9,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
-import android.view.PixelCopy
 import android.view.View
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -1146,66 +1145,58 @@ internal fun SharedVideoCallSurface(
             return
         }
 
-        try {
-            PixelCopy.request(
-                view,
-                bitmap,
-                { result ->
-                    try {
-                        when {
-                            result == PixelCopy.ERROR_SOURCE_NO_DATA -> {
-                                retryOrFinish("TextureView 尚无已提交的最终显示缓冲帧（PixelCopy result=3）")
-                            }
-                            result == PixelCopy.ERROR_TIMEOUT -> {
-                                retryOrFinish("读取 TextureView 最终显示缓冲帧超时（PixelCopy result=2）")
-                            }
-                            result != PixelCopy.SUCCESS -> {
-                                retryOrFinish("TextureView 最终显示像素采样失败（PixelCopy result=$result）")
-                            }
-                            else -> {
-                                var totalLuma = 0L
-                                var litSamples = 0
-                                var samples = 0
-                                for (row in 1..5) {
-                                    for (column in 1..5) {
-                                        val x = (bitmap.width * column / 6).coerceIn(0, bitmap.width - 1)
-                                        val y = (bitmap.height * row / 6).coerceIn(0, bitmap.height - 1)
-                                        val pixel = bitmap.getPixel(x, y)
-                                        val red = android.graphics.Color.red(pixel)
-                                        val green = android.graphics.Color.green(pixel)
-                                        val blue = android.graphics.Color.blue(pixel)
-                                        val luma = (red * 299 + green * 587 + blue * 114) / 1000
-                                        totalLuma += luma
-                                        if (luma > 24) litSamples++
-                                        samples++
-                                    }
-                                }
-                                val average = if (samples == 0) 0 else (totalLuma / samples).toInt()
-                                val visible = average > 18 && litSamples >= 3
-                                if (visible) {
-                                    if (surfaceConfirmed.compareAndSet(false, true)) {
-                                        report(
-                                            "$label TextureView 最终显示像素：平均亮度 $average/255，亮点 $litSamples/$samples；已确认非黑画面"
-                                        )
-                                        onSurfaceConfirmed()
-                                    }
-                                    onFinished()
-                                } else {
-                                    retryOrFinish(
-                                        "TextureView 已返回显示缓冲帧但像素仍接近全黑：平均亮度 $average/255，亮点 $litSamples/$samples"
-                                    )
-                                }
-                            }
-                        }
-                    } finally {
-                        if (!bitmap.isRecycled) bitmap.recycle()
-                    }
-                },
-                mainHandler
-            )
-        } catch (error: Exception) {
+        val copiedBitmap = runCatching {
+            // PixelCopy has no TextureView overload on Android. TextureView.getBitmap()
+            // reads the latest SurfaceTexture image on the UI thread.
+            view.getBitmap(bitmap)
+        }.getOrElse { error ->
             if (!bitmap.isRecycled) bitmap.recycle()
-            retryOrFinish("TextureView 像素采样异常：${error.message ?: error.javaClass.simpleName}")
+            retryOrFinish("TextureView.getBitmap 读取失败：${error.message ?: error.javaClass.simpleName}")
+            return
+        }
+
+        if (copiedBitmap == null) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            retryOrFinish("TextureView 尚未生成可读取的 SurfaceTexture 图像（getBitmap 返回空）")
+            return
+        }
+
+        try {
+            var totalLuma = 0L
+            var litSamples = 0
+            var samples = 0
+            for (row in 1..5) {
+                for (column in 1..5) {
+                    val x = (copiedBitmap.width * column / 6).coerceIn(0, copiedBitmap.width - 1)
+                    val y = (copiedBitmap.height * row / 6).coerceIn(0, copiedBitmap.height - 1)
+                    val pixel = copiedBitmap.getPixel(x, y)
+                    val red = android.graphics.Color.red(pixel)
+                    val green = android.graphics.Color.green(pixel)
+                    val blue = android.graphics.Color.blue(pixel)
+                    val luma = (red * 299 + green * 587 + blue * 114) / 1000
+                    totalLuma += luma
+                    if (luma > 24) litSamples++
+                    samples++
+                }
+            }
+            val average = if (samples == 0) 0 else (totalLuma / samples).toInt()
+            val visible = average > 18 && litSamples >= 3
+            if (visible) {
+                if (surfaceConfirmed.compareAndSet(false, true)) {
+                    report(
+                        "$label TextureView 最终显示像素：平均亮度 $average/255，亮点 $litSamples/$samples；已确认非黑画面"
+                    )
+                    onSurfaceConfirmed()
+                }
+                onFinished()
+            } else {
+                retryOrFinish(
+                    "TextureView 已返回 SurfaceTexture 图像但像素仍接近全黑：平均亮度 $average/255，亮点 $litSamples/$samples"
+                )
+            }
+        } finally {
+            if (copiedBitmap !== bitmap && !copiedBitmap.isRecycled) copiedBitmap.recycle()
+            if (!bitmap.isRecycled) bitmap.recycle()
         }
     }
 

@@ -99,14 +99,14 @@ jobs:
           test -s "$APK"
           "$APKSIGNER" verify --verbose "$APK"
           "$APKSIGNER" verify --print-certs "$APK" | grep -q "Signer #1 certificate SHA-256 digest"
-          test "$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)" = "84"
-          grep -q 'versionName = "0.9.65"' app/build.gradle.kts
+          test "$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)" = "85"
+          grep -q 'versionName = "0.9.66"' app/build.gradle.kts
           sha256sum "$APK"
 
       - name: Upload private signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: xiaxiaoji-0.9.65-signed-private-validation
+          name: xiaxiaoji-0.9.66-signed-private-validation
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
