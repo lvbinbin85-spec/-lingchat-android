@@ -346,3 +346,13 @@ model AiChatMessage {
   @@unique([userId, clientMessageId])
   @@index([userId, createdAt])
 }
+
+model NovelSourceSyncCursor {
+  id                String   @id @default(cuid())
+  provider          String   @unique
+  continuation      Json?
+  pendingCandidates Json?
+  pagesScanned      Int      @default(0)
+  isExhausted       Boolean  @default(false)
+  updatedAt         DateTime @updatedAt
+}
