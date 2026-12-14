@@ -1097,6 +1097,270 @@ app.post("/v1/moments/:momentId/comments", async (request, reply) => {
   return reply.code(201).send({ comment });
 });
 
+
+/**
+ * Unified novel catalog. Only books whose source AND per-book license are
+ * explicitly active are visible or readable. Provider-specific identifiers
+ * never leak into the Android UI as separate platform sections.
+ */
+app.get("/v1/novels/sources", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const sources = await prisma.novelSource.findMany({
+    where: { enabled: true, licenseStatus: "ACTIVE", books: { some: { isVisible: true, licenseStatus: "ACTIVE" } } },
+    orderBy: { displayName: "asc" },
+    select: {
+      slug: true,
+      displayName: true,
+      kind: true,
+      attributionText: true,
+      _count: { select: { books: { where: { isVisible: true, licenseStatus: "ACTIVE" } } } }
+    }
+  });
+  return { sources };
+});
+
+app.get("/v1/novels", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const query = request.query as { q?: string; category?: string; page?: string; pageSize?: string };
+  const q = (query.q ?? "").trim().slice(0, 80);
+  const category = (query.category ?? "").trim().slice(0, 40);
+  const page = Math.min(10000, Math.max(1, Number.parseInt(query.page ?? "1", 10) || 1));
+  const pageSize = Math.min(50, Math.max(1, Number.parseInt(query.pageSize ?? "20", 10) || 20));
+  const where = {
+    isVisible: true,
+    licenseStatus: "ACTIVE" as const,
+    source: { enabled: true, licenseStatus: "ACTIVE" as const },
+    ...(q ? { OR: [
+      { title: { contains: q, mode: "insensitive" as const } },
+      { author: { contains: q, mode: "insensitive" as const } },
+      { description: { contains: q, mode: "insensitive" as const } },
+      { tags: { has: q } }
+    ] } : {}),
+    ...(category ? { categories: { has: category } } : {})
+  };
+  const [total, books] = await prisma.$transaction([
+    prisma.novelBook.count({ where }),
+    prisma.novelBook.findMany({
+      where,
+      orderBy: [{ updatedAt: "desc" }, { title: "asc" }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+      select: {
+        id: true, title: true, author: true, description: true, coverUrl: true,
+        language: true, categories: true, tags: true, totalChapters: true,
+        attributionText: true, source: { select: { slug: true, displayName: true, kind: true } }
+      }
+    })
+  ]);
+  return { books, page, pageSize, total, hasMore: page * pageSize < total };
+});
+
+app.get("/v1/novels/shelf", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const shelf = await prisma.novelShelfItem.findMany({
+    where: {
+      userId,
+      book: {
+        isVisible: true,
+        licenseStatus: "ACTIVE",
+        source: { enabled: true, licenseStatus: "ACTIVE" }
+      }
+    },
+    orderBy: { updatedAt: "desc" },
+    include: {
+      book: {
+        select: {
+          id: true, title: true, author: true, coverUrl: true, totalChapters: true,
+          source: { select: { slug: true, displayName: true } },
+          readingProgress: { where: { userId }, take: 1, select: { chapterId: true, progressPercent: true, lastReadAt: true } }
+        }
+      }
+    }
+  });
+  return { shelf };
+});
+
+app.post("/v1/novels/shelf", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = z.object({ bookId: z.string().cuid() }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const book = await prisma.novelBook.findFirst({
+    where: {
+      id: parsed.data.bookId, isVisible: true, licenseStatus: "ACTIVE",
+      source: { enabled: true, licenseStatus: "ACTIVE" }
+    },
+    select: { id: true }
+  });
+  if (!book) return reply.code(404).send({ error: "NOVEL_NOT_AVAILABLE" });
+  const shelfItem = await prisma.novelShelfItem.upsert({
+    where: { userId_bookId: { userId, bookId: book.id } },
+    create: { userId, bookId: book.id },
+    update: { updatedAt: new Date() }
+  });
+  return reply.code(201).send({ shelfItem });
+});
+
+app.delete("/v1/novels/shelf/:bookId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const bookId = (request.params as { bookId: string }).bookId;
+  const result = await prisma.novelShelfItem.deleteMany({ where: { userId, bookId } });
+  if (result.count === 0) return reply.code(404).send({ error: "NOVEL_SHELF_ITEM_NOT_FOUND" });
+  return { success: true };
+});
+
+app.get("/v1/novels/progress", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const bookId = (request.query as { bookId?: string }).bookId;
+  if (bookId) {
+    const progress = await prisma.novelReadingProgress.findUnique({
+      where: { userId_bookId: { userId, bookId } }
+    });
+    return { progress };
+  }
+  const progress = await prisma.novelReadingProgress.findMany({
+    where: {
+      userId,
+      book: {
+        isVisible: true, licenseStatus: "ACTIVE",
+        source: { enabled: true, licenseStatus: "ACTIVE" }
+      }
+    },
+    orderBy: { lastReadAt: "desc" },
+    take: 100,
+    include: {
+      book: { select: { id: true, title: true, author: true, coverUrl: true } }
+    }
+  });
+  return { progress };
+});
+
+app.put("/v1/novels/progress", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = z.object({
+    bookId: z.string().cuid(),
+    chapterId: z.string().cuid().nullable().optional(),
+    progressPercent: z.number().min(0).max(100).default(0),
+    scrollOffset: z.number().int().min(0).max(100000000).default(0)
+  }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT" });
+  const book = await prisma.novelBook.findFirst({
+    where: {
+      id: parsed.data.bookId, isVisible: true, licenseStatus: "ACTIVE",
+      source: { enabled: true, licenseStatus: "ACTIVE" }
+    },
+    select: { id: true }
+  });
+  if (!book) return reply.code(404).send({ error: "NOVEL_NOT_AVAILABLE" });
+  if (parsed.data.chapterId) {
+    const chapter = await prisma.novelChapter.findFirst({
+      where: { id: parsed.data.chapterId, bookId: book.id },
+      select: { id: true }
+    });
+    if (!chapter) return reply.code(400).send({ error: "CHAPTER_NOT_IN_BOOK" });
+  }
+  const progress = await prisma.novelReadingProgress.upsert({
+    where: { userId_bookId: { userId, bookId: book.id } },
+    create: {
+      userId, bookId: book.id, chapterId: parsed.data.chapterId ?? null,
+      progressPercent: parsed.data.progressPercent,
+      scrollOffset: parsed.data.scrollOffset,
+      lastReadAt: new Date()
+    },
+    update: {
+      chapterId: parsed.data.chapterId ?? null,
+      progressPercent: parsed.data.progressPercent,
+      scrollOffset: parsed.data.scrollOffset,
+      lastReadAt: new Date()
+    }
+  });
+  return { progress };
+});
+
+app.get("/v1/novels/:bookId/chapters", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const bookId = (request.params as { bookId: string }).bookId;
+  const book = await prisma.novelBook.findFirst({
+    where: {
+      id: bookId, isVisible: true, licenseStatus: "ACTIVE",
+      source: { enabled: true, licenseStatus: "ACTIVE" }
+    },
+    select: { id: true }
+  });
+  if (!book) return reply.code(404).send({ error: "NOVEL_NOT_AVAILABLE" });
+  const chapters = await prisma.novelChapter.findMany({
+    where: { bookId },
+    orderBy: { chapterNumber: "asc" },
+    select: { id: true, chapterNumber: true, title: true, isFree: true }
+  });
+  return { chapters };
+});
+
+app.get("/v1/novels/chapters/:chapterId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const chapterId = (request.params as { chapterId: string }).chapterId;
+  const chapter = await prisma.novelChapter.findFirst({
+    where: {
+      id: chapterId,
+      book: {
+        isVisible: true,
+        licenseStatus: "ACTIVE",
+        source: { enabled: true, licenseStatus: "ACTIVE" }
+      }
+    },
+    include: {
+      book: {
+        select: {
+          id: true, title: true, author: true, attributionText: true,
+          source: { select: { slug: true, displayName: true, attributionText: true } }
+        }
+      }
+    }
+  });
+  if (!chapter) return reply.code(404).send({ error: "CHAPTER_NOT_AVAILABLE" });
+  return {
+    chapter: {
+      id: chapter.id, bookId: chapter.bookId, chapterNumber: chapter.chapterNumber,
+      title: chapter.title, content: chapter.content, isFree: chapter.isFree
+    },
+    book: chapter.book
+  };
+});
+
+app.get("/v1/novels/:bookId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const bookId = (request.params as { bookId: string }).bookId;
+  const book = await prisma.novelBook.findFirst({
+    where: {
+      id: bookId, isVisible: true, licenseStatus: "ACTIVE",
+      source: { enabled: true, licenseStatus: "ACTIVE" }
+    },
+    select: {
+      id: true, title: true, author: true, description: true, coverUrl: true,
+      language: true, categories: true, tags: true, totalChapters: true,
+      attributionText: true, source: { select: { slug: true, displayName: true, kind: true } }
+    }
+  });
+  if (!book) return reply.code(404).send({ error: "NOVEL_NOT_AVAILABLE" });
+  const progress = await prisma.novelReadingProgress.findUnique({
+    where: { userId_bookId: { userId, bookId } },
+    select: { chapterId: true, progressPercent: true, scrollOffset: true, lastReadAt: true }
+  });
+  const inShelf = await prisma.novelShelfItem.findUnique({
+    where: { userId_bookId: { userId, bookId } }, select: { id: true }
+  });
+  return { book, progress, inShelf: Boolean(inShelf) };
+});
+
 app.get("/v1/favorites", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
