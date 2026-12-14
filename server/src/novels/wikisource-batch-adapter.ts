@@ -4,6 +4,7 @@ import type {
   ProviderChapter
 } from "./provider-adapter.js";
 import { mediaWikiHtmlToText } from "./wikisource-adapter.js";
+import { isRecognizedClassicalNovelTitle } from "./wikisource-work-classifier.js";
 
 const WIKISOURCE_API = "https://zh.wikisource.org/w/api.php";
 const WIKISOURCE_PAGE = "https://zh.wikisource.org/wiki/";
@@ -217,6 +218,8 @@ export class WikisourceBatchAdapter implements NovelProviderAdapter {
 
     const books: ProviderBook[] = [];
     for (const title of titles) {
+      // Only curated, clearly identifiable narrative-fiction titles belong in the novel catalogue.
+      if (!isRecognizedClassicalNovelTitle(title)) continue;
       try {
         const verified = await this.verifyWork(title);
         const sourceUrl = `${WIKISOURCE_PAGE}${encodeURIComponent(title)}?oldid=${verified.revisionId}`;
@@ -228,7 +231,7 @@ export class WikisourceBatchAdapter implements NovelProviderAdapter {
             "维基文库作品页带有全球公有领域声明；导入前已逐本核对模板、作者保护期与出版时间。原文转录按 CC BY-SA 4.0 保留署名及来源。",
           language: "zh",
           categories: ["中国古典文学", "公版作品"],
-          tags: ["维基文库", "古典文学", "公版"],
+          tags: ["维基文库", "古典文学", "公版", "小说"],
           licenseReference: CC_BY_SA_4,
           sourceUrl,
           attributionText:
