@@ -22,6 +22,10 @@ function workParseResponse(options?: {
   rightsNotice?: string;
 }) {
   const notice = options?.rightsNotice ?? RIGHTS_NOTICE;
+  const linkedNotice = notice.replace(
+    "公有领域",
+    '<a href="/wiki/公有领域">公有领域</a>'
+  );
   return jsonResponse({
     parse: {
       title: WORK_TITLE,
@@ -30,9 +34,9 @@ function workParseResponse(options?: {
       templates: options?.template === false
         ? [{ ns: 10, title: "模板:普通作品" }]
         : [{ ns: 10, title: RIGHTS_TEMPLATE }],
-      // Wikisource wraps this visible rights notice in a "noprint" span.
-      // The extractor must preserve it because it is not hidden on screen.
-      text: `<div><p>《三國演義》</p><span class="noprint">${notice}</span></div>`
+      // Wikisource wraps the visible notice in a noprint span and links the
+      // phrase "公有领域". Text extraction introduces whitespace around links.
+      text: `<div><p>《三國演義》</p><span class="noprint">${linkedNotice}</span></div>`
     }
   });
 }
