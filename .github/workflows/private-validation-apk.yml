@@ -1,4 +1,4 @@
-name: Private signed validation APK (unified novel library)
+name: Private signed validation APK (novel cover grid)
 
 on:
   push:
@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: xiaxiaoji-0-9-68-unified-novel-validation
+  group: xiaxiaoji-0-9-69-novel-grid-validation
   cancel-in-progress: true
 
 jobs:
@@ -91,8 +91,8 @@ jobs:
           test -s "$APK"
           "$APKSIGNER" verify --verbose "$APK"
           "$APKSIGNER" verify --print-certs "$APK" | grep -q "Signer #1 certificate SHA-256 digest"
-          test "$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)" = "87"
-          grep -q 'versionName = "0.9.68"' app/build.gradle.kts
+          test "$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)" = "88"
+          grep -q 'versionName = "0.9.69"' app/build.gradle.kts
           sha256sum "$APK"
       - name: Upload private signed APK
         uses: actions/upload-artifact@v4
@@ -113,7 +113,7 @@ jobs:
       - name: Download signed APK
         uses: actions/download-artifact@v4
         with:
-          name: xiaxiaoji-0.9.67-signed-private-validation
+          name: xiaxiaoji-0.9.69-novel-grid-validation
           path: dist
       - name: Enable KVM
         run: |
@@ -144,7 +144,7 @@ jobs:
       - name: Download signed APK
         uses: actions/download-artifact@v4
         with:
-          name: xiaxiaoji-0.9.67-signed-private-validation
+          name: xiaxiaoji-0.9.69-novel-grid-validation
           path: dist
       - name: Enable KVM
         run: |

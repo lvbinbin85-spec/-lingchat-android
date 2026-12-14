@@ -68,6 +68,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -8308,95 +8311,138 @@ private fun QrScanScreen(session: CloudSession, onBack: () -> Unit) {
     }
 }
 
-private data class NovelBookCard(val id: String, val title: String, val author: String, val description: String, val category: String, val chapterCount: Int)
+private data class NovelBookCard(
+    val id: String,
+    val title: String,
+    val author: String,
+    val description: String,
+    val category: String,
+    val chapterCount: Int,
+    val coverUrl: String?,
+    val isCompleted: Boolean
+)
 
 @Composable
 private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBook: (String) -> Unit) {
-    // One in-app catalog; source and rights details belong to each work, not provider landing pages.
     var books by remember { mutableStateOf<List<NovelBookCard>>(emptyList()) }
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("") }
+    var nextCursor by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var categoryMenuOpen by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val categories = listOf("全部", "玄幻", "仙侠", "都市", "言情", "悬疑", "科幻", "中国古典小说")
 
-    suspend fun load() {
-        loading = true
-        notice = null
+    suspend fun load(reset: Boolean) {
+        if (reset) {
+            loading = true
+            nextCursor = null
+            notice = null
+        } else {
+            if (loading || loadingMore || nextCursor.isNullOrBlank()) return
+            loadingMore = true
+        }
         try {
-            val path = "/v1/novels?limit=40" +
+            val cursorForRequest = if (reset) null else nextCursor
+            val path = "/v1/novels?limit=50" +
                 (if (query.isBlank()) "" else "&q=" + java.net.URLEncoder.encode(query.trim(), "UTF-8")) +
-                (if (category.isBlank()) "" else "&category=" + java.net.URLEncoder.encode(category, "UTF-8"))
+                (if (category.isBlank()) "" else "&category=" + java.net.URLEncoder.encode(category, "UTF-8")) +
+                (if (cursorForRequest.isNullOrBlank()) "" else "&cursor=" + java.net.URLEncoder.encode(cursorForRequest, "UTF-8"))
             val response = cloudRequest(path, session.accessToken)
             val array = response.optJSONArray("books") ?: JSONArray()
-            books = buildList {
+            val page = buildList {
                 for (i in 0 until array.length()) {
                     val item = array.optJSONObject(i) ?: continue
+                    val rawCover = item.optString("coverUrl").takeIf { it.isNotBlank() && it != "null" }
                     add(
                         NovelBookCard(
-                            item.optString("id"),
-                            item.optString("title"),
-                            item.optString("author"),
-                            item.optString("description"),
-                            item.optString("category"),
-                            item.optInt("chapterCount")
+                            id = item.optString("id"),
+                            title = item.optString("title", "未命名作品"),
+                            author = item.optString("author"),
+                            description = item.optString("description"),
+                            category = item.optString("category"),
+                            chapterCount = item.optInt("chapterCount"),
+                            coverUrl = rawCover?.takeIf { it.startsWith("https://", ignoreCase = true) },
+                            isCompleted = item.optBoolean("isCompleted", false)
                         )
                     )
                 }
             }
+            books = if (reset) page else (books + page).distinctBy { it.id }
+            nextCursor = response.optString("nextCursor").takeIf { it.isNotBlank() && it != "null" }
             if (books.isEmpty()) {
-                notice = "目前书库里还没有符合条件的可阅读作品。新接入且获得阅读授权的内容会统一显示在这里。"
+                notice = "书库暂时没有符合条件的可阅读作品。已获得合法阅读授权的作品会统一显示在这里。"
             }
         } catch (e: Exception) {
             notice = e.message ?: "书库暂时无法加载，请稍后重试。"
         } finally {
-            loading = false
+            if (reset) loading = false else loadingMore = false
         }
     }
 
-    LaunchedEffect(session.userId) { load() }
+    LaunchedEffect(session.userId) { load(true) }
 
     Column(Modifier.fillMaxSize().background(AppBg)) {
         TopBar("小说", showBack = true, onBack = onBack)
 
-        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
-            Text("夏小集书库", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text(
-                "一个书库，统一搜索、收藏与阅读。",
-                color = Ink,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(top = 5.dp)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("搜索书名或作者", fontSize = 13.sp) },
+                leadingIcon = { Text("⌕", color = Sub, fontSize = 22.sp) },
+                trailingIcon = {
+                    TextButton(
+                        onClick = { scope.launch { load(true) } },
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) { Text("搜索", fontSize = 13.sp) }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp)
             )
-            Text(
-                "不按平台分区。来源与版权说明只在作品详情中展示。",
-                color = Sub,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 5.dp)
-            )
-        }
-
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            placeholder = { Text("搜索书名或作者") },
-            singleLine = true,
-            trailingIcon = {
-                TextButton(onClick = { scope.launch { load() } }) { Text("搜索") }
+            Box {
+                OutlinedButton(
+                    onClick = { categoryMenuOpen = true },
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 13.dp)
+                ) {
+                    Text("分类", fontSize = 13.sp)
+                }
+                DropdownMenu(
+                    expanded = categoryMenuOpen,
+                    onDismissRequest = { categoryMenuOpen = false }
+                ) {
+                    categories.forEach { label ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                category = if (label == "全部") "" else label
+                                categoryMenuOpen = false
+                                scope.launch { load(true) }
+                            }
+                        )
+                    }
+                }
             }
-        )
+        }
 
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("全部", "玄幻", "仙侠", "都市", "言情", "悬疑", "科幻").forEach { label ->
+            categories.take(7).forEach { label ->
                 FilterChip(
                     selected = (if (label == "全部") category.isBlank() else category == label),
                     onClick = {
                         category = if (label == "全部") "" else label
-                        scope.launch { load() }
+                        scope.launch { load(true) }
                     },
                     label = { Text(label) }
                 )
@@ -8404,15 +8450,17 @@ private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBoo
         }
 
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("全部作品", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            Text(if (loading) "正在更新" else "${books.size} 部", color = Sub, fontSize = 11.sp)
+            Column(Modifier.weight(1f)) {
+                Text("书库推荐", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("统一搜索 · 统一书架 · 夏小集内阅读", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
+            }
+            Text("已加载 ${books.size} 本", color = Sub, fontSize = 11.sp)
         }
 
-        if (loading) {
+        if (loading && books.isEmpty()) {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
         }
 
@@ -8430,50 +8478,150 @@ private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBoo
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 8.dp)
                 )
-                TextButton(onClick = { scope.launch { load() } }, modifier = Modifier.padding(top = 4.dp)) {
+                TextButton(onClick = { scope.launch { load(true) } }, modifier = Modifier.padding(top = 4.dp)) {
                     Text("重新加载")
                 }
             }
-        } else {
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        } else if (books.isNotEmpty()) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(13.dp)
             ) {
-                items(books, key = { it.id }) { book ->
+                gridItems(books, key = { it.id }) { book ->
                     Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(White)
-                            .clickable { onOpenBook(book.id) }.padding(15.dp)
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(White)
+                            .clickable { onOpenBook(book.id) }
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            NovelCoverImage(
+                                coverUrl = book.coverUrl,
+                                accessToken = session.accessToken,
+                                title = book.title
+                            )
+                            Text(
+                                if (book.isCompleted) "完结" else "连载",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                modifier = Modifier.align(Alignment.TopStart)
+                                    .padding(7.dp)
+                                    .background(Color(0xB8000000), RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                            )
+                        }
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 9.dp)) {
                             Text(
                                 book.title,
                                 color = Ink,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text("可在夏小集阅读", color = Green, fontSize = 10.sp)
-                        }
-                        Text(
-                            listOf(book.author, book.category, "${book.chapterCount}章")
-                                .filter { it.isNotBlank() }.joinToString(" · "),
-                            color = Sub,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
-                        if (book.description.isNotBlank()) {
-                            Text(
-                                book.description,
-                                color = Sub,
-                                fontSize = 12.sp,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 2,
+                                minLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (book.description.isNotBlank()) {
+                                Text(
+                                    book.description,
+                                    color = Sub,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 5.dp)
+                                )
+                            }
+                            Text(
+                                listOf(book.author, if (book.chapterCount > 0) "${book.chapterCount}章" else "")
+                                    .filter { it.isNotBlank() }.joinToString(" · "),
+                                color = Sub,
+                                fontSize = 10.sp,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 8.dp)
+                                modifier = Modifier.padding(top = 7.dp)
                             )
                         }
                     }
                 }
+            }
+        }
+
+        if (loading && books.isNotEmpty()) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+        }
+        if (!nextCursor.isNullOrBlank()) {
+            TextButton(
+                onClick = { scope.launch { load(false) } },
+                enabled = !loading && !loadingMore,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
+            ) {
+                Text(if (loadingMore) "正在加载更多…" else "加载更多作品")
+            }
+        } else if (books.isNotEmpty() && !loading) {
+            Text(
+                "已显示全部符合条件的作品",
+                color = Sub,
+                fontSize = 10.sp,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun NovelCoverImage(coverUrl: String?, accessToken: String, title: String) {
+    val context = LocalContext.current
+    val cacheKey = remember(coverUrl, accessToken) { AvatarBitmapCache.key(coverUrl, accessToken) }
+    var bitmap by remember(cacheKey) { mutableStateOf(AvatarBitmapCache.get(cacheKey)) }
+
+    LaunchedEffect(cacheKey, coverUrl, accessToken) {
+        val key = cacheKey
+        val url = coverUrl
+        if (key.isNullOrBlank() || url.isNullOrBlank()) {
+            bitmap = null
+        } else {
+            bitmap = AvatarBitmapCache.get(key)
+                ?: AvatarBitmapCache.load(context.applicationContext, key, url, accessToken)
+        }
+    }
+
+    Box(
+        Modifier.fillMaxWidth()
+            .aspectRatio(0.69f)
+            .clip(RoundedCornerShape(topStart = 13.dp, topEnd = 13.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap!!.asImageBitmap(),
+                contentDescription = "$title 封面",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        } else {
+            Column(
+                Modifier.fillMaxSize()
+                    .background(Brush.linearGradient(listOf(Color(0xFF33343A), Color(0xFF17191E))))
+                    .padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    title.take(1).ifBlank { "书" },
+                    color = Color(0xFFECE7D9),
+                    fontSize = 42.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    if (coverUrl.isNullOrBlank()) "暂无正版封面" else "封面加载失败",
+                    color = Color(0xFFB6B7BC),
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
             }
         }
     }
