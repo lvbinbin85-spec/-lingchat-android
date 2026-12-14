@@ -57,7 +57,7 @@ const BOOK = {
   categories: ["中国古典小说", "历史演义", "公版作品"],
   tags: ["三国", "历史", "章回小说"],
   globalPublicDomainProof:
-    /此明朝作品在全世界都属于公有领域|此明朝作品在全世界都屬於公有領域/,
+    /此明朝作品在全世界都属于\s*公有领域|此明朝作品在全世界都屬於\s*公有領域/,
   authorTermProof: /作者逝世已经超过100年|作者逝世已經超過100年/,
   publicationTermProof: /1931年1月1日之前出版/
 } as const;
