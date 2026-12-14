@@ -517,7 +517,8 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
                     coverUrl = item.optString("coverUrl").takeIf { it.isNotBlank() && it != "null" },
                     chapterCount = item.optInt("totalChapters", 0),
                     sourceName = item.optJSONObject("source")?.optString("displayName").orEmpty(),
-                    categories = item.optJSONArray("categories")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+                    categories = item.optJSONArray("categories")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+                    attributionText = item.optString("attributionText", "")
                 )
             }
         } catch (error: Exception) {
