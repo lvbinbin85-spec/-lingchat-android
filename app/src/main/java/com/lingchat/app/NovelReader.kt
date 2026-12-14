@@ -364,6 +364,24 @@ private object LocalNovelLibrary {
     }
 }
 
+private object NovelReaderPreferences {
+    private const val FILE = "novel_reader_preferences"
+
+    fun fontSize(context: Context): Int =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt("font_size", 18).coerceIn(14, 30)
+
+    fun nightMode(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("night_mode", false)
+
+    fun setFontSize(context: Context, value: Int) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putInt("font_size", value.coerceIn(14, 30)).apply()
+    }
+
+    fun setNightMode(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean("night_mode", value).apply()
+    }
+}
+
 private object NovelCatalogApi {
     private const val BASE_URL = "https://xiaxiaoji-api-difc.onrender.com"
 
@@ -829,11 +847,16 @@ private fun ReaderHeader(title: String, subtitle: String, onBack: () -> Unit) {
 
 @Composable
 private fun NativeLocalNovelReader(document: LocalNovelDocument, onBack: () -> Unit, onProgress: (Int, Int) -> Unit) {
+    val context = LocalContext.current
     var chapterIndex by remember(document.meta.id) { mutableIntStateOf(document.meta.lastChapterIndex.coerceIn(0, document.chapters.lastIndex)) }
     var showDirectory by remember { mutableStateOf(false) }
-    var fontSize by remember { mutableIntStateOf(18) }
-    var nightMode by remember { mutableStateOf(false) }
+    var fontSize by remember { mutableIntStateOf(NovelReaderPreferences.fontSize(context)) }
+    var nightMode by remember { mutableStateOf(NovelReaderPreferences.nightMode(context)) }
     val scroll = rememberScrollState(document.meta.lastScrollOffset)
+
+    LaunchedEffect(chapterIndex) {
+        if (chapterIndex != document.meta.lastChapterIndex) scroll.scrollTo(0)
+    }
     val foreground = if (nightMode) Color(0xFFDCE2E7) else Color(0xFF292722)
     val background = if (nightMode) Color(0xFF15191D) else Color(0xFFF4F0E7)
     val chapter = document.chapters[chapterIndex]
@@ -870,10 +893,10 @@ private fun NativeLocalNovelReader(document: LocalNovelDocument, onBack: () -> U
         }
         Column(Modifier.fillMaxWidth().background(if (nightMode) Color(0xFF242B32) else Color(0xFFE9E3D8)).padding(horizontal = 12.dp, vertical = 7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                TextButton(onClick = { fontSize = (fontSize - 1).coerceAtLeast(14) }) { Text("A−") }
+                TextButton(onClick = { fontSize = (fontSize - 1).coerceAtLeast(14); NovelReaderPreferences.setFontSize(context, fontSize) }) { Text("A−") }
                 Text("${fontSize}号", color = foreground, fontSize = 12.sp)
-                TextButton(onClick = { fontSize = (fontSize + 1).coerceAtMost(30) }) { Text("A+") }
-                TextButton(onClick = { nightMode = !nightMode }) { Text(if (nightMode) "日间" else "夜间") }
+                TextButton(onClick = { fontSize = (fontSize + 1).coerceAtMost(30); NovelReaderPreferences.setFontSize(context, fontSize) }) { Text("A+") }
+                TextButton(onClick = { nightMode = !nightMode; NovelReaderPreferences.setNightMode(context, nightMode) }) { Text(if (nightMode) "日间" else "夜间") }
                 TextButton(onClick = { showDirectory = true }) { Text("目录") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -894,11 +917,14 @@ private fun NativeOnlineNovelReader(
     onSelectChapter: (Int) -> Unit,
     onProgress: (Int, Float, Int) -> Unit
 ) {
-    var chapterIndex by remember(current.id) { mutableIntStateOf(initialChapterIndex.coerceIn(0, maxOf(0, chapters.lastIndex))) }
-    var fontSize by remember { mutableIntStateOf(18) }
-    var nightMode by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    var chapterIndex by remember(book.id) { mutableIntStateOf(initialChapterIndex.coerceIn(0, maxOf(0, chapters.lastIndex))) }
+    var fontSize by remember { mutableIntStateOf(NovelReaderPreferences.fontSize(context)) }
+    var nightMode by remember { mutableStateOf(NovelReaderPreferences.nightMode(context)) }
     var showDirectory by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
+
+    LaunchedEffect(current.id) { scroll.scrollTo(0) }
     val foreground = if (nightMode) Color(0xFFDCE2E7) else Color(0xFF292722)
     val background = if (nightMode) Color(0xFF15191D) else Color(0xFFF4F0E7)
 
@@ -933,10 +959,10 @@ private fun NativeOnlineNovelReader(
         }
         Column(Modifier.fillMaxWidth().background(if (nightMode) Color(0xFF242B32) else Color(0xFFE9E3D8)).padding(horizontal = 12.dp, vertical = 7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                TextButton(onClick = { fontSize = (fontSize - 1).coerceAtLeast(14) }) { Text("A−") }
+                TextButton(onClick = { fontSize = (fontSize - 1).coerceAtLeast(14); NovelReaderPreferences.setFontSize(context, fontSize) }) { Text("A−") }
                 Text("${fontSize}号", color = foreground, fontSize = 12.sp)
-                TextButton(onClick = { fontSize = (fontSize + 1).coerceAtMost(30) }) { Text("A+") }
-                TextButton(onClick = { nightMode = !nightMode }) { Text(if (nightMode) "日间" else "夜间") }
+                TextButton(onClick = { fontSize = (fontSize + 1).coerceAtMost(30); NovelReaderPreferences.setFontSize(context, fontSize) }) { Text("A+") }
+                TextButton(onClick = { nightMode = !nightMode; NovelReaderPreferences.setNightMode(context, nightMode) }) { Text(if (nightMode) "日间" else "夜间") }
                 TextButton(onClick = { showDirectory = true }) { Text("目录") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
