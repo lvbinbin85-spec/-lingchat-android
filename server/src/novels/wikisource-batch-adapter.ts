@@ -8,7 +8,21 @@ import { isRecognizedClassicalNovelTitle } from "./wikisource-work-classifier.js
 
 const WIKISOURCE_API = "https://zh.wikisource.org/w/api.php";
 const WIKISOURCE_PAGE = "https://zh.wikisource.org/wiki/";
-const PUBLIC_DOMAIN_TEMPLATE_TITLE = "模板:明朝作品";
+const WORLDWIDE_PD_TEMPLATES = [
+  "模板:明朝作品",
+  "模板:明朝作者",
+  "模板:清朝作者",
+  "模板:北宋作者",
+  "模板:唐朝作者",
+  "模板:隋朝作者",
+  "模板:漢朝作者",
+  "模板:東漢作者",
+  "模板:曹魏作者",
+  "模板:東吳作者",
+  "模板:晉朝作者",
+  "模板:宋末元初作者"
+] as const;
+const TEMPLATE_INDEX_STATE_KEY = "__wikisourceTemplateIndex";
 const CC_BY_SA_4 = "https://creativecommons.org/licenses/by-sa/4.0/";
 const CONTACT_USER_AGENT =
   "XiaXiaoJiNovelCatalog/1.0 (https://github.com/lvbinbin85-spec/-lingchat-android) Node.js/22";
@@ -96,8 +110,8 @@ function chapterNumberFromTitle(title: string): number | null {
 }
 
 /**
- * Discovers only pages that transclude Wikisource's explicit Ming-era,
- * worldwide-public-domain notice. Each page is rechecked before it can enter
+ * Discovers pages that transclude a curated Wikisource historical-author
+ * template carrying the explicit worldwide-public-domain notice. Each page is rechecked before it can enter
  * the importer; merely existing on Wikisource is not enough.
  */
 export class WikisourceBatchAdapter implements NovelProviderAdapter {
@@ -107,6 +121,7 @@ export class WikisourceBatchAdapter implements NovelProviderAdapter {
 
   private lastRequestAt = 0;
   private embeddedContinue: Record<string, string> | null = null;
+  private embeddedTemplateIndex = 0;
   private embeddedExhausted = false;
   private cachedPageSize = 0;
   private candidatePages: ProviderBook[][] = [];
@@ -117,7 +132,18 @@ export class WikisourceBatchAdapter implements NovelProviderAdapter {
     private readonly minRequestIntervalMs = 1200,
     initialContinuation: Record<string, string> | null = null
   ) {
-    this.embeddedContinue = initialContinuation ? { ...initialContinuation } : null;
+    const savedIndex = Number(initialContinuation?.[TEMPLATE_INDEX_STATE_KEY] ?? "0");
+    this.embeddedTemplateIndex =
+      Number.isInteger(savedIndex) && savedIndex >= 0 && savedIndex < WORLDWIDE_PD_TEMPLATES.length
+        ? savedIndex
+        : 0;
+    if (initialContinuation) {
+      const apiContinuation = { ...initialContinuation };
+      delete apiContinuation[TEMPLATE_INDEX_STATE_KEY];
+      this.embeddedContinue = Object.keys(apiContinuation).length > 0 ? apiContinuation : null;
+    }
+    this.embeddedExhausted =
+      this.embeddedTemplateIndex >= WORLDWIDE_PD_TEMPLATES.length;
   }
 
   private async request<T>(params: Record<string, string>): Promise<T> {
@@ -176,7 +202,9 @@ export class WikisourceBatchAdapter implements NovelProviderAdapter {
     const parsed = response.parse;
     const approvedTemplate = parsed?.templates?.some((template) =>
       template.ns === 10 &&
-      normalizedTemplateTitle(template.title) === PUBLIC_DOMAIN_TEMPLATE_TITLE
+      WORLDWIDE_PD_TEMPLATES.includes(
+        normalizedTemplateTitle(template.title) as typeof WORLDWIDE_PD_TEMPLATES[number]
+      )
     ) === true;
     if (!parsed || !approvedTemplate) {
       throw new Error(`Wikisource rights review failed for ${pageTitle}: worldwide-PD template missing.`);
@@ -202,10 +230,15 @@ export class WikisourceBatchAdapter implements NovelProviderAdapter {
   }
 
   private async loadCandidatePage(pageSize: number): Promise<ProviderBook[]> {
+    const templateTitle = WORLDWIDE_PD_TEMPLATES[this.embeddedTemplateIndex];
+    if (!templateTitle) {
+      this.embeddedExhausted = true;
+      return [];
+    }
     const params: Record<string, string> = {
       action: "query",
       list: "embeddedin",
-      eititle: PUBLIC_DOMAIN_TEMPLATE_TITLE,
+      eititle: templateTitle,
       einamespace: "0",
       eilimit: String(pageSize)
     };
@@ -213,7 +246,12 @@ export class WikisourceBatchAdapter implements NovelProviderAdapter {
 
     const result = await this.request<ApiEmbeddedInResponse>(params);
     this.embeddedContinue = result.continue ?? null;
-    this.embeddedExhausted = !this.embeddedContinue;
+    if (!this.embeddedContinue) {
+      this.embeddedTemplateIndex += 1;
+    }
+    this.embeddedExhausted =
+      this.embeddedTemplateIndex >= WORLDWIDE_PD_TEMPLATES.length &&
+      this.embeddedContinue === null;
 
     const titles = (result.query?.embeddedin ?? [])
       .map((item) => item.title)
@@ -256,6 +294,7 @@ export class WikisourceBatchAdapter implements NovelProviderAdapter {
     }
     if (this.cachedPageSize && this.cachedPageSize !== pageSize) {
       this.embeddedContinue = null;
+      this.embeddedTemplateIndex = 0;
       this.embeddedExhausted = false;
       this.candidatePages = [];
       this.verified.clear();
@@ -359,7 +398,12 @@ export class WikisourceBatchAdapter implements NovelProviderAdapter {
   }
 
   get continuationState(): Record<string, string> | null {
-    return this.embeddedContinue ? { ...this.embeddedContinue } : null;
+    if (this.embeddedExhausted) return null;
+    const state = this.embeddedContinue ? { ...this.embeddedContinue } : {};
+    if (this.embeddedTemplateIndex > 0) {
+      state[TEMPLATE_INDEX_STATE_KEY] = String(this.embeddedTemplateIndex);
+    }
+    return Object.keys(state).length > 0 ? state : null;
   }
 
   get hasMoreCandidatePages(): boolean {
