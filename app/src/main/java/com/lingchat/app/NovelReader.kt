@@ -176,7 +176,7 @@ private object LocalNovelLibrary {
         val array = JSONArray(raw)
         val chapters = (0 until array.length()).map { index ->
             val item = array.getJSONObject(index)
-            LocalNovelChapter(item.optString("title", "第\${index + 1}章"), item.optString("content", ""))
+            LocalNovelChapter(item.optString("title", "第${index + 1}章"), item.optString("content", ""))
         }
         return LocalNovelDocument(meta, chapters)
     }
@@ -258,7 +258,7 @@ private object LocalNovelLibrary {
         if (clean.isBlank()) return emptyList()
         if (clean.length <= 30000) return listOf(LocalNovelChapter(title, clean))
         return clean.chunked(24000).mapIndexed { index, content ->
-            LocalNovelChapter(if (title == "正文") "正文（\${index + 1}）" else "\$title（\${index + 1}）", content)
+            LocalNovelChapter(if (title == "正文") "正文（${index + 1}）" else "$title（${index + 1}）", content)
         }
     }
 
@@ -325,7 +325,7 @@ private object LocalNovelLibrary {
                 ?.takeIf { it.isNotBlank() }
                 ?: Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
                     .find(html)?.groupValues?.getOrNull(1)?.let(::stripMarkup)?.trim()
-                ?: "第\${index + 1}章"
+                ?: "第${index + 1}章"
             val content = HtmlCompat.fromHtml(
                 html.replace(Regex("(?is)<(script|style|head)[^>]*>.*?</\\1>"), " "),
                 HtmlCompat.FROM_HTML_MODE_LEGACY
@@ -359,7 +359,7 @@ private object LocalNovelLibrary {
 
     private fun resolveRelativePath(base: String, href: String): String {
         val path = href.substringBefore('#').substringBefore('?')
-        val combined = if (base.isBlank()) path else "\$base/\$path"
+        val combined = if (base.isBlank()) path else "$base/$path"
         return normalizePath(combined) ?: throw IllegalArgumentException("EPUB 中包含无效文件路径。")
     }
 }
@@ -382,7 +382,7 @@ private object NovelCatalogApi {
             connection.connectTimeout = 12000
             connection.readTimeout = 20000
             connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("Authorization", "Bearer \$token")
+            connection.setRequestProperty("Authorization", "Bearer $token")
             if (payload != null) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -391,7 +391,7 @@ private object NovelCatalogApi {
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (status !in 200..299) throw IllegalStateException("在线书库请求失败（HTTP \$status）")
+            if (status !in 200..299) throw IllegalStateException("在线书库请求失败（HTTP $status）")
             return JSONObject(body)
         } finally {
             connection.disconnect()
@@ -454,7 +454,7 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
         onlineError = null
         try {
             val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-            val result = NovelCatalogApi.get("/v1/novels?q=\$encoded&page=1&pageSize=30", accessToken)
+            val result = NovelCatalogApi.get("/v1/novels?q=$encoded&page=1&pageSize=30", accessToken)
             val array = result.optJSONArray("books") ?: JSONArray()
             onlineBooks = (0 until array.length()).map { index ->
                 val item = array.getJSONObject(index)
@@ -502,7 +502,7 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
                 chapterLoading = true
                 scope.launch {
                     try {
-                        val result = NovelCatalogApi.get("/v1/novels/chapters/\${chapter.id}", accessToken)
+                        val result = NovelCatalogApi.get("/v1/novels/chapters/${chapter.id}", accessToken)
                         val body = result.optJSONObject("chapter") ?: throw IllegalStateException("章节内容为空。")
                         selectedOnlineContent = OnlineNovelChapterContent(
                             body.getString("id"), body.getString("bookId"),
@@ -556,14 +556,14 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
                             chapterLoading = true
                             scope.launch {
                                 try {
-                                    val result = NovelCatalogApi.get("/v1/novels/chapters/\${chapter.id}", accessToken)
+                                    val result = NovelCatalogApi.get("/v1/novels/chapters/${chapter.id}", accessToken)
                                     val body = result.optJSONObject("chapter") ?: throw IllegalStateException("章节内容为空。")
                                     selectedOnlineContent = OnlineNovelChapterContent(
                                         body.getString("id"), body.getString("bookId"),
                                         body.optInt("chapterNumber", chapter.chapterNumber),
                                         body.optString("title", chapter.title), body.optString("content", "")
                                     )
-                                    val progress = NovelCatalogApi.get("/v1/novels/progress?bookId=\${selectedOnline!!.id}", accessToken)
+                                    val progress = NovelCatalogApi.get("/v1/novels/progress?bookId=${selectedOnline!!.id}", accessToken)
                                     onlineProgress = progress.optJSONObject("progress")
                                 } catch (error: Exception) {
                                     onlineError = error.message ?: "章节暂时无法打开。"
@@ -572,7 +572,7 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
                         }.padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("\${chapter.chapterNumber}. \${chapter.title}", color = Color(0xFFE8ECEF), modifier = Modifier.weight(1f), fontSize = 14.sp)
+                        Text("${chapter.chapterNumber}. ${chapter.title}", color = Color(0xFFE8ECEF), modifier = Modifier.weight(1f), fontSize = 14.sp)
                         Text(if (chapter.isFree) "免费" else "授权", color = Color(0xFF83DDB0), fontSize = 11.sp)
                     }
                     Divider(color = Color(0xFF303840))
@@ -638,14 +638,14 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
                 onlineBooks.isNotEmpty() -> onlineBooks.forEach { book ->
                     NovelBookRow(
                         title = book.title,
-                        subtitle = listOf(book.author, book.sourceName, "\${book.chapterCount} 章").filter { it.isNotBlank() }.joinToString(" · "),
+                        subtitle = listOf(book.author, book.sourceName, "${book.chapterCount} 章").filter { it.isNotBlank() }.joinToString(" · "),
                         description = book.description,
                         onClick = {
                             selectedOnline = book
                             onlineError = null
                             scope.launch {
                                 try {
-                                    val result = NovelCatalogApi.get("/v1/novels/\${book.id}/chapters", accessToken)
+                                    val result = NovelCatalogApi.get("/v1/novels/${book.id}/chapters", accessToken)
                                     val array = result.optJSONArray("chapters") ?: JSONArray()
                                     onlineChapters = (0 until array.length()).map { i ->
                                         val c = array.getJSONObject(i)
@@ -677,15 +677,15 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
             Spacer(Modifier.height(22.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("我的书架", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text("\${localBooks.size} 本本机书籍", color = Color(0xFF9AA3AB), fontSize = 11.sp)
+                Text("${localBooks.size} 本本机书籍", color = Color(0xFF9AA3AB), fontSize = 11.sp)
             }
             Spacer(Modifier.height(10.dp))
             when {
                 filteredLocal.isNotEmpty() -> filteredLocal.forEach { book ->
                     NovelBookRow(
                         title = book.title,
-                        subtitle = listOf(book.author.ifBlank { "本地文件" }, book.format, "\${book.chapterCount} 章").joinToString(" · "),
-                        description = if (book.lastChapterIndex > 0) "上次读到第 \${book.lastChapterIndex + 1} 章" else "已导入 · 尚未开始",
+                        subtitle = listOf(book.author.ifBlank { "本地文件" }, book.format, "${book.chapterCount} 章").joinToString(" · "),
+                        description = if (book.lastChapterIndex > 0) "上次读到第 ${book.lastChapterIndex + 1} 章" else "已导入 · 尚未开始",
                         onClick = {
                             scope.launch {
                                 runCatching { withContext(Dispatchers.IO) { LocalNovelLibrary.open(context, book.id) } }
@@ -772,7 +772,7 @@ private fun NativeLocalNovelReader(document: LocalNovelDocument, onBack: () -> U
                 LazyColumn {
                     items(document.chapters.size) { index ->
                         TextButton(onClick = { chapterIndex = index; showDirectory = false }) {
-                            Text("\${index + 1}. \${document.chapters[index].title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${index + 1}. ${document.chapters[index].title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -782,7 +782,7 @@ private fun NativeLocalNovelReader(document: LocalNovelDocument, onBack: () -> U
     }
 
     Column(Modifier.fillMaxSize().background(background)) {
-        ReaderHeader(document.meta.title, "本地 \${document.meta.format} · 第 \${chapterIndex + 1}/\${document.chapters.size} 章", onBack)
+        ReaderHeader(document.meta.title, "本地 ${document.meta.format} · 第 ${chapterIndex + 1}/${document.chapters.size} 章", onBack)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 23.dp, vertical = 22.dp)) {
             Text(chapter.title, color = foreground, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(20.dp))
@@ -792,7 +792,7 @@ private fun NativeLocalNovelReader(document: LocalNovelDocument, onBack: () -> U
         Column(Modifier.fillMaxWidth().background(if (nightMode) Color(0xFF242B32) else Color(0xFFE9E3D8)).padding(horizontal = 12.dp, vertical = 7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = { fontSize = (fontSize - 1).coerceAtLeast(14) }) { Text("A−") }
-                Text("\${fontSize}号", color = foreground, fontSize = 12.sp)
+                Text("${fontSize}号", color = foreground, fontSize = 12.sp)
                 TextButton(onClick = { fontSize = (fontSize + 1).coerceAtMost(30) }) { Text("A+") }
                 TextButton(onClick = { nightMode = !nightMode }) { Text(if (nightMode) "日间" else "夜间") }
                 TextButton(onClick = { showDirectory = true }) { Text("目录") }
@@ -836,7 +836,7 @@ private fun NativeOnlineNovelReader(
                 LazyColumn {
                     items(chapters.size) { index ->
                         TextButton(onClick = { chapterIndex = index; showDirectory = false; onSelectChapter(index) }) {
-                            Text("\${chapters[index].chapterNumber}. \${chapters[index].title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${chapters[index].chapterNumber}. ${chapters[index].title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -845,7 +845,7 @@ private fun NativeOnlineNovelReader(
         )
     }
     Column(Modifier.fillMaxSize().background(background)) {
-        ReaderHeader(book.title, "正版在线内容 · \${current.chapterNumber}/\${book.chapterCount.coerceAtLeast(chapters.size)} 章", onBack)
+        ReaderHeader(book.title, "正版在线内容 · ${current.chapterNumber}/${book.chapterCount.coerceAtLeast(chapters.size)} 章", onBack)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 23.dp, vertical = 22.dp)) {
             Text(current.title, color = foreground, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(20.dp))
@@ -855,7 +855,7 @@ private fun NativeOnlineNovelReader(
         Column(Modifier.fillMaxWidth().background(if (nightMode) Color(0xFF242B32) else Color(0xFFE9E3D8)).padding(horizontal = 12.dp, vertical = 7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = { fontSize = (fontSize - 1).coerceAtLeast(14) }) { Text("A−") }
-                Text("\${fontSize}号", color = foreground, fontSize = 12.sp)
+                Text("${fontSize}号", color = foreground, fontSize = 12.sp)
                 TextButton(onClick = { fontSize = (fontSize + 1).coerceAtMost(30) }) { Text("A+") }
                 TextButton(onClick = { nightMode = !nightMode }) { Text(if (nightMode) "日间" else "夜间") }
                 TextButton(onClick = { showDirectory = true }) { Text("目录") }
