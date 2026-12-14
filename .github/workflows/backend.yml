@@ -53,6 +53,8 @@ jobs:
           DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
       - name: TypeScript build
         run: npm run build
+      - name: Run server unit tests
+        run: npm test
       - name: Apply database migrations
         run: npx prisma migrate deploy
         env:
