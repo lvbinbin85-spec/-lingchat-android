@@ -414,6 +414,61 @@ export const NOVEL_MARKET_SOURCES: readonly NovelMarketSource[] = [
     notes: "以作者上传原创作品为主；官方指南要求上传者拥有必要权利。站内可读不意味着平台或夏小集拥有第三方全文分发权。"
   },
   {
+    id: "google-play-books",
+    name: "Google Play Books",
+    aliases: ["Google Play 图书"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://play.google.com/store/books",
+    cooperationUrl: "https://support.google.com/books/partner/",
+    notes: "出版社/作者通过Partner Center上传EPUB/PDF并设定销售地区；这不是第三方阅读器可读取的通用全文接口。"
+  },
+  {
+    id: "kobo",
+    name: "Rakuten Kobo",
+    aliases: ["Kobo Writing Life", "Kobo Plus"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.kobo.com/",
+    cooperationUrl: "https://www.kobo.com/sg/en/p/writinglife",
+    notes: "作者/出版社通过Kobo Writing Life分发自己拥有数字权利的作品；其零售/合作渠道不自动向夏小集授权。"
+  },
+  {
+    id: "bookwalker",
+    name: "BOOK☆WALKER",
+    aliases: ["BookWalker Global", "BOOK WALKER"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://bookwalker.com/",
+    cooperationUrl: "https://bookwalker.com/publishers",
+    notes: "官方说明直接与出版社合作提供正版授权漫画、轻小说和有声书；第三方App须另外取得权利许可。"
+  },
+  {
+    id: "barnes-noble-nook",
+    name: "Barnes & Noble NOOK",
+    aliases: ["NOOK Books", "B&N Press"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.nook.com/",
+    cooperationUrl: "https://www.barnesandnobleinc.com/publishers-authors/barnes-and-noble-press/",
+    notes: "B&N Press是作者/出版社自出版渠道；出版/零售上架并不授予夏小集复制和分发权。"
+  },
+  {
+    id: "novelplus",
+    name: "NovelPlus",
+    aliases: ["NovelPlus Malaysia"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.novelplus.co/",
+    cooperationUrl: "https://www.novelplus.co/",
+    notes: "马来西亚马来语小说平台；官网列有公司商务联系邮箱，需按版权方/平台范围洽谈站内阅读权。"
+  },
+  {
     id: "wikisource-zh",
     name: "维基文库中文",
     aliases: ["Wikisource"],
