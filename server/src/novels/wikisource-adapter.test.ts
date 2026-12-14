@@ -112,7 +112,7 @@ test("Wikisource chapters retain revision-specific source and CC BY-SA attributi
           title: "三國演義/第001回",
           pageid: 124,
           revid: 789,
-          text: "<div><p>第一回　宴桃园豪杰三结义</p><p>话说天下大势，分久必合，合久必分。</p></div>"
+          text: "<div><p>第一回　宴桃园豪杰三结义</p><p>话说天下大势，分久必合，合久必分。话说天下大势，分久必合，合久必分。话说天下大势，分久必合，合久必分。话说天下大势，分久必合，合久必分。话说天下大势，分久必合，合久必分。</p></div>"
         }
       });
     }
