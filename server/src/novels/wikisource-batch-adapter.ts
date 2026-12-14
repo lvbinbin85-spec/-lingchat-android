@@ -114,8 +114,11 @@ export class WikisourceBatchAdapter implements NovelProviderAdapter {
 
   constructor(
     private readonly fetchImpl: typeof fetch = fetch,
-    private readonly minRequestIntervalMs = 1200
-  ) {}
+    private readonly minRequestIntervalMs = 1200,
+    initialContinuation: Record<string, string> | null = null
+  ) {
+    this.embeddedContinue = initialContinuation ? { ...initialContinuation } : null;
+  }
 
   private async request<T>(params: Record<string, string>): Promise<T> {
     const wait = this.minRequestIntervalMs - (Date.now() - this.lastRequestAt);
@@ -353,6 +356,10 @@ export class WikisourceBatchAdapter implements NovelProviderAdapter {
       attributionText:
         `原作《${externalBookId}》：维基文库作品页（修订 ${work.revisionId}）标示全球公有领域。章节数字转录：${sourceUrl}，CC BY-SA 4.0。许可：${CC_BY_SA_4}`
     };
+  }
+
+  get continuationState(): Record<string, string> | null {
+    return this.embeddedContinue ? { ...this.embeddedContinue } : null;
   }
 
   get hasMoreCandidatePages(): boolean {
