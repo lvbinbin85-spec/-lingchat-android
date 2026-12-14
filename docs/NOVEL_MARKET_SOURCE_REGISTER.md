@@ -56,6 +56,11 @@
 | Webfic | 官方商务页面分别列明小说发行、剧本和英文作品合作 | [Webfic商务合作](https://www.webfic.com/business) |
 | NovelToon | 官方条款要求复制或再利用服务内容须事先取得书面同意 | [NovelToon使用条款](https://mangatoon.mobi/privacy/en?_app_id=2) |
 | Royal Road | 作者上传作品须由作者或获得许可者提交；站内可读不自动形成第三方分发权 | [Royal Road内容指南](https://www.royalroad.com/support/knowledgebase/114) |
+| Google Play Books | 出版社/作者通过Partner Center交付PDF/EPUB并设定销售地区；普通预览不是全文权利 | [Google Play Books Partner Center](https://support.google.com/books/partner/) |
+| Rakuten Kobo | Kobo Writing Life面向拥有数字版权的作者/出版社自助分发；零售渠道分销不授予夏小集再分发权 | [Kobo Writing Life](https://www.kobo.com/sg/en/p/writinglife) |
+| BOOK☆WALKER | 官方与出版社合作提供授权轻小说、漫画和有声书；第三方阅读仍需另行签约 | [BOOK☆WALKER出版社合作](https://bookwalker.com/publishers) |
+| Barnes & Noble NOOK | B&N Press为作者/出版社自出版渠道；需另行取得夏小集的站内阅读许可 | [B&N Press](https://www.barnesandnobleinc.com/publishers-authors/barnes-and-noble-press/) |
+| NovelPlus | 马来西亚马来语小说平台；官网列有企业商务联系渠道，需核对站内阅读权 | [NovelPlus官网](https://www.novelplus.co/) |
 
 ## 开放全文来源（逐本审核）
 
