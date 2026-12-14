@@ -1326,6 +1326,12 @@ app.get("/v1/novels/chapters/:chapterId", async (request, reply) => {
     }
   });
   if (!chapter) return reply.code(404).send({ error: "CHAPTER_NOT_AVAILABLE" });
+  // Paid/entitlement-gated chapters stay closed until an approved entitlement
+  // provider is configured for the current user. Never infer access from a
+  // personal subscription or a provider login session.
+  if (!chapter.isFree) {
+    return reply.code(403).send({ error: "CHAPTER_ACCESS_REQUIRED", message: "该章节需要单独验证阅读权益。" });
+  }
   return {
     chapter: {
       id: chapter.id, bookId: chapter.bookId, chapterNumber: chapter.chapterNumber,
