@@ -8560,7 +8560,7 @@ private fun NovelReaderScreen(session: CloudSession, bookId: String, chapterNumb
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 22.dp)) {
             Text(title, color = Color(0xFF28251F), fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 20.dp))
             Text(content, color = Color(0xFF302D27), fontSize = 18.sp, lineHeight = 32.sp)
-            if (attributionText.isNotBlank()) {
+            if (attributionText.isNotBlank() && !content.contains("—— 来源与版权说明 ——")) {
                 Spacer(Modifier.height(28.dp))
                 Column(Modifier.fillMaxWidth().background(Color(0xFFEAE4D8)).padding(12.dp)) {
                     Text("来源与版权说明", color = Color(0xFF34312C), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
