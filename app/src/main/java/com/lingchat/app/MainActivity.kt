@@ -671,6 +671,7 @@ private fun XiaXiaoJiApp() {
             }
         )
         detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
+        detailTitle == "小说" -> NovelModuleScreen(onBack = { detailTitle = null })
         detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, onBack = { detailTitle = null })
         detailTitle == "扫一扫" -> QrScanScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle == "我的二维码" -> MyQrCodeScreen(session = signedIn, onBack = { detailTitle = null })
@@ -1822,6 +1823,8 @@ private fun DiscoverScreen(
                 DiscoverEntry("动态", "分享生活中的此刻", "◎") { onOpen("动态") }
                 DividerLine()
                 DiscoverEntry("视频", "记录并分享短视频", "▷") { onOpen("视频") }
+                DividerLine()
+                DiscoverEntry("小说", "正版小说 · 应用内原生阅读", "▤") { onOpen("小说") }
                 DividerLine()
                 DiscoverEntry("扫一扫", "扫描二维码，快速添加好友", "▦") { onOpen("扫一扫") }
                 DividerLine()
