@@ -248,7 +248,7 @@ export class WikisourceOpenClassicsAdapter implements NovelProviderAdapter {
       .map((link) => {
         const match = /第(\d+)回$/.exec(link.title);
         return match
-          ? { externalId: link.title, chapterNumber: Number.parseInt(match[1], 10), title: link.title.split("/").at(-1) ?? link.title }
+          ? { externalId: link.title, chapterNumber: Number.parseInt(match[1] ?? "0", 10), title: link.title.split("/").at(-1) ?? link.title }
           : null;
       })
       .filter((value): value is { externalId: string; chapterNumber: number; title: string } => value !== null)
