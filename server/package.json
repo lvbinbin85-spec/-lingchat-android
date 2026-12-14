@@ -10,9 +10,10 @@
     "start": "node dist/server.js",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
-    "test": "tsx --test tests/media-upload-ticket.test.ts src/novels/wikisource-adapter.test.ts src/novels/market-source-catalog.test.ts src/novels/licensed-feed-schema.test.ts src/novels/rights-territory.test.ts",
+    "test": "tsx --test tests/media-upload-ticket.test.ts src/novels/wikisource-adapter.test.ts src/novels/market-source-catalog.test.ts src/novels/licensed-feed-schema.test.ts src/novels/rights-territory.test.ts src/novels/wikisource-batch-adapter.test.ts",
     "catalog:sync:wikisource": "node dist/scripts/sync-wikisource.js",
-    "catalog:import-licensed-feed": "node dist/scripts/import-licensed-feed.js"
+    "catalog:import-licensed-feed": "node dist/scripts/import-licensed-feed.js",
+    "catalog:sync:wikisource-batch": "node dist/scripts/sync-wikisource-batch.js"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.2",
