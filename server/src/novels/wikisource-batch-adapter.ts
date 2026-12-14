@@ -49,10 +49,10 @@ function normalizedTemplateTitle(value: string): string {
   return value.replace(/_/g, " ").trim().replace(/^Template:/i, "模板:");
 }
 
-function extractAuthor(renderedText: string): string {
+export function extractWikisourceAuthor(renderedText: string): string {
   const normalized = renderedText.replace(/\s+/g, " ");
-  const match = /(?:作者|著者|撰者)\s*[：:]\s*([^，,；;。]{1,48})/.exec(normalized);
-  const author = match?.[1]?.trim();
+  const match = /(?:作者|著者|撰者)\s*[：:]\s*([^，,；;。|→\n]{1,48})/.exec(normalized);
+  const author = match?.[1]?.trim().split(/\s+/)[0]?.replace(/[：:]$/, "");
   return author && author.length <= 48 ? author : "佚名";
 }
 
@@ -190,7 +190,7 @@ export class WikisourceBatchAdapter implements NovelProviderAdapter {
     const verified: VerifiedWork = {
       title: parsed.title,
       revisionId: parsed.revid,
-      author: extractAuthor(renderedText),
+      author: extractWikisourceAuthor(renderedText),
       rightsText
     };
     this.verified.set(pageTitle, verified);
