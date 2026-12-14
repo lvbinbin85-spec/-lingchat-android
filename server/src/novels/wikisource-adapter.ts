@@ -207,10 +207,13 @@ export class WikisourceOpenClassicsAdapter implements NovelProviderAdapter {
       prop: "templates|revid"
     });
     const parsedWork = workMetadata.parse;
-    const hasApprovedTemplate = parsedWork?.templates?.some((template) =>
-      template.ns === 10 &&
-      template.title.replace(/_/g, " ").trim() === PUBLIC_DOMAIN_TEMPLATE_TITLE
-    ) === true;
+    const hasApprovedTemplate = parsedWork?.templates?.some((template) => {
+      if (template.ns !== 10) return false;
+      const title = template.title.replace(/_/g, " ").trim();
+      const normalizedTitle = title.replace(/^Template:/i, "模板:");
+      return normalizedTitle === PUBLIC_DOMAIN_TEMPLATE_TITLE ||
+        normalizedTitle === "明朝作品";
+    }) === true;
 
     if (!parsedWork || !hasApprovedTemplate) {
       throw new Error(
@@ -223,7 +226,7 @@ export class WikisourceOpenClassicsAdapter implements NovelProviderAdapter {
     // 1931-01-01 publication cutoff. A generic Wikisource site licence alone
     // is not accepted as proof for the work.
     const templatePage = await this.parsePage(PUBLIC_DOMAIN_TEMPLATE_TITLE);
-    const templateProof = templatePage.text.replace(/\\s+/g, " ");
+    const templateProof = templatePage.text.replace(/\s+/g, " ");
     const hasGlobalPdStatement = BOOK.globalPublicDomainProof.test(templateProof);
     const hasAuthorTerm = BOOK.authorTermProof.test(templateProof);
     const hasPublicationTerm = BOOK.publicationTermProof.test(templateProof);
