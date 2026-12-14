@@ -174,3 +174,25 @@ test("Wikisource author extraction excludes adjacent navigation and version meta
   assert.equal(extractWikisourceAuthor("作者：罗贯中。作品目录"), "罗贯中");
   assert.equal(extractWikisourceAuthor("没有作者字段的作品"), "佚名");
 });
+
+
+test("batch adapter resumes from a persisted MediaWiki continuation token", async () => {
+  let sawContinuation = false;
+  const continuation = { continue: "-||", eicontinue: "下一页" };
+  const fetchMock: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.searchParams.get("list") !== "embeddedin") {
+      throw new Error(`Unexpected request: ${url}`);
+    }
+    sawContinuation = true;
+    assert.equal(url.searchParams.get("eicontinue"), "下一页");
+    assert.equal(url.searchParams.get("continue"), "-||");
+    return jsonResponse({ query: { embeddedin: [] } });
+  };
+
+  const adapter = new WikisourceBatchAdapter(fetchMock, 0, continuation);
+  assert.deepEqual(await adapter.searchBooks("", 1, 20), []);
+  assert.equal(sawContinuation, true);
+  assert.equal(adapter.continuationState, null);
+  assert.equal(adapter.hasMoreCandidatePages, false);
+});
