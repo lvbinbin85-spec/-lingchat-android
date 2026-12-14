@@ -20,7 +20,13 @@ const WORLDWIDE_PD_TEMPLATES = [
   "模板:曹魏作者",
   "模板:東吳作者",
   "模板:晉朝作者",
-  "模板:宋末元初作者"
+  "模板:宋末元初作者",
+  "模板:元朝作者",
+  "模板:南宋作者",
+  "模板:南北朝作者",
+  "模板:秦朝作者",
+  "模板:東晉作者",
+  "模板:西晉作者"
 ] as const;
 const TEMPLATE_INDEX_STATE_KEY = "__wikisourceTemplateIndex";
 const CC_BY_SA_4 = "https://creativecommons.org/licenses/by-sa/4.0/";
