@@ -31,6 +31,8 @@
 | 书旗小说 | 可确认其提供在线阅读服务；本轮未核实到开放给第三方的全文批量接口 | [书旗协议](https://terms.alicdn.com/legal-agreement/terms/suit_bu1_other/suit_bu1_other202009181421_79060.html) |
 | 爱奇艺小说 | 官方提供文学作品合作、买断/分成及版权采购渠道 | [爱奇艺小说内容合作](https://www.iqiyi.com/common/novel.html) |
 | 点众阅读 | 官方接受拥有小说版权的合作方申请发行 | [点众合作联系](https://www.ishugui.com/contact) |
+| 飞卢小说 | 官方明确列出市场/渠道合作及版权内容合作入口 | [飞卢官方渠道](https://www.faloo.com/) |
+| 书耽 | 作者协议只允许合作伙伴在平台取得的授权范围内使用公众阅读章节 | [书耽作者协议](https://author.shubl.com/inset_view/signup_protocol) |
 | 盐言故事（知乎） | 已找到知乎旗下内容合作平台；需确认第三方站内阅读的书目和作品授权范围 | [盐言内容合作平台](https://cp.zhihu.com/) |
 | 逐浪小说 | 官方公开版权合作和内容合作渠道 | [逐浪合作联系](https://www.zhulang.com/help/contact.html) |
 | 华为阅读 | 官方说明与大量内容伙伴合作；未据此推定存在开放API | [华为阅读](https://consumer.huawei.com/cn/mobileservices/books/) |
@@ -46,6 +48,14 @@
 | GoodNovel | 新加坡运营主体；公开商务联系入口，但用户使用许可不等于可向第三方再授权 | [GoodNovel合作联系](https://www.goodnovel.com/contact) · [使用条款](https://www.goodnovel.com/terms) |
 | Dreame Fiction | 新加坡 STARY PTE. LTD. 运营；有商务联系入口，需另行取得站内阅读授权 | [Dreame合作联系](https://www.ringdomstory.com/contact.html) · [使用条款](https://www.ringdomstory.com/term.html) |
 | Inkitt | 作者自助发布型平台；受保护作品的站外复制/处理需权利人同意，未核实到第三方批量全文接口 | [Inkitt版权/联系说明](https://www.inkitt.com/imprint) |
+| Amazon Kindle / KDP | KDP面向作者/权利人自出版；不是第三方阅读器可批量提取全文的目录接口 | [Kindle Direct Publishing](https://kdp.amazon.com/) |
+| Apple Books | 通过iTunes Connect、出版社/聚合商交付EPUB、元数据和封面；上架Apple不代表授权夏小集再分发 | [Apple Books Partner Support](https://itunespartner.apple.com/books/) |
+| Everand（原Scribd订阅阅读） | 官方说明通过与出版社及权利人的直接许可和分销协议提供内容 | [Everand内容许可说明](https://www.scribdinc.com/commitments) |
+| NovelCat | 官方列有版权与商务合作邮箱 | [NovelCat版权合作联系](https://www.novel-cat.com/contactUs) |
+| Readict | 官方提供作者发布和商务合作联系渠道 | [Readict官方介绍](https://www.readictnovel.com/about) |
+| Webfic | 官方商务页面分别列明小说发行、剧本和英文作品合作 | [Webfic商务合作](https://www.webfic.com/business) |
+| NovelToon | 官方条款要求复制或再利用服务内容须事先取得书面同意 | [NovelToon使用条款](https://mangatoon.mobi/privacy/en?_app_id=2) |
+| Royal Road | 作者上传作品须由作者或获得许可者提交；站内可读不自动形成第三方分发权 | [Royal Road内容指南](https://www.royalroad.com/support/knowledgebase/114) |
 
 ## 开放全文来源（逐本审核）
 
