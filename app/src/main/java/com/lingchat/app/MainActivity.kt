@@ -8501,7 +8501,6 @@ private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBoo
                         Box {
                             NovelCoverImage(
                                 coverUrl = book.coverUrl,
-                                accessToken = session.accessToken,
                                 title = book.title
                             )
                             Text(
@@ -8574,19 +8573,20 @@ private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBoo
 }
 
 @Composable
-private fun NovelCoverImage(coverUrl: String?, accessToken: String, title: String) {
+private fun NovelCoverImage(coverUrl: String?, title: String) {
     val context = LocalContext.current
-    val cacheKey = remember(coverUrl, accessToken) { AvatarBitmapCache.key(coverUrl, accessToken) }
+    // Cover URLs may be hosted by third parties. Never send the user's session token to them.
+    val cacheKey = remember(coverUrl) { AvatarBitmapCache.key(coverUrl, null) }
     var bitmap by remember(cacheKey) { mutableStateOf(AvatarBitmapCache.get(cacheKey)) }
 
-    LaunchedEffect(cacheKey, coverUrl, accessToken) {
+    LaunchedEffect(cacheKey, coverUrl) {
         val key = cacheKey
         val url = coverUrl
         if (key.isNullOrBlank() || url.isNullOrBlank()) {
             bitmap = null
         } else {
             bitmap = AvatarBitmapCache.get(key)
-                ?: AvatarBitmapCache.load(context.applicationContext, key, url, accessToken)
+                ?: AvatarBitmapCache.load(context.applicationContext, key, url, null)
         }
     }
 
