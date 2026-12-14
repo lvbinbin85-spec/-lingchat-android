@@ -8536,11 +8536,17 @@ private fun NovelDetailScreen(session: CloudSession, bookId: String, onBack: () 
 private fun NovelReaderScreen(session: CloudSession, bookId: String, chapterNumber: Int, onBack: () -> Unit, onChapterChange: (Int) -> Unit) {
     var title by remember(chapterNumber) { mutableStateOf("正在加载章节…") }
     var content by remember(chapterNumber) { mutableStateOf("") }
+    var attributionText by remember(chapterNumber) { mutableStateOf("") }
+    var sourceUrl by remember(chapterNumber) { mutableStateOf("") }
+    var licenseReference by remember(chapterNumber) { mutableStateOf("") }
     var error by remember(chapterNumber) { mutableStateOf<String?>(null) }
     LaunchedEffect(bookId, chapterNumber) {
         try {
             val chapter = cloudRequest("/v1/novels/" + bookId + "/chapters/" + chapterNumber, session.accessToken).getJSONObject("chapter")
             title = chapter.optString("title"); content = chapter.optString("content")
+            attributionText = chapter.optString("attributionText")
+            sourceUrl = chapter.optString("sourceUrl")
+            licenseReference = chapter.optString("licenseReference")
             cloudRequest("/v1/novels/" + bookId + "/progress", session.accessToken, "PUT", JSONObject().put("chapterId", chapter.optString("id")).put("chapterNumber", chapterNumber).put("paragraphIndex", 0))
         } catch (e: Exception) { error = e.message ?: "章节加载失败" }
     }
@@ -8554,6 +8560,22 @@ private fun NovelReaderScreen(session: CloudSession, bookId: String, chapterNumb
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 22.dp)) {
             Text(title, color = Color(0xFF28251F), fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 20.dp))
             Text(content, color = Color(0xFF302D27), fontSize = 18.sp, lineHeight = 32.sp)
+            if (attributionText.isNotBlank() && !content.contains("—— 来源与版权说明 ——")) {
+                Spacer(Modifier.height(28.dp))
+                Column(Modifier.fillMaxWidth().background(Color(0xFFEAE4D8)).padding(12.dp)) {
+                    Text("来源与版权说明", color = Color(0xFF34312C), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(attributionText, color = Color(0xFF555047), fontSize = 11.sp, lineHeight = 17.sp)
+                    if (sourceUrl.isNotBlank()) {
+                        Spacer(Modifier.height(5.dp))
+                        Text(sourceUrl, color = Color(0xFF655F55), fontSize = 10.sp)
+                    }
+                    if (licenseReference.isNotBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(licenseReference, color = Color(0xFF655F55), fontSize = 10.sp)
+                    }
+                }
+            }
         }
         Row(Modifier.fillMaxWidth().background(Color(0xFFEAE4D8)).padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(onClick = { if (chapterNumber > 1) onChapterChange(chapterNumber - 1) }) { Text("上一章") }
