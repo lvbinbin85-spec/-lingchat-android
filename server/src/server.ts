@@ -15,6 +15,7 @@ import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AccessToken } from "livekit-server-sdk";
 import { NOVEL_MARKET_SOURCES } from "./novels/market-source-catalog.js";
+import { resolveNovelTerritory } from "./novels/rights-territory.js";
 
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? "0.0.0.0";
@@ -3417,28 +3418,56 @@ const novelProgressSchema = z.object({
   paragraphIndex: z.number().int().min(0).default(0)
 });
 
-function activeNovelRightsFilter(): Prisma.NovelBookWhereInput {
+function licensedNovelRightsFilter(): Prisma.NovelBookWhereInput {
   const now = new Date();
+  return {
+    rightsStatus: "LICENSED",
+    rightsEvidenceReference: { not: null },
+    rightsBasis: { in: ["PARTNER_LICENSE", "PUBLIC_DOMAIN", "OPEN_LICENSE"] },
+    metadataDisplayAllowed: true,
+    readerAccessMode: "IN_APP_GRANTED",
+    AND: [
+      // Cover art is a separate protected asset; a book licence does not
+      // automatically grant the right to display its original cover.
+      { OR: [{ coverUrl: null }, { coverLicenseReference: { not: null } }] },
+      { OR: [{ rightsStartAt: null }, { rightsStartAt: { lte: now } }] },
+      { OR: [{ rightsEndAt: null }, { rightsEndAt: { gt: now } }] }
+    ]
+  };
+}
+
+function verifiedNovelRightsFilter(): Prisma.NovelBookWhereInput {
   return {
     OR: [
       // Original works owned by 夏小集 do not need a third-party license window.
       { rightsStatus: "OWNED" },
+      licensedNovelRightsFilter()
+    ]
+  };
+}
+
+function activeNovelRightsFilter(userTerritory: string | null): Prisma.NovelBookWhereInput {
+  return {
+    OR: [
+      { rightsStatus: "OWNED" },
       {
-        rightsStatus: "LICENSED",
-        rightsEvidenceReference: { not: null },
-        rightsBasis: { in: ["PARTNER_LICENSE", "PUBLIC_DOMAIN", "OPEN_LICENSE"] },
-        metadataDisplayAllowed: true,
-        readerAccessMode: "IN_APP_GRANTED",
         AND: [
-          // Cover art is a separate protected asset; a book licence does not
-          // automatically grant the right to display its original cover.
-          { OR: [{ coverUrl: null }, { coverLicenseReference: { not: null } }] },
-          { OR: [{ rightsStartAt: null }, { rightsStartAt: { lte: now } }] },
-          { OR: [{ rightsEndAt: null }, { rightsEndAt: { gt: now } }] }
+          licensedNovelRightsFilter(),
+          // If the user's profile region is blank or unrecognized, only
+          // worldwide rights are exposed. Never guess a user's legal territory.
+          { rightsTerritory: { in: userTerritory ? ["WORLD", userTerritory] : ["WORLD"] } }
         ]
       }
     ]
   };
+}
+
+async function getNovelUserTerritory(userId: string): Promise<string | null> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { region: true }
+  });
+  return resolveNovelTerritory(user?.region);
 }
 
 
@@ -3476,9 +3505,10 @@ app.get("/v1/novels", async (request, reply) => {
   }).safeParse(request.query);
   if (!query.success) return reply.code(400).send({ error: "INVALID_QUERY" });
   const { q, category, shelf, limit, cursor } = query.data;
+  const userTerritory = await getNovelUserTerritory(userId);
   const where: Prisma.NovelBookWhereInput = {
     isPublished: true,
-    ...activeNovelRightsFilter(),
+    ...activeNovelRightsFilter(userTerritory),
     ...(q ? { OR: [{ title: { contains: q, mode: "insensitive" } }, { author: { contains: q, mode: "insensitive" } }] } : {}),
     ...(category ? { category } : {}),
     ...(shelf ? { shelfItems: { some: { userId } } } : {})
@@ -3508,8 +3538,9 @@ app.get("/v1/novels/:bookId", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const { bookId } = request.params as { bookId: string };
+  const userTerritory = await getNovelUserTerritory(userId);
   const book = await prisma.novelBook.findFirst({
-    where: { id: bookId, isPublished: true, ...activeNovelRightsFilter() },
+    where: { id: bookId, isPublished: true, ...activeNovelRightsFilter(userTerritory) },
     include: { _count: { select: { chapters: { where: { isPublished: true } } } },
       shelfItems: { where: { userId }, select: { id: true } },
       readingProgress: { where: { userId }, take: 1 } }
@@ -3529,7 +3560,8 @@ app.get("/v1/novels/:bookId/chapters", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const { bookId } = request.params as { bookId: string };
-  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true, ...activeNovelRightsFilter() }, select: { id: true } });
+  const userTerritory = await getNovelUserTerritory(userId);
+  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true, ...activeNovelRightsFilter(userTerritory) }, select: { id: true } });
   if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND" });
   const chapters = await prisma.novelChapter.findMany({
     where: { bookId, isPublished: true }, orderBy: { chapterNumber: "asc" },
@@ -3541,10 +3573,11 @@ app.get("/v1/novels/:bookId/chapters", async (request, reply) => {
 app.get("/v1/novels/:bookId/chapters/:chapterNumber", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
+  const userTerritory = await getNovelUserTerritory(userId);
   const params = z.object({ bookId: z.string().cuid(), chapterNumber: z.coerce.number().int().positive() }).safeParse(request.params);
   if (!params.success) return reply.code(400).send({ error: "INVALID_CHAPTER" });
   const chapter = await prisma.novelChapter.findFirst({
-    where: { bookId: params.data.bookId, chapterNumber: params.data.chapterNumber, isPublished: true, book: { isPublished: true, ...activeNovelRightsFilter() } },
+    where: { bookId: params.data.bookId, chapterNumber: params.data.chapterNumber, isPublished: true, book: { isPublished: true, ...activeNovelRightsFilter(userTerritory) } },
     select: { id: true, bookId: true, chapterNumber: true, title: true, content: true, wordCount: true, sourceUrl: true, licenseReference: true, attributionText: true }
   });
   if (!chapter) return reply.code(404).send({ error: "CHAPTER_NOT_FOUND", message: "章节不存在或尚未发布。" });
@@ -3564,7 +3597,8 @@ app.post("/v1/novels/:bookId/shelf", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const { bookId } = request.params as { bookId: string };
-  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true, ...activeNovelRightsFilter() }, select: { id: true } });
+  const userTerritory = await getNovelUserTerritory(userId);
+  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true, ...activeNovelRightsFilter(userTerritory) }, select: { id: true } });
   if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND" });
   const item = await prisma.novelShelfItem.upsert({ where: { userId_bookId: { userId, bookId } }, create: { userId, bookId }, update: {} });
   return reply.code(201).send({ item });
@@ -3582,9 +3616,10 @@ app.put("/v1/novels/:bookId/progress", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
   const { bookId } = request.params as { bookId: string };
+  const userTerritory = await getNovelUserTerritory(userId);
   const parsed = novelProgressSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_PROGRESS" });
-  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true, ...activeNovelRightsFilter() }, select: { id: true } });
+  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true, ...activeNovelRightsFilter(userTerritory) }, select: { id: true } });
   if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND" });
   if (parsed.data.chapterId) {
     const chapter = await prisma.novelChapter.findFirst({ where: { id: parsed.data.chapterId, bookId, isPublished: true }, select: { id: true } });
@@ -3681,7 +3716,7 @@ app.post("/v1/admin/novels/:bookId/publish", async (request, reply) => {
   }
   const { bookId } = request.params as { bookId: string };
   // Admin publishing may publish owned/original works or currently licensed works.
-  // Public catalog exposure remains restricted by activeNovelRightsFilter() below.
+  // Public catalog exposure remains restricted by verifiedNovelRightsFilter() below.
   const book = await prisma.novelBook.findFirst({
     where: {
       id: bookId,
