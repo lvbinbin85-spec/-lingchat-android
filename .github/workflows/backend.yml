@@ -136,7 +136,7 @@ jobs:
           invalid_rights_status=$(curl --silent --show-error -o /tmp/novel-rights-invalid.json -w "%{http_code}" \
             -X POST "$base/v1/admin/novels/licensed" -H "Authorization: Bearer $admin" \
             -H "Content-Type: application/json" \
-            -d '{"title":"授权日期错误测试","author":"CI","provider":"CI Partner","providerBookId":"invalid-window","rightsTerritory":"CN","rightsStartAt":"2026-12-20T00:00:00.000Z","rightsEndAt":"2026-12-19T00:00:00.000Z"}')
+            -d '{"title":"授权日期错误测试","author":"CI","provider":"CI Partner","providerBookId":"invalid-window","rightsEvidenceReference":"CI licence evidence","rightsBasis":"PARTNER_LICENSE","authorizationReference":"CI-CONTRACT-INVALID-DATES","metadataDisplayAllowed":true,"readerAccessMode":"IN_APP_GRANTED","rightsTerritory":"CN","rightsStartAt":"2026-12-20T00:00:00.000Z","rightsEndAt":"2026-12-19T00:00:00.000Z"}')
           test "$invalid_rights_status" = "400"
 
           # An original title is created unpublished, receives a chapter, then can be published.
@@ -155,7 +155,7 @@ jobs:
           # Even with a published chapter, an expired licensed title cannot be put on shelf/catalog.
           licensed=$(curl --fail --silent --show-error -X POST "$base/v1/admin/novels/licensed" \
             -H "Authorization: Bearer $admin" -H "Content-Type: application/json" \
-            -d '{"title":"已过期授权测试","author":"CI","provider":"CI Partner","providerBookId":"expired-rights","rightsTerritory":"CN","rightsStartAt":"2020-01-01T00:00:00.000Z","rightsEndAt":"2021-01-01T00:00:00.000Z"}')
+            -d '{"title":"已过期授权测试","author":"CI","provider":"CI Partner","providerBookId":"expired-rights","rightsEvidenceReference":"CI licence evidence","rightsBasis":"PARTNER_LICENSE","authorizationReference":"CI-CONTRACT-EXPIRED","metadataDisplayAllowed":true,"readerAccessMode":"IN_APP_GRANTED","rightsTerritory":"CN","rightsStartAt":"2020-01-01T00:00:00.000Z","rightsEndAt":"2021-01-01T00:00:00.000Z"}')
           licensed_id=$(printf '%s' "$licensed" | jq -r '.book.id')
           curl --fail --silent --show-error -X POST "$base/v1/admin/novels/$licensed_id/chapters" \
             -H "Authorization: Bearer $admin" -H "Content-Type: application/json" \
