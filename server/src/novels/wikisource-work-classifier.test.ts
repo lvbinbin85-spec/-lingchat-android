@@ -9,7 +9,12 @@ test("recognizes known Chinese classical fiction titles", () => {
     "金瓶梅 (崇禎本)",
     "楊家將演義",
     "紅樓夢",
-    "水滸傳"
+    "水滸傳",
+    "官場現形記",
+    "二十年目睹之怪現狀",
+    "老殘遊記",
+    "孽海花",
+    "海上花列傳"
   ]) {
     assert.equal(isRecognizedClassicalNovelTitle(title), true, title);
   }
