@@ -34,4 +34,11 @@ if [ "${WIKISOURCE_AUTO_SYNC:-}" = "once" ]; then
   node dist/scripts/sync-wikisource.js
 fi
 
+# Optional bounded one-time batch execution. Keep this disabled for normal
+# service boots; enable only for a deliberate, monitored first import.
+if [ "${WIKISOURCE_BATCH_AUTO_RUN:-off}" = "once" ]; then
+  echo "Starting bounded Wikisource batch import (max books: ${WIKISOURCE_BATCH_MAX_BOOKS:-1}, pages: ${WIKISOURCE_BATCH_MAX_PAGES:-2}, page size: ${WIKISOURCE_BATCH_PAGE_SIZE:-5})."
+  node dist/scripts/sync-wikisource-batch.js &
+fi
+
 exec node dist/server.js
