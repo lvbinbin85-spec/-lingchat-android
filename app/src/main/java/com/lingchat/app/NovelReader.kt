@@ -86,7 +86,8 @@ private data class OnlineNovelBook(
     val coverUrl: String?,
     val chapterCount: Int,
     val sourceName: String,
-    val categories: List<String>
+    val categories: List<String>,
+    val attributionText: String = ""
 )
 
 private data class OnlineNovelChapter(
@@ -101,7 +102,10 @@ private data class OnlineNovelChapterContent(
     val bookId: String,
     val chapterNumber: Int,
     val title: String,
-    val content: String
+    val content: String,
+    val sourceUrl: String = "",
+    val licenseReference: String = "",
+    val attributionText: String = ""
 )
 
 private object LocalNovelLibrary {
@@ -557,7 +561,11 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
                         selectedOnlineContent = OnlineNovelChapterContent(
                             body.getString("id"), body.getString("bookId"),
                             body.optInt("chapterNumber", chapter.chapterNumber),
-                            body.optString("title", chapter.title), body.optString("content", "")
+                            body.optString("title", chapter.title),
+                            body.optString("content", ""),
+                            body.optString("sourceUrl", ""),
+                            body.optString("licenseReference", ""),
+                            body.optString("attributionText", "")
                         )
                         selectedOnlineChapterIndex = index
                     } catch (error: Exception) {
@@ -632,7 +640,11 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
                                     selectedOnlineContent = OnlineNovelChapterContent(
                                         body.getString("id"), body.getString("bookId"),
                                         body.optInt("chapterNumber", chapter.chapterNumber),
-                                        body.optString("title", chapter.title), body.optString("content", "")
+                                        body.optString("title", chapter.title),
+                                        body.optString("content", ""),
+                                        body.optString("sourceUrl", ""),
+                                        body.optString("licenseReference", ""),
+                                        body.optString("attributionText", "")
                                     )
                                     val progress = NovelCatalogApi.get("/v1/novels/progress?bookId=${selectedOnline!!.id}", accessToken)
                                     onlineProgress = progress.optJSONObject("progress")
@@ -955,6 +967,20 @@ private fun NativeOnlineNovelReader(
             Text(current.title, color = foreground, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(20.dp))
             Text(current.content, color = foreground, fontSize = fontSize.sp, lineHeight = (fontSize * 1.85f).sp)
+            if (current.attributionText.isNotBlank()) {
+                Spacer(Modifier.height(24.dp))
+                Surface(color = if (nightMode) Color(0xFF242B32) else Color(0xFFE9E3D8), shape = RoundedCornerShape(10.dp)) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("来源与版权说明", color = foreground, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(5.dp))
+                        Text(current.attributionText, color = foreground.copy(alpha = 0.82f), fontSize = 11.sp, lineHeight = 17.sp)
+                        if (current.sourceUrl.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(current.sourceUrl, color = foreground.copy(alpha = 0.65f), fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(34.dp))
         }
         Column(Modifier.fillMaxWidth().background(if (nightMode) Color(0xFF242B32) else Color(0xFFE9E3D8)).padding(horizontal = 12.dp, vertical = 7.dp)) {
