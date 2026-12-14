@@ -3375,7 +3375,10 @@ const licensedNovelInputSchema = z.object({
   coverUrl: z.string().url().max(2048).optional().nullable(),
   coverLicenseReference: z.string().trim().min(1).max(2048).optional().nullable(),
   rightsEvidenceReference: z.string().trim().min(3).max(2048),
-  authorizationReference: z.string().trim().min(3).max(300),
+  authorizationReference: z.string().trim().min(3).max(300).optional().nullable(),
+  rightsBasis: z.enum(["PARTNER_LICENSE", "PUBLIC_DOMAIN", "OPEN_LICENSE"]),
+  metadataDisplayAllowed: z.literal(true),
+  readerAccessMode: z.literal("IN_APP_GRANTED"),
   category: z.string().trim().min(1).max(40).default("其他"),
   tags: z.array(z.string().trim().min(1).max(24)).max(12).default([]),
   provider: z.string().trim().min(2).max(80),
@@ -3386,6 +3389,13 @@ const licensedNovelInputSchema = z.object({
 }).superRefine((value, context) => {
   if (value.rightsEndAt && new Date(value.rightsEndAt) <= new Date(value.rightsStartAt)) {
     context.addIssue({ code: "custom", path: ["rightsEndAt"], message: "授权结束时间必须晚于开始时间。" });
+  }
+  if (value.rightsBasis === "PARTNER_LICENSE" && !value.authorizationReference) {
+    context.addIssue({
+      code: "custom",
+      path: ["authorizationReference"],
+      message: "商业作品必须提供已签署合同或授权单编号。"
+    });
   }
   if (value.coverUrl && !value.coverLicenseReference) {
     context.addIssue({
@@ -3416,6 +3426,9 @@ function activeNovelRightsFilter(): Prisma.NovelBookWhereInput {
       {
         rightsStatus: "LICENSED",
         rightsEvidenceReference: { not: null },
+        rightsBasis: { in: ["PARTNER_LICENSE", "PUBLIC_DOMAIN", "OPEN_LICENSE"] },
+        metadataDisplayAllowed: true,
+        readerAccessMode: "IN_APP_GRANTED",
         AND: [
           // Cover art is a separate protected asset; a book licence does not
           // automatically grant the right to display its original cover.
@@ -3615,8 +3628,11 @@ app.post("/v1/admin/novels/licensed", async (request, reply) => {
       rightsStatus: "LICENSED", rightsTerritory: input.rightsTerritory,
       rightsStartAt: new Date(input.rightsStartAt), rightsEndAt: input.rightsEndAt ? new Date(input.rightsEndAt) : null,
       rightsEvidenceReference: input.rightsEvidenceReference,
-      authorizationReference: input.authorizationReference,
+      authorizationReference: input.authorizationReference ?? null,
       coverLicenseReference: input.coverLicenseReference ?? null,
+      rightsBasis: input.rightsBasis,
+      metadataDisplayAllowed: input.metadataDisplayAllowed,
+      readerAccessMode: input.readerAccessMode,
       isPublished: false
     },
     update: {
@@ -3625,8 +3641,11 @@ app.post("/v1/admin/novels/licensed", async (request, reply) => {
       rightsTerritory: input.rightsTerritory, rightsStartAt: new Date(input.rightsStartAt),
       rightsEndAt: input.rightsEndAt ? new Date(input.rightsEndAt) : null,
       rightsEvidenceReference: input.rightsEvidenceReference,
-      authorizationReference: input.authorizationReference,
+      authorizationReference: input.authorizationReference ?? null,
       coverLicenseReference: input.coverLicenseReference ?? null,
+      rightsBasis: input.rightsBasis,
+      metadataDisplayAllowed: input.metadataDisplayAllowed,
+      readerAccessMode: input.readerAccessMode,
       rightsStatus: "LICENSED", isPublished: false
     }
   });
