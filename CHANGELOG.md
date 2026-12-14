@@ -1,5 +1,43 @@
 # 夏小集更新日志
 
+## 0.9.66（versionCode 85）
+- 修正 TextureView 最终像素核验：Android PixelCopy API 没有 TextureView 直接读取重载，改为在主线程使用 TextureView.getBitmap() 采样当前 SurfaceTexture 图像。
+- 保留 0.9.65 的双 TextureViewRenderer 与逐帧前置 EGL 帧监听注册，只有 EGL 绘制后帧和 TextureView 图像均确认非黑后才标记画面显示成功。
+- 本版本需重新通过编译、Lint、签名核验并进行真实手机互拨测试。
+
+## 0.9.65（versionCode 84）
+- 视频双画面渲染由两个独立 SurfaceViewRenderer 改为两个 TextureViewRenderer，避免 SurfaceView 原生窗口层级和 Compose/FrameLayout 叠层问题。
+- EGL 绘制快照监听器改为在 TextureViewRenderer.onFrame() 中、调用 super.onFrame() 之前注册，保证监听注册任务先于同一帧的 EGL 绘制任务进入渲染线程队列。
+- 增加 TextureView SurfaceTexture 创建、销毁、更新回调及可用状态诊断；仅在 EGL 绘制快照和最终 TextureView 像素均确认非黑后才标记显示成功。
+- 仍需真实手机双向视频通话验收；构建通过不代表黑屏已在真机根治。
+
+## 0.9.64（versionCode 83）
+- 修正 EGL 帧核验回调的 Kotlin 参数绑定，改用显式命名参数，避免回调被误绑定到重试次数参数。
+- 保留 0.9.63 的 EGL 绘制后帧快照与 Surface 最终缓冲区非黑像素核验；本版本需重新完成编译、Lint、签名和真机通话验收。
+
+## 0.9.63（versionCode 82）
+- 修正 WebRTC 首帧诊断误判：`RendererEvents.onFirstFrameRendered()` 在帧进入渲染器时、EGL 实际绘制之前触发，不再把它作为画面已显示的依据。
+- 新增 EglRenderer 绘制后帧快照核验；先检测 EGL 输出位图亮度，再用 PixelCopy 检查 SurfaceView 最终显示缓冲区，仅在取得非黑显示像素后标记画面已显示。
+- EGL 无回调、渲染快照全黑、Surface 缓冲区无数据和 Surface 像素全黑分别报告并有限重试，便于直接定位黑屏所在层。
+- 本版本仍需真实手机互拨视频通话验收，CI 通过不代表真机画面已验证。
+
+## 0.9.62（versionCode 81）
+- EGL 首帧回调后不再只做一次 Surface 像素核验；对 Surface 尚未提交缓冲帧（PixelCopy result=3）增加有界退避重试。
+- 像素核验改用小尺寸采样位图，减少大屏 Surface 取样时的内存占用；分别报告 Surface 未就绪、无缓冲帧、取样全黑和非黑画面。
+- 本版本仍需真机双向视频通话验收；构建通过不等于黑屏问题已在手机上解决。
+
+## 0.9.61（versionCode 80）
+- 点对点与 Cloudflare 备用通话共用同一套双画面渲染容器：远端主画面和本机预览在同一个原生 FrameLayout 中管理，统一使用 SurfaceViewRenderer。
+- 统一远端底层、本机预览媒体叠加层的顺序，并共用 Surface 生命周期、EGL 首帧及 PixelCopy 实际像素核验，区分收到视频帧和真正显示画面。
+- 修正 Cloudflare 视频分辨率/旋转角度诊断输出；保留本机镜像和远端、本机各自的画面比例适配。
+- 本版本为签名私有候选包，需完成实际手机间的双向画面、声音、前后摄像头切换及不同网络环境验收后，才可作为正式修复版发布。
+
+## 0.9.60（versionCode 79）
+- 深入修复点对点视频通话黑屏：本机预览与远端主画面统一使用 SurfaceViewRenderer，避免 SurfaceView/TextureView 混合合成造成画面层级与最终显示不一致。
+- 明确设置远端 Surface 为底层、本机预览为媒体叠加层，保留本机镜像与远端画面比例适配。
+- 增加 Surface 生命周期、视图尺寸、渲染首帧回调及 PixelCopy 实际像素采样诊断；只有读到 Surface 缓冲区非黑像素才报告检测到画面。
+- 本版本为签名私有候选包，需通过真实手机视频通话验收后才公开发布。
+
 ## 0.9.57（versionCode 76）
 - 继续统一账号多安装实例体验：账号在线状态和会话偏好由云端同步，设备数量不写死为两台。
 - 保持每个安装实例独立自动登记推送令牌、令牌轮换自动更新、网络恢复后台重试；消息与来电推送遍历账号全部有效设备令牌。

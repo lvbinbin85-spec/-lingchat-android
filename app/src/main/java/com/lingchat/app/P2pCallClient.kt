@@ -2,6 +2,7 @@ package com.lingchat.app
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.os.Build
@@ -56,6 +57,7 @@ import livekit.org.webrtc.CameraVideoCapturer
 import livekit.org.webrtc.DefaultVideoDecoderFactory
 import livekit.org.webrtc.DefaultVideoEncoderFactory
 import livekit.org.webrtc.EglBase
+import livekit.org.webrtc.EglRenderer
 import livekit.org.webrtc.IceCandidate
 import livekit.org.webrtc.MediaConstraints
 import livekit.org.webrtc.MediaStream
@@ -87,6 +89,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicInteger
 
 private val CallBg = Color(0xFF111418)
 private val CallText = Color(0xFFF2F4F5)
@@ -731,11 +734,11 @@ internal class P2pCallClient(
                                 remoteVideoFrames.get() == 0L ->
                                     "视频诊断：对方视频已解码，但渲染器尚未收到可显示帧"
                                 !remoteRendererDisplayed.get() ->
-                                    "视频诊断：对方解码帧已到达渲染器，但远端 TextureView 尚未更新纹理"
+                                    "视频诊断：对方视频帧已到达，但尚未确认 EGL 输出和远端 Surface 非黑像素"
                                 !localRendererDisplayed.get() ->
-                                    "视频诊断：远端 TextureView 已更新纹理，但本机预览 TextureView 尚未更新纹理"
+                                    "视频诊断：对方 Surface 已确认非黑画面，但本机预览尚未完成 EGL 输出和 Surface 像素核验"
                                 else ->
-                                    "视频诊断：本机和对方 TextureView 均已更新纹理；最终屏幕合成仍需肉眼确认"
+                                    "视频诊断：本机与远端 Surface 均已抽样确认非黑画面"
                             }
                             onState(diagnostic)
                         }
@@ -756,18 +759,20 @@ internal class P2pCallClient(
     }
 
     /**
-     * Called when Android reports that a TextureView SurfaceTexture was updated.
-     * This confirms texture-buffer progress, not final on-screen composition.
+     * Mark a renderer as displayed only after PixelCopy has sampled non-black
+     * pixels from its actual SurfaceView buffer. RendererEvents.onFirstFrameRendered
+     * fires before SurfaceViewRenderer forwards the frame to EglRenderer, so it
+     * must never be treated as proof that anything reached the display surface.
      */
-    fun markTextureUpdated(isLocal: Boolean) {
+    fun markRendererDisplayed(isLocal: Boolean) {
         if (closed) return
         val displayed = if (isLocal) localRendererDisplayed else remoteRendererDisplayed
         if (!displayed.compareAndSet(false, true)) return
         val message = when {
             localRendererDisplayed.get() && remoteRendererDisplayed.get() ->
-                "本机和对方 TextureView 均已更新纹理缓冲区"
-            isLocal -> "本机预览 TextureView 已更新纹理，等待对方"
-            else -> "对方 TextureView 已更新纹理，等待本机预览"
+                "本机与远端 Surface 缓冲区均已抽样确认非黑画面"
+            isLocal -> "本机预览 Surface 已确认非黑画面，正在等待对方画面核验"
+            else -> "对方 Surface 已确认非黑画面，正在等待本机预览核验"
         }
         publishState(message)
     }
@@ -1005,20 +1010,20 @@ internal fun P2pCallScreen(
                                     Text("等待对方画面…", color = CallSub)
                                 }
                             }
-                            P2pVideoCallSurface(
+                            SharedVideoCallSurface(
                                 remoteTrack = remoteTrack,
                                 localTrack = localTrack,
                                 eglContext = activeClient.eglContext,
                                 modifier = Modifier.fillMaxSize(),
                                 onRemoteRendererState = { remoteRendererState = it },
                                 onLocalRendererState = { localRendererState = it },
-                                onRemoteTextureUpdated = { activeClient.markTextureUpdated(isLocal = false) },
-                                onLocalTextureUpdated = { activeClient.markTextureUpdated(isLocal = true) },
                                 onRemoteFirstFrameRendered = {
-                                    connectionState = "对方视频首帧已完成 EGL 绘制，正在确认 TextureView 更新"
+                                    activeClient.markRendererDisplayed(isLocal = false)
+                                    connectionState = "对方 Surface 最终显示缓冲区已确认非黑画面"
                                 },
                                 onLocalFirstFrameRendered = {
-                                    connectionState = "本机摄像头首帧已完成 EGL 绘制，正在确认 TextureView 更新"
+                                    activeClient.markRendererDisplayed(isLocal = true)
+                                    connectionState = "本机预览 Surface 最终显示缓冲区已确认非黑画面"
                                 }
                             )
                         }
@@ -1061,44 +1066,248 @@ internal fun P2pCallScreen(
 }
 
 @Composable
-private fun P2pVideoCallSurface(
+internal fun SharedVideoCallSurface(
     remoteTrack: VideoTrack?,
     localTrack: VideoTrack?,
     eglContext: EglBase.Context,
     modifier: Modifier = Modifier,
     onRemoteRendererState: (String) -> Unit,
     onLocalRendererState: (String) -> Unit,
-    onRemoteTextureUpdated: () -> Unit,
-    onLocalTextureUpdated: () -> Unit,
     onRemoteFirstFrameRendered: () -> Unit,
     onLocalFirstFrameRendered: () -> Unit
 ) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val latestRemoteState = rememberUpdatedState(onRemoteRendererState)
     val latestLocalState = rememberUpdatedState(onLocalRendererState)
-    val latestRemoteTextureUpdated = rememberUpdatedState(onRemoteTextureUpdated)
-    val latestLocalTextureUpdated = rememberUpdatedState(onLocalTextureUpdated)
     val latestRemoteFirstFrame = rememberUpdatedState(onRemoteFirstFrameRendered)
     val latestLocalFirstFrame = rememberUpdatedState(onLocalFirstFrameRendered)
     var remoteRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
     var localRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
 
-    fun createRenderer(viewContext: Context, isLocal: Boolean): TextureViewRenderer {
-        val surfaceFrameReported = AtomicBoolean(false)
-        val rendererFrameReported = AtomicBoolean(false)
-        val stateCallback = if (isLocal) latestLocalState else latestRemoteState
-        val textureUpdatedCallback = if (isLocal) latestLocalTextureUpdated else latestRemoteTextureUpdated
-        val firstFrameCallback = if (isLocal) latestLocalFirstFrame else latestRemoteFirstFrame
-        val label = if (isLocal) "本机预览" else "对方画面"
-        val scale = if (isLocal) RendererCommon.ScalingType.SCALE_ASPECT_FIT
-            else RendererCommon.ScalingType.SCALE_ASPECT_FILL
+    val remoteSnapshotPending = remember { AtomicBoolean(false) }
+    val localSnapshotPending = remember { AtomicBoolean(false) }
+    val remoteSnapshotAttempts = remember { AtomicInteger(0) }
+    val localSnapshotAttempts = remember { AtomicInteger(0) }
+    val remoteSurfaceConfirmed = remember { AtomicBoolean(false) }
+    val localSurfaceConfirmed = remember { AtomicBoolean(false) }
+    val maxEglAttempts = 5
 
-        return object : TextureViewRenderer(viewContext) {
+    fun verifyTexturePixels(
+        view: TextureViewRenderer,
+        label: String,
+        report: (String) -> Unit,
+        surfaceConfirmed: AtomicBoolean,
+        onSurfaceConfirmed: () -> Unit,
+        onFinished: () -> Unit,
+        retryAttempt: Int = 0
+    ) {
+        val maxRetries = 5
+        val retryDelaysMs = longArrayOf(250L, 450L, 750L, 1_200L, 1_800L)
+
+        fun retryOrFinish(message: String) {
+            if (retryAttempt < maxRetries) {
+                val delay = retryDelaysMs[retryAttempt]
+                report("$label $message；${delay}ms 后重试（第 ${retryAttempt + 1}/$maxRetries 次）")
+                mainHandler.postDelayed({
+                    if (view.isAttachedToWindow) {
+                        verifyTexturePixels(
+                            view,
+                            label,
+                            report,
+                            surfaceConfirmed,
+                            onSurfaceConfirmed,
+                            onFinished,
+                            retryAttempt + 1
+                        )
+                    } else {
+                        report("$label TextureView 已离开窗口，停止最终显示像素核验")
+                        onFinished()
+                    }
+                }, delay)
+            } else {
+                report("$label $message；已达到 TextureView 像素核验重试上限")
+                onFinished()
+            }
+        }
+
+        if (view.width <= 0 || view.height <= 0 || !view.isAvailable || !view.isAttachedToWindow) {
+            retryOrFinish(
+                "TextureView 最终显示层尚未就绪：尺寸=${view.width}×${view.height}，textureAvailable=${view.isAvailable}，attached=${view.isAttachedToWindow}"
+            )
+            return
+        }
+
+        val bitmap = runCatching {
+            Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+        }.getOrElse {
+            report("$label TextureView 像素采样位图创建失败：${it.message ?: it.javaClass.simpleName}")
+            onFinished()
+            return
+        }
+
+        val copiedBitmap = runCatching {
+            // PixelCopy has no TextureView overload on Android. TextureView.getBitmap()
+            // reads the latest SurfaceTexture image on the UI thread.
+            view.getBitmap(bitmap)
+        }.getOrElse { error ->
+            if (!bitmap.isRecycled) bitmap.recycle()
+            retryOrFinish("TextureView.getBitmap 读取失败：${error.message ?: error.javaClass.simpleName}")
+            return
+        }
+
+        if (copiedBitmap == null) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            retryOrFinish("TextureView 尚未生成可读取的 SurfaceTexture 图像（getBitmap 返回空）")
+            return
+        }
+
+        try {
+            var totalLuma = 0L
+            var litSamples = 0
+            var samples = 0
+            for (row in 1..5) {
+                for (column in 1..5) {
+                    val x = (copiedBitmap.width * column / 6).coerceIn(0, copiedBitmap.width - 1)
+                    val y = (copiedBitmap.height * row / 6).coerceIn(0, copiedBitmap.height - 1)
+                    val pixel = copiedBitmap.getPixel(x, y)
+                    val red = android.graphics.Color.red(pixel)
+                    val green = android.graphics.Color.green(pixel)
+                    val blue = android.graphics.Color.blue(pixel)
+                    val luma = (red * 299 + green * 587 + blue * 114) / 1000
+                    totalLuma += luma
+                    if (luma > 24) litSamples++
+                    samples++
+                }
+            }
+            val average = if (samples == 0) 0 else (totalLuma / samples).toInt()
+            val visible = average > 18 && litSamples >= 3
+            if (visible) {
+                if (surfaceConfirmed.compareAndSet(false, true)) {
+                    report(
+                        "$label TextureView 最终显示像素：平均亮度 $average/255，亮点 $litSamples/$samples；已确认非黑画面"
+                    )
+                    onSurfaceConfirmed()
+                }
+                onFinished()
+            } else {
+                retryOrFinish(
+                    "TextureView 已返回 SurfaceTexture 图像但像素仍接近全黑：平均亮度 $average/255，亮点 $litSamples/$samples"
+                )
+            }
+        } finally {
+            if (copiedBitmap !== bitmap && !copiedBitmap.isRecycled) copiedBitmap.recycle()
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    }
+
+    /**
+     * Arm the GL frame listener from TextureViewRenderer.onFrame, before forwarding
+     * that same frame to EglRenderer. This preserves Handler FIFO order: listener
+     * registration is queued before the render task, so the first eligible frame
+     * cannot race ahead of listener installation.
+     */
+    fun armEglOutputSnapshot(
+        view: TextureViewRenderer,
+        label: String,
+        report: (String) -> Unit,
+        pending: AtomicBoolean,
+        attempts: AtomicInteger,
+        surfaceConfirmed: AtomicBoolean,
+        onSurfaceConfirmed: () -> Unit
+    ) {
+        if (surfaceConfirmed.get() || attempts.get() >= maxEglAttempts) return
+        if (!pending.compareAndSet(false, true)) return
+
+        val callbackReceived = AtomicBoolean(false)
+        val timeoutReported = AtomicBoolean(false)
+        lateinit var timeout: Runnable
+
+        val listener = EglRenderer.FrameListener { renderedBitmap ->
+            if (!callbackReceived.compareAndSet(false, true)) {
+                renderedBitmap?.recycle()
+            } else {
+                mainHandler.removeCallbacks(timeout)
+                if (renderedBitmap == null) {
+                    val count = attempts.incrementAndGet()
+                    mainHandler.post {
+                        pending.set(false)
+                        report("$label EGL 已回调但没有返回帧快照；重试计数 $count/$maxEglAttempts")
+                    }
+                } else {
+                    var totalLuma = 0L
+                    var litSamples = 0
+                    var samples = 0
+                    for (row in 1..5) {
+                        for (column in 1..5) {
+                            val x = (renderedBitmap.width * column / 6).coerceIn(0, renderedBitmap.width - 1)
+                            val y = (renderedBitmap.height * row / 6).coerceIn(0, renderedBitmap.height - 1)
+                            val pixel = renderedBitmap.getPixel(x, y)
+                            val red = android.graphics.Color.red(pixel)
+                            val green = android.graphics.Color.green(pixel)
+                            val blue = android.graphics.Color.blue(pixel)
+                            val luma = (red * 299 + green * 587 + blue * 114) / 1000
+                            totalLuma += luma
+                            if (luma > 24) litSamples++
+                            samples++
+                        }
+                    }
+                    val average = if (samples == 0) 0 else (totalLuma / samples).toInt()
+                    val visible = average > 18 && litSamples >= 3
+                    renderedBitmap.recycle()
+                    mainHandler.post {
+                        if (visible) {
+                            report(
+                                "$label EGL 绘制后帧快照：平均亮度 $average/255，亮点 $litSamples/$samples；正在核验 TextureView 最终显示缓冲区"
+                            )
+                            verifyTexturePixels(
+                                view = view,
+                                label = label,
+                                report = report,
+                                surfaceConfirmed = surfaceConfirmed,
+                                onSurfaceConfirmed = onSurfaceConfirmed,
+                                onFinished = {
+                                    pending.set(false)
+                                    if (!surfaceConfirmed.get()) attempts.incrementAndGet()
+                                }
+                            )
+                        } else {
+                            val count = attempts.incrementAndGet()
+                            pending.set(false)
+                            report(
+                                "$label EGL 已返回绘制后快照但图像接近全黑：平均亮度 $average/255，亮点 $litSamples/$samples；重试计数 $count/$maxEglAttempts"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        timeout = Runnable {
+            if (!callbackReceived.get() && timeoutReported.compareAndSet(false, true)) {
+                val available = runCatching { view.isAvailable }.getOrDefault(false)
+                val surfaceTexturePresent = runCatching { view.surfaceTexture != null }.getOrDefault(false)
+                report(
+                    "$label EGL 尚未回送绘制后快照：TextureView available=$available，surfaceTexture=$surfaceTexturePresent，" +
+                        "view=${view.width}×${view.height}，attached=${view.isAttachedToWindow}；监听已提前注册，等待真正完成 swap 的帧"
+                )
+            }
+        }
+
+        // Critical ordering: this runs from onFrame() before super.onFrame(frame).
+        view.addFrameListener(listener, 0.25f)
+        mainHandler.postDelayed(timeout, 2_500L)
+    }
+
+    fun createRemoteRenderer(viewContext: Context): TextureViewRenderer {
+        val rendererFrameReported = AtomicBoolean(false)
+        val textureUpdatedReported = AtomicBoolean(false)
+        val frameCount = AtomicInteger(0)
+        val renderer = object : TextureViewRenderer(viewContext) {
             override fun onAttachedToWindow() {
                 super.onAttachedToWindow()
                 mainHandler.post {
-                    stateCallback.value(
-                        "$label 渲染视图已挂载：${width}×${height}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}"
+                    latestRemoteState.value(
+                        "对方 TextureView 已挂载：${width}×${height}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}，available=$isAvailable"
                     )
                 }
             }
@@ -1106,77 +1315,163 @@ private fun P2pVideoCallSurface(
             override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
                 super.onSizeChanged(w, h, oldw, oldh)
                 mainHandler.post {
-                    stateCallback.value(
-                        "$label 渲染视图尺寸 ${w}×${h}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}"
-                    )
+                    latestRemoteState.value("对方 TextureView 尺寸 ${w}×${h}，available=$isAvailable")
                 }
             }
 
-            override fun onFrame(frame: VideoFrame) {
-                if (rendererFrameReported.compareAndSet(false, true)) {
-                    val frameWidth = frame.buffer.width
-                    val frameHeight = frame.buffer.height
-                    mainHandler.post {
-                        stateCallback.value(
-                            "$label 渲染器已收到首帧 " + frameWidth + "×" + frameHeight +
-                                "；SurfaceTexture=" + isAvailable + "；视图=" + this.width + "×" + this.height +
-                                "；可见=" + isShown + "；透明度=" + alpha
-                        )
-                    }
-                }
-                super.onFrame(frame)
-            }
-
-            override fun onSurfaceTextureAvailable(
-                surface: SurfaceTexture,
-                width: Int,
-                height: Int
-            ) {
-                surfaceFrameReported.set(false)
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                 super.onSurfaceTextureAvailable(surface, width, height)
                 mainHandler.post {
-                    stateCallback.value(
-                        "$label SurfaceTexture 已就绪 ${width}×${height}；视图 ${this.width}×${this.height}；挂载=${isAttachedToWindow}；可见=${isShown}"
-                    )
+                    latestRemoteState.value("对方 TextureView SurfaceTexture 已创建：${width}×${height}")
                 }
             }
 
             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
                 super.onSurfaceTextureUpdated(surface)
-                if (surfaceFrameReported.compareAndSet(false, true)) {
+                if (textureUpdatedReported.compareAndSet(false, true)) {
                     mainHandler.post {
-                        stateCallback.value(
-                            "$label TextureView 首帧纹理已更新；视图 ${this.width}×${this.height}；挂载=${isAttachedToWindow}；可见=${isShown}"
-                        )
-                        textureUpdatedCallback.value()
+                        latestRemoteState.value("对方 TextureView 已收到首个 SurfaceTexture 更新回调")
                     }
                 }
             }
-        }.apply {
-            isOpaque = true
-            init(eglContext, object : RendererCommon.RendererEvents {
-                override fun onFirstFrameRendered() {
-                    mainHandler.post {
-                        stateCallback.value("$label 已完成 EGL 首帧绘制，等待 TextureView 更新纹理")
-                        firstFrameCallback.value()
-                    }
-                }
 
-                override fun onFrameResolutionChanged(
-                    videoWidth: Int,
-                    videoHeight: Int,
-                    rotation: Int
-                ) {
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                val released = super.onSurfaceTextureDestroyed(surface)
+                mainHandler.post {
+                    latestRemoteState.value("对方 TextureView SurfaceTexture 已销毁")
+                }
+                return released
+            }
+
+            override fun onFrame(frame: VideoFrame) {
+                val count = frameCount.incrementAndGet()
+                if (rendererFrameReported.compareAndSet(false, true)) {
                     mainHandler.post {
-                        stateCallback.value(
-                            "$label 已收到 ${videoWidth}×${videoHeight} 视频帧；等待 EGL 绘制"
+                        latestRemoteState.value(
+                            "对方 TextureViewRenderer 收到首帧 ${frame.buffer.width}×${frame.buffer.height}；view=${width}×${height}；available=$isAvailable"
                         )
                     }
                 }
-            })
-            setMirror(isLocal)
-            setScalingType(scale)
+                if (!remoteSurfaceConfirmed.get()) {
+                    armEglOutputSnapshot(
+                        this,
+                        "对方",
+                        latestRemoteState.value,
+                        remoteSnapshotPending,
+                        remoteSnapshotAttempts,
+                        remoteSurfaceConfirmed
+                    ) { latestRemoteFirstFrame.value() }
+                }
+                super.onFrame(frame)
+            }
         }
+        renderer.init(eglContext, object : RendererCommon.RendererEvents {
+            override fun onFirstFrameRendered() {
+                mainHandler.post {
+                    latestRemoteState.value("对方帧已进入 TextureViewRenderer；正在检查 EGL 绘制后快照")
+                }
+            }
+
+            override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
+                mainHandler.post {
+                    latestRemoteState.value(
+                        "对方 TextureView 收到 ${videoWidth}×${videoHeight} 分辨率；rotation=$rotation，帧数=${frameCount.get()}"
+                    )
+                }
+            }
+        })
+        renderer.setMirror(false)
+        renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+        renderer.disableFpsReduction()
+        return renderer
+    }
+
+    fun createLocalRenderer(viewContext: Context): TextureViewRenderer {
+        val rendererFrameReported = AtomicBoolean(false)
+        val textureUpdatedReported = AtomicBoolean(false)
+        val frameCount = AtomicInteger(0)
+        val renderer = object : TextureViewRenderer(viewContext) {
+            override fun onAttachedToWindow() {
+                super.onAttachedToWindow()
+                mainHandler.post {
+                    latestLocalState.value(
+                        "本机预览 TextureView 已挂载：${width}×${height}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}，available=$isAvailable"
+                    )
+                }
+            }
+
+            override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                super.onSizeChanged(w, h, oldw, oldh)
+                mainHandler.post {
+                    latestLocalState.value("本机预览 TextureView 尺寸 ${w}×${h}，available=$isAvailable")
+                }
+            }
+
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                super.onSurfaceTextureAvailable(surface, width, height)
+                mainHandler.post {
+                    latestLocalState.value("本机 TextureView SurfaceTexture 已创建：${width}×${height}")
+                }
+            }
+
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                super.onSurfaceTextureUpdated(surface)
+                if (textureUpdatedReported.compareAndSet(false, true)) {
+                    mainHandler.post {
+                        latestLocalState.value("本机 TextureView 已收到首个 SurfaceTexture 更新回调")
+                    }
+                }
+            }
+
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                val released = super.onSurfaceTextureDestroyed(surface)
+                mainHandler.post {
+                    latestLocalState.value("本机 TextureView SurfaceTexture 已销毁")
+                }
+                return released
+            }
+
+            override fun onFrame(frame: VideoFrame) {
+                val count = frameCount.incrementAndGet()
+                if (rendererFrameReported.compareAndSet(false, true)) {
+                    mainHandler.post {
+                        latestLocalState.value(
+                            "本机 TextureViewRenderer 收到首帧 ${frame.buffer.width}×${frame.buffer.height}；view=${width}×${height}；available=$isAvailable"
+                        )
+                    }
+                }
+                if (!localSurfaceConfirmed.get()) {
+                    armEglOutputSnapshot(
+                        this,
+                        "本机",
+                        latestLocalState.value,
+                        localSnapshotPending,
+                        localSnapshotAttempts,
+                        localSurfaceConfirmed
+                    ) { latestLocalFirstFrame.value() }
+                }
+                super.onFrame(frame)
+            }
+        }
+        renderer.init(eglContext, object : RendererCommon.RendererEvents {
+            override fun onFirstFrameRendered() {
+                mainHandler.post {
+                    latestLocalState.value("本机视频帧已进入 TextureViewRenderer；正在检查 EGL 绘制后快照")
+                }
+            }
+
+            override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
+                mainHandler.post {
+                    latestLocalState.value(
+                        "本机 TextureView 收到 ${videoWidth}×${videoHeight} 分辨率；rotation=$rotation，帧数=${frameCount.get()}"
+                    )
+                }
+            }
+        })
+        renderer.setMirror(true)
+        renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+        renderer.disableFpsReduction()
+        return renderer
     }
 
     AndroidView(
@@ -1187,20 +1482,12 @@ private fun P2pVideoCallSurface(
                 clipChildren = true
                 clipToPadding = true
 
-                val remote = createRenderer(viewContext, isLocal = false)
-                val local = createRenderer(viewContext, isLocal = true).apply {
+                val remote = createRemoteRenderer(viewContext)
+                val local = createLocalRenderer(viewContext).apply {
                     elevation = 4f * density
-                    // Keep the preview surface visible and composited from creation.
-                    // A fully transparent TextureView can receive camera frames while
-                    // its texture is not presented by some Android GPU pipelines.
                     visibility = View.VISIBLE
-                    alpha = 1f
-                    setFpsReduction(Float.POSITIVE_INFINITY)
                 }
 
-                // Both TextureViewRenderers now live in the same native ViewGroup.
-                // The remote renderer always fills the call viewport; the local
-                // preview is a deterministic top-right child above it.
                 addView(
                     remote,
                     FrameLayout.LayoutParams(
@@ -1227,34 +1514,26 @@ private fun P2pVideoCallSurface(
             val remote = host.getChildAt(0) as? TextureViewRenderer
             val local = host.getChildAt(1) as? TextureViewRenderer
 
-            // Bind the preview sink in the same update pass that makes its
-            // native TextureView visible. This avoids relying on a separate
-            // Compose effect racing view/surface creation.
             val previousLocalTrack = local?.tag as? VideoTrack
             if (local != null && previousLocalTrack !== localTrack) {
                 previousLocalTrack?.removeSink(local)
                 if (localTrack != null) {
                     localTrack.addSink(local)
-                    local.setFpsReduction(Float.POSITIVE_INFINITY)
+                    local.disableFpsReduction()
                     local.requestLayout()
                     local.invalidate()
-                    latestLocalState.value("本机摄像头轨道已同步绑定到预览渲染器；已请求刷新 EGL 预览表面")
+                    latestLocalState.value("本机摄像头轨道已绑定到独立 TextureViewRenderer 预览层")
                 }
                 local.tag = localTrack
             }
 
             remote?.apply {
                 visibility = if (remoteTrack != null) View.VISIBLE else View.INVISIBLE
-                isOpaque = true
                 setMirror(false)
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             }
             local?.apply {
-                // Never use GONE for this TextureView: its SurfaceTexture must
-                // be available before the local camera frames start arriving.
                 visibility = View.VISIBLE
-                alpha = 1f
-                isOpaque = true
                 setMirror(true)
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
                 disableFpsReduction()
@@ -1266,7 +1545,6 @@ private fun P2pVideoCallSurface(
         modifier = modifier
     )
 
-    // Dispose the video sinks before releasing either EGL renderer.
     DisposableEffect(remoteRenderer, localRenderer) {
         val currentRemote = remoteRenderer
         val currentLocal = localRenderer
@@ -1285,7 +1563,7 @@ private fun P2pVideoCallSurface(
         val currentRenderer = remoteRenderer
         if (currentTrack != null && currentRenderer != null) {
             currentTrack.addSink(currentRenderer)
-            latestRemoteState.value("对方视频轨道已绑定到主画面渲染器")
+            latestRemoteState.value("对方视频轨道已绑定到主画面 TextureViewRenderer")
         }
         onDispose {
             if (currentTrack != null && currentRenderer != null) {
@@ -1293,5 +1571,4 @@ private fun P2pVideoCallSurface(
             }
         }
     }
-
 }

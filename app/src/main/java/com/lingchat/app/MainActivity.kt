@@ -131,9 +131,6 @@ import com.google.zxing.qrcode.QRCodeWriter
 import io.livekit.android.compose.local.RoomScope
 import io.livekit.android.compose.state.rememberTracks
 import io.livekit.android.compose.ui.VideoTrackView
-import android.graphics.SurfaceTexture
-import io.livekit.android.renderer.TextureViewRenderer
-import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.VideoTrack
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -6129,34 +6126,31 @@ private fun CloudflareCallScreen(
             Spacer(Modifier.height(18.dp))
             if (call.mediaType == "VIDEO") {
                 Box(
-                    Modifier.weight(1f).fillMaxWidth().background(Color(0xFF20262D), RoundedCornerShape(18.dp)),
-                    contentAlignment = Alignment.Center
+                    Modifier.weight(1f).fillMaxWidth().padding(vertical = 14.dp)
                 ) {
-                    if (remoteVideo != null) {
-                        CloudflareVideoSurface(
-                            track = remoteVideo,
-                            client = client,
-                            mirror = false,
-                            modifier = Modifier.fillMaxSize(),
-                            onRendererState = { remoteRendererState = it }
-                        )
-                    } else {
-                        Text("等待好友画面…", color = Sub, fontSize = 14.sp)
-                    }
-                    if (localVideo != null) {
+                    if (remoteVideo == null) {
                         Box(
-                            Modifier.align(Alignment.TopEnd).padding(12.dp).width(112.dp).height(160.dp)
-                                .clip(RoundedCornerShape(12.dp)).background(Color(0xFF30363D))
+                            Modifier.fillMaxSize()
+                                .background(Color(0xFF20262D), RoundedCornerShape(18.dp)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            CloudflareVideoSurface(
-                                track = localVideo,
-                                client = client,
-                                mirror = true,
-                                modifier = Modifier.fillMaxSize(),
-                                onRendererState = { localRendererState = it }
-                            )
+                            Text("等待好友画面…", color = Sub, fontSize = 14.sp)
                         }
                     }
+                    SharedVideoCallSurface(
+                        remoteTrack = remoteVideo,
+                        localTrack = localVideo,
+                        eglContext = client.eglContext,
+                        modifier = Modifier.fillMaxSize(),
+                        onRemoteRendererState = { remoteRendererState = it },
+                        onLocalRendererState = { localRendererState = it },
+                        onRemoteFirstFrameRendered = {
+                            remoteRendererState = "对方 Surface 最终显示像素已确认非黑画面"
+                        },
+                        onLocalFirstFrameRendered = {
+                            localRendererState = "本机预览 Surface 最终显示像素已确认非黑画面"
+                        }
+                    )
                 }
                 Text(
                     "视频渲染：本机 $localRendererState · 对方 $remoteRendererState",
@@ -6194,97 +6188,6 @@ private fun CloudflareCallScreen(
                 Button(onClick = onEnd, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFCE3F4B))) {
                     Text("挂断")
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CloudflareVideoSurface(
-    track: VideoTrack?,
-    client: CloudflareSfuCallClient,
-    mirror: Boolean,
-    modifier: Modifier = Modifier,
-    onRendererState: (String) -> Unit = {}
-) {
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val latestRendererState = rememberUpdatedState(onRendererState)
-    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
-    val scalingType = if (mirror) RendererCommon.ScalingType.SCALE_ASPECT_FIT
-        else RendererCommon.ScalingType.SCALE_ASPECT_FILL
-
-    AndroidView(
-        modifier = modifier,
-        factory = { viewContext ->
-            val surfaceFrameReported = AtomicBoolean(false)
-            object : TextureViewRenderer(viewContext) {
-                override fun onSurfaceTextureAvailable(
-                    surface: SurfaceTexture,
-                    width: Int,
-                    height: Int
-                ) {
-                    super.onSurfaceTextureAvailable(surface, width, height)
-                    mainHandler.post {
-                        latestRendererState.value.invoke("显示表面就绪 ${width}×${height}")
-                    }
-                }
-
-                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                    super.onSurfaceTextureUpdated(surface)
-                    if (surfaceFrameReported.compareAndSet(false, true)) {
-                        mainHandler.post {
-                            latestRendererState.value.invoke("视频首帧已刷新到 TextureView")
-                        }
-                    }
-                }
-            }.apply {
-                isOpaque = true
-                init(client.eglContext, object : RendererCommon.RendererEvents {
-                    override fun onFirstFrameRendered() {
-                        mainHandler.post {
-                            latestRendererState.value.invoke("EGL 已绘制首帧，等待 TextureView 刷新")
-                        }
-                    }
-
-                    override fun onFrameResolutionChanged(
-                        videoWidth: Int,
-                        videoHeight: Int,
-                        rotation: Int
-                    ) {
-                        mainHandler.post {
-                            latestRendererState.value.invoke("收到 ${videoWidth}×${videoHeight} 视频帧")
-                        }
-                    }
-                })
-                setEnableHardwareScaler(true)
-                setMirror(mirror)
-                setScalingType(scalingType)
-                renderer = this
-            }
-        },
-        update = { view ->
-            view.isOpaque = true
-            view.setMirror(mirror)
-            view.setScalingType(scalingType)
-        }
-    )
-
-    // Release the renderer only after its active video sink has been detached.
-    DisposableEffect(renderer) {
-        val currentRenderer = renderer
-        onDispose { currentRenderer?.release() }
-    }
-
-    DisposableEffect(track, renderer) {
-        val currentRenderer = renderer
-        val currentTrack = track
-        if (currentRenderer != null && currentTrack != null) {
-            currentTrack.addSink(currentRenderer)
-            latestRendererState.value.invoke("TextureView 已连接视频轨道")
-        }
-        onDispose {
-            if (currentRenderer != null && currentTrack != null) {
-                currentTrack.removeSink(currentRenderer)
             }
         }
     }
