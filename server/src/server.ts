@@ -8,7 +8,8 @@ import bcrypt from "bcryptjs";
 import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
-import { createHash, createHmac, createSign, createPrivateKey } from "node:crypto";
+import { createHash, createHmac, createSign, createPrivateKey, randomUUID, timingSafeEqual } from "node:crypto";
+import { spawn } from "node:child_process";
 import { Transform, type Readable } from "node:stream";
 import { createMediaUploadTicket, verifyMediaUploadTicket } from "./media-upload-ticket.js";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
@@ -81,6 +82,24 @@ const rtcSignalSockets = new Map<string, Set<{ socket: any; userId: string; peer
 const rtcSignalPending = new Map<string, Array<{ targetUserId: string; event: Record<string, unknown>; at: number }>>();
 const rtcCallTimeouts = new Map<string, NodeJS.Timeout>();
 const cloudflareCallTimeouts = new Map<string, NodeJS.Timeout>();
+type NovelBatchSyncRun = {
+  id: string;
+  status: "running" | "completed" | "failed";
+  startedAt: string;
+  finishedAt?: string;
+  exitCode?: number | null;
+  output: string;
+};
+const novelBatchSyncRuns = new Map<string, NovelBatchSyncRun>();
+let activeNovelBatchSyncRunId: string | null = null;
+
+function hasNovelBatchSyncAuthorization(request: FastifyRequest): boolean {
+  const expected = process.env.NOVEL_BATCH_SYNC_TOKEN?.trim() ?? "";
+  const authorization = request.headers.authorization ?? "";
+  const provided = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  if (expected.length < 48 || provided.length !== expected.length) return false;
+  return timingSafeEqual(Buffer.from(provided, "utf8"), Buffer.from(expected, "utf8"));
+}
 
 function sendRealtimeEvent(userId: string, event: Record<string, unknown>) {
   const sockets = connectedSockets.get(userId);
@@ -3631,6 +3650,102 @@ app.put("/v1/novels/:bookId/progress", async (request, reply) => {
     update: { ...parsed.data }
   });
   return { progress };
+});
+
+// Internal, token-gated trigger for a bounded Wikisource batch. The child process
+// inherits the service's existing DATABASE_URL; no database credential is copied
+// into a separate Render service or exposed to the caller.
+app.post("/v1/internal/novels/sync-wikisource-batch", async (request, reply) => {
+  if (!hasNovelBatchSyncAuthorization(request)) {
+    return reply.code(403).send({ error: "NOVEL_BATCH_SYNC_FORBIDDEN" });
+  }
+  const parsed = z.object({
+    maxBooks: z.number().int().min(1).max(1).default(1),
+    maxPages: z.number().int().min(1).max(2).default(2),
+    pageSize: z.number().int().min(1).max(5).default(5)
+  }).strict().safeParse(request.body ?? {});
+  if (!parsed.success) {
+    return reply.code(400).send({ error: "INVALID_BATCH_LIMITS" });
+  }
+  if (activeNovelBatchSyncRunId) {
+    const active = novelBatchSyncRuns.get(activeNovelBatchSyncRunId);
+    if (active?.status === "running") {
+      return reply.code(409).send({ error: "NOVEL_BATCH_SYNC_ALREADY_RUNNING", runId: active.id });
+    }
+    activeNovelBatchSyncRunId = null;
+  }
+
+  const runId = randomUUID();
+  const run: NovelBatchSyncRun = {
+    id: runId,
+    status: "running",
+    startedAt: new Date().toISOString(),
+    output: ""
+  };
+  novelBatchSyncRuns.set(runId, run);
+  activeNovelBatchSyncRunId = runId;
+  for (const [existingId, existingRun] of novelBatchSyncRuns) {
+    if (existingRun.status !== "running" && Date.now() - Date.parse(existingRun.startedAt) > 60 * 60 * 1000) {
+      novelBatchSyncRuns.delete(existingId);
+    }
+  }
+
+  const child = spawn(process.execPath, ["dist/scripts/sync-wikisource-batch.js"], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      WIKISOURCE_BATCH_MAX_BOOKS: String(parsed.data.maxBooks),
+      WIKISOURCE_BATCH_MAX_PAGES: String(parsed.data.maxPages),
+      WIKISOURCE_BATCH_PAGE_SIZE: String(parsed.data.pageSize)
+    },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  const appendOutput = (chunk: Buffer, level: "info" | "warn") => {
+    const value = chunk.toString("utf8");
+    run.output = (run.output + value).slice(-12000);
+    if (level === "warn") app.log.warn({ runId, output: value }, "novel batch sync");
+    else app.log.info({ runId, output: value }, "novel batch sync");
+  };
+  child.stdout.on("data", (chunk: Buffer) => appendOutput(chunk, "info"));
+  child.stderr.on("data", (chunk: Buffer) => appendOutput(chunk, "warn"));
+  child.on("error", (error) => {
+    run.status = "failed";
+    run.finishedAt = new Date().toISOString();
+    run.output = (run.output + "\\n" + error.message).slice(-12000);
+    if (activeNovelBatchSyncRunId === runId) activeNovelBatchSyncRunId = null;
+    app.log.error({ runId, err: error }, "novel batch sync process failed to start");
+  });
+  child.on("close", (code) => {
+    run.status = code === 0 ? "completed" : "failed";
+    run.exitCode = code;
+    run.finishedAt = new Date().toISOString();
+    if (activeNovelBatchSyncRunId === runId) activeNovelBatchSyncRunId = null;
+    app.log.info({ runId, status: run.status, exitCode: code }, "novel batch sync finished");
+  });
+
+  return reply.code(202).send({
+    runId,
+    status: run.status,
+    limits: parsed.data,
+    statusPath: `/v1/internal/novels/sync-wikisource-batch/${runId}`
+  });
+});
+
+app.get("/v1/internal/novels/sync-wikisource-batch/:runId", async (request, reply) => {
+  if (!hasNovelBatchSyncAuthorization(request)) {
+    return reply.code(403).send({ error: "NOVEL_BATCH_SYNC_FORBIDDEN" });
+  }
+  const { runId } = request.params as { runId: string };
+  const run = novelBatchSyncRuns.get(runId);
+  if (!run) return reply.code(404).send({ error: "NOVEL_BATCH_SYNC_RUN_NOT_FOUND" });
+  return {
+    runId: run.id,
+    status: run.status,
+    startedAt: run.startedAt,
+    finishedAt: run.finishedAt ?? null,
+    exitCode: run.exitCode ?? null,
+    output: run.output
+  };
 });
 
 app.post("/v1/admin/novels", async (request, reply) => {
