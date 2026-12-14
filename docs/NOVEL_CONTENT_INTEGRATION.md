@@ -41,3 +41,7 @@
 - 书籍列表、目录和正文来自已授权内容接口；未授权时明确显示未开通，不显示伪造内容。
 - 支持字号、阅读背景、章节目录、上下章和阅读进度保存。
 - 阅读记录按夏小集用户账号同步，不按手机型号或单台测试设备做区别处理。
+## Build verification
+
+- PRs targeting `main` now run the Android Kotlin compilation job.
+- APK packaging remains a separate manual workflow action and is not triggered by draft PRs.
