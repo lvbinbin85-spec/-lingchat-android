@@ -21,6 +21,18 @@ enum MessageType {
   SYSTEM
 }
 
+enum NovelSourceKind {
+  OPEN_LICENSE
+  PARTNER_FEED
+}
+
+enum NovelLicenseStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+
 model User {
   id                     String          @id @default(cuid())
   identifier             String          @unique
@@ -41,6 +53,8 @@ model User {
   friendOfProfiles       FriendProfile[] @relation("FriendProfileTarget")
   favorites              Favorite[]
   videoGenerationJobs    VideoGenerationJob[]
+  novelShelfItems        NovelShelfItem[]
+  novelReadingProgress   NovelReadingProgress[]
 }
 
 model FriendRequest {
@@ -180,4 +194,104 @@ model Favorite {
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+
+/// A single, provider-neutral content source. A source is hidden until its
+/// authorization has been reviewed and explicitly activated.
+model NovelSource {
+  id                String              @id @default(cuid())
+  slug              String              @unique
+  displayName       String
+  kind              NovelSourceKind
+  adapterKey        String
+  enabled           Boolean             @default(false)
+  licenseStatus     NovelLicenseStatus  @default(PENDING)
+  licenseReference  String?
+  termsUrl          String?
+  attributionText   String?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  books             NovelBook[]
+
+  @@index([enabled, licenseStatus])
+}
+
+/// Normalized book metadata shared by every licensed content provider.
+model NovelBook {
+  id                String              @id @default(cuid())
+  sourceId          String
+  externalId        String
+  title             String
+  author            String?
+  description       String?             @db.Text
+  coverUrl          String?
+  language          String              @default("zh")
+  categories        String[]            @default([])
+  tags              String[]            @default([])
+  licenseStatus     NovelLicenseStatus  @default(PENDING)
+  licenseReference  String?
+  attributionText   String?
+  isVisible         Boolean             @default(false)
+  totalChapters     Int                 @default(0)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  source            NovelSource         @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  chapters          NovelChapter[]
+  shelfItems        NovelShelfItem[]
+  readingProgress   NovelReadingProgress[]
+
+  @@unique([sourceId, externalId])
+  @@index([isVisible, licenseStatus, title])
+  @@index([sourceId, updatedAt])
+  @@index([categories], type: Gin)
+}
+
+/// Chapter bodies may only be populated when the source agreement permits
+/// server-side delivery and in-app display.
+model NovelChapter {
+  id             String                  @id @default(cuid())
+  bookId         String
+  externalId     String
+  chapterNumber  Int
+  title          String
+  content        String                  @db.Text
+  isFree         Boolean                 @default(true)
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+  book           NovelBook               @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  readingProgress NovelReadingProgress[]
+
+  @@unique([bookId, externalId])
+  @@unique([bookId, chapterNumber])
+  @@index([bookId, chapterNumber])
+}
+
+model NovelShelfItem {
+  id        String    @id @default(cuid())
+  userId    String
+  bookId    String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  book      NovelBook @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, bookId])
+  @@index([userId, updatedAt])
+}
+
+model NovelReadingProgress {
+  id               String        @id @default(cuid())
+  userId           String
+  bookId           String
+  chapterId        String?
+  progressPercent  Float         @default(0)
+  scrollOffset     Int           @default(0)
+  lastReadAt       DateTime      @default(now())
+  user             User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  book             NovelBook     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  chapter          NovelChapter? @relation(fields: [chapterId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, bookId])
+  @@index([userId, lastReadAt])
 }
