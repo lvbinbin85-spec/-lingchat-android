@@ -17,39 +17,22 @@ const RIGHTS_TEMPLATE = "模板:明朝作品";
 const RIGHTS_NOTICE =
   "此明朝作品在全世界都属于公有领域，因为作者逝世已经超过100年，且作品于1931年1月1日之前出版。";
 
-function workTemplateResponse(templates: Array<{ ns: number; title: string }> = [
-  { ns: 10, title: RIGHTS_TEMPLATE }
-]) {
+function workParseResponse(options?: {
+  template?: boolean;
+  rightsNotice?: string;
+}) {
+  const notice = options?.rightsNotice ?? RIGHTS_NOTICE;
   return jsonResponse({
     parse: {
       title: WORK_TITLE,
       pageid: 123,
       revid: 456,
-      templates
-    }
-  });
-}
-
-function templateBodyResponse(text = RIGHTS_NOTICE) {
-  return jsonResponse({
-    parse: {
-      title: RIGHTS_TEMPLATE,
-      pageid: 234,
-      revid: 567,
-      text: `<div><p>${text}</p></div>`
-    }
-  });
-}
-
-function chapterBodyResponse() {
-  return jsonResponse({
-    parse: {
-      title: `${WORK_TITLE}/第001回`,
-      pageid: 124,
-      revid: 789,
-      text: "<div><p>第一回　宴桃园豪杰三结义</p><p>" +
-        "话说天下大势，分久必合，合久必分。".repeat(12) +
-        "</p></div>"
+      templates: options?.template === false
+        ? [{ ns: 10, title: "模板:普通作品" }]
+        : [{ ns: 10, title: RIGHTS_TEMPLATE }],
+      // Wikisource wraps this visible rights notice in a "noprint" span.
+      // The extractor must preserve it because it is not hidden on screen.
+      text: `<div><p>《三國演義》</p><span class="noprint">${notice}</span></div>`
     }
   });
 }
@@ -69,30 +52,41 @@ function linksResponse(count = 120) {
   });
 }
 
-test("MediaWiki HTML becomes readable text while preserving paragraph breaks", () => {
+function chapterParseResponse() {
+  return jsonResponse({
+    parse: {
+      title: `${WORK_TITLE}/第001回`,
+      pageid: 124,
+      revid: 789,
+      text: "<div><p>第一回　宴桃园豪杰三结义</p><p>" +
+        "话说天下大势，分久必合，合久必分。".repeat(12) +
+        "</p></div>"
+    }
+  });
+}
+
+test("MediaWiki HTML preserves visible noprint rights notices and paragraph breaks", () => {
   const result = mediaWikiHtmlToText(
-    "<div><p>第一段&nbsp;正文</p><p>第二段&amp;补充</p><sup class=\"reference\">[1]</sup></div>"
+    '<div><p>第一段&nbsp;正文</p><p>第二段&amp;补充</p><span class="noprint">公有领域说明</span><sup class="reference">[1]</sup></div>'
   );
-  assert.equal(result, "第一段 正文\n第二段&补充");
+  assert.equal(result, "第一段 正文\n第二段&补充\n公有领域说明");
 });
 
-test("Wikisource accepts only the allow-listed work when it transcludes the worldwide PD template", async () => {
+test("Wikisource accepts the allow-listed work only when its page transcludes the PD template and renders all rights terms", async () => {
   const fetchMock: typeof fetch = async (input) => {
     const url = new URL(String(input));
     assert.equal(url.searchParams.get("format"), "json");
     assert.equal(url.searchParams.get("maxlag"), "5");
 
-    if (url.searchParams.get("action") !== "parse") {
-      throw new Error("Unexpected API request");
-    }
-    if (url.searchParams.get("prop")?.includes("templates")) {
+    if (url.searchParams.get("action") === "parse") {
+      assert.equal(url.searchParams.get("page"), WORK_TITLE);
       assert.equal(url.searchParams.get("redirects"), "1");
-      return workTemplateResponse();
+      assert.match(url.searchParams.get("prop") ?? "", /text/);
+      assert.match(url.searchParams.get("prop") ?? "", /revid/);
+      assert.match(url.searchParams.get("prop") ?? "", /templates/);
+      return workParseResponse();
     }
-    if (url.searchParams.get("page") === RIGHTS_TEMPLATE) {
-      return templateBodyResponse();
-    }
-    throw new Error("Unexpected Wikisource parse request");
+    throw new Error("Unexpected API request in rights verification test");
   };
 
   const adapter = new WikisourceOpenClassicsAdapter(fetchMock, 0);
@@ -104,10 +98,8 @@ test("Wikisource accepts only the allow-listed work when it transcludes the worl
   assert.match(books[0]?.sourceUrl ?? "", /oldid=456/);
 });
 
-test("Wikisource rejects a work without the approved per-work copyright template", async () => {
-  const fetchMock: typeof fetch = async () => workTemplateResponse([
-    { ns: 10, title: "模板:普通作品" }
-  ]);
+test("Wikisource rejects a work without the allow-listed worldwide PD template", async () => {
+  const fetchMock: typeof fetch = async () => workParseResponse({ template: false });
   const adapter = new WikisourceOpenClassicsAdapter(fetchMock, 0);
 
   await assert.rejects(
@@ -116,39 +108,27 @@ test("Wikisource rejects a work without the approved per-work copyright template
   );
 });
 
-test("Wikisource rejects the work if the approved template no longer carries the worldwide PD notice", async () => {
-  const fetchMock: typeof fetch = async (input) => {
-    const url = new URL(String(input));
-    if (url.searchParams.get("prop")?.includes("templates")) {
-      return workTemplateResponse();
-    }
-    if (url.searchParams.get("page") === RIGHTS_TEMPLATE) {
-      return templateBodyResponse("这是一个没有公有领域声明的版权模板。");
-    }
-    throw new Error("Unexpected API request");
-  };
+test("Wikisource rejects the work if the rendered rights notice omits any required term", async () => {
+  const fetchMock: typeof fetch = async () => workParseResponse({
+    rightsNotice: "此作品在全世界都属于公有领域。"
+  });
   const adapter = new WikisourceOpenClassicsAdapter(fetchMock, 0);
 
   await assert.rejects(
     () => adapter.searchBooks("", 1, 20),
-    /template failed its current worldwide rights statement check/
+    /rendered work page did not include the required worldwide public-domain/
   );
 });
 
 test("Wikisource chapter list must contain the complete 120-chapter index", async () => {
-  let linkCalls = 0;
+  let queryCalls = 0;
   const fetchMock: typeof fetch = async (input) => {
     const url = new URL(String(input));
-    if (url.searchParams.get("action") === "parse" &&
-        url.searchParams.get("prop")?.includes("templates")) {
-      return workTemplateResponse();
-    }
-    if (url.searchParams.get("action") === "parse" &&
-        url.searchParams.get("page") === RIGHTS_TEMPLATE) {
-      return templateBodyResponse();
+    if (url.searchParams.get("action") === "parse") {
+      return workParseResponse();
     }
     if (url.searchParams.get("action") === "query") {
-      linkCalls += 1;
+      queryCalls += 1;
       return linksResponse();
     }
     throw new Error("Unexpected Wikisource API request");
@@ -159,19 +139,14 @@ test("Wikisource chapter list must contain the complete 120-chapter index", asyn
   assert.equal(chapters.length, 120);
   assert.equal(chapters[0]?.chapterNumber, 1);
   assert.equal(chapters.at(-1)?.chapterNumber, 120);
-  assert.equal(linkCalls, 1);
+  assert.equal(queryCalls, 1);
 });
 
 test("Wikisource adapter refuses to publish an incomplete chapter index", async () => {
   const fetchMock: typeof fetch = async (input) => {
     const url = new URL(String(input));
-    if (url.searchParams.get("action") === "parse" &&
-        url.searchParams.get("prop")?.includes("templates")) {
-      return workTemplateResponse();
-    }
-    if (url.searchParams.get("action") === "parse" &&
-        url.searchParams.get("page") === RIGHTS_TEMPLATE) {
-      return templateBodyResponse();
+    if (url.searchParams.get("action") === "parse") {
+      return workParseResponse();
     }
     if (url.searchParams.get("action") === "query") {
       return linksResponse(119);
@@ -190,16 +165,12 @@ test("Wikisource chapters retain revision-specific source and CC BY-SA attributi
   const fetchMock: typeof fetch = async (input) => {
     const url = new URL(String(input));
     if (url.searchParams.get("action") === "parse" &&
-        url.searchParams.get("prop")?.includes("templates")) {
-      return workTemplateResponse();
-    }
-    if (url.searchParams.get("action") === "parse" &&
-        url.searchParams.get("page") === RIGHTS_TEMPLATE) {
-      return templateBodyResponse();
+        url.searchParams.get("page") === WORK_TITLE) {
+      return workParseResponse();
     }
     if (url.searchParams.get("action") === "parse" &&
         url.searchParams.get("page") === `${WORK_TITLE}/第001回`) {
-      return chapterBodyResponse();
+      return chapterParseResponse();
     }
     throw new Error("Unexpected Wikisource API request");
   };
