@@ -375,6 +375,14 @@ private object NovelCatalogApi {
         request(path, token, "PUT", payload)
     }
 
+    suspend fun post(path: String, token: String, payload: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        request(path, token, "POST", payload)
+    }
+
+    suspend fun delete(path: String, token: String): JSONObject = withContext(Dispatchers.IO) {
+        request(path, token, "DELETE", null)
+    }
+
     private fun request(path: String, token: String, method: String, payload: JSONObject?): JSONObject {
         val connection = URL(BASE_URL + path).openConnection() as HttpURLConnection
         try {
@@ -405,6 +413,7 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var localBooks by remember { mutableStateOf(LocalNovelLibrary.list(context)) }
     var onlineBooks by remember { mutableStateOf<List<OnlineNovelBook>>(emptyList()) }
+    var onlineShelfBooks by remember { mutableStateOf<List<OnlineNovelBook>>(emptyList()) }
     var query by remember { mutableStateOf("") }
     var loadingOnline by remember { mutableStateOf(false) }
     var onlineError by remember { mutableStateOf<String?>(null) }
@@ -444,6 +453,26 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
             selectedOnline != null -> {
                 selectedOnline = null
                 onlineChapters = emptyList()
+            }
+        }
+    }
+
+    LaunchedEffect(accessToken) {
+        runCatching {
+            val result = NovelCatalogApi.get("/v1/novels/shelf", accessToken)
+            val array = result.optJSONArray("shelf") ?: JSONArray()
+            onlineShelfBooks = (0 until array.length()).mapNotNull { index ->
+                val item = array.getJSONObject(index).optJSONObject("book") ?: return@mapNotNull null
+                OnlineNovelBook(
+                    id = item.getString("id"),
+                    title = item.optString("title", "未命名作品"),
+                    author = item.optString("author", ""),
+                    description = "",
+                    coverUrl = item.optString("coverUrl").takeIf { it.isNotBlank() && it != "null" },
+                    chapterCount = item.optInt("totalChapters", 0),
+                    sourceName = item.optJSONObject("source")?.optString("displayName").orEmpty(),
+                    categories = emptyList()
+                )
             }
         }
     }
@@ -547,6 +576,27 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
             })
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(18.dp)) {
                 Text(selectedOnline!!.author.ifBlank { "作者信息暂缺" }, color = Color(0xFF9AA3AB), fontSize = 12.sp)
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        val currentBookId = selectedOnline!!.id
+                        scope.launch {
+                            runCatching {
+                                NovelCatalogApi.post("/v1/novels/shelf", accessToken, JSONObject().put("bookId", currentBookId))
+                                val shelf = NovelCatalogApi.get("/v1/novels/shelf", accessToken).optJSONArray("shelf") ?: JSONArray()
+                                onlineShelfBooks = (0 until shelf.length()).mapNotNull { index ->
+                                    val item = shelf.getJSONObject(index).optJSONObject("book") ?: return@mapNotNull null
+                                    OnlineNovelBook(
+                                        item.getString("id"), item.optString("title"), item.optString("author"),
+                                        "", item.optString("coverUrl").takeIf { it.isNotBlank() && it != "null" },
+                                        item.optInt("totalChapters"), item.optJSONObject("source")?.optString("displayName").orEmpty(), emptyList()
+                                    )
+                                }
+                            }.onFailure { onlineError = it.message ?: "加入书架失败。" }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF35C98A), contentColor = Color(0xFF082116))
+                ) { Text(if (onlineShelfBooks.any { it.id == selectedOnline!!.id }) "已加入书架" else "加入我的书架") }
                 Spacer(Modifier.height(12.dp))
                 Text(selectedOnline!!.description.ifBlank { "暂无作品简介。" }, color = Color(0xFFD7DDE2), fontSize = 14.sp, lineHeight = 23.sp)
                 Spacer(Modifier.height(18.dp))
@@ -677,9 +727,35 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
                 }
             }
 
+            if (onlineShelfBooks.isNotEmpty()) {
+                Spacer(Modifier.height(22.dp))
+                Text("我的在线书架", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                onlineShelfBooks.forEach { book ->
+                    NovelBookRow(
+                        title = book.title,
+                        subtitle = listOf(book.author, book.sourceName, "${book.chapterCount} 章").filter { it.isNotBlank() }.joinToString(" · "),
+                        description = "已收藏到夏小集书架",
+                        onClick = {
+                            selectedOnline = book
+                            scope.launch {
+                                runCatching {
+                                    val result = NovelCatalogApi.get("/v1/novels/${book.id}/chapters", accessToken)
+                                    val array = result.optJSONArray("chapters") ?: JSONArray()
+                                    onlineChapters = (0 until array.length()).map { i ->
+                                        val c = array.getJSONObject(i)
+                                        OnlineNovelChapter(c.getString("id"), c.optInt("chapterNumber"), c.optString("title"), c.optBoolean("isFree", true))
+                                    }
+                                }.onFailure { onlineError = it.message ?: "目录暂时无法加载。" }
+                            }
+                        }
+                    )
+                }
+            }
+
             Spacer(Modifier.height(22.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("我的书架", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("我的本机书架", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Text("${localBooks.size} 本本机书籍", color = Color(0xFF9AA3AB), fontSize = 11.sp)
             }
             Spacer(Modifier.height(10.dp))
