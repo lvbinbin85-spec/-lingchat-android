@@ -265,6 +265,8 @@ model NovelBook {
   isPublished     Boolean       @default(false)
   isCompleted     Boolean       @default(false)
   sortWeight      Int           @default(0)
+  licenseReference String?
+  attributionText String?       @db.Text
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
   chapters        NovelChapter[]
@@ -285,6 +287,9 @@ model NovelChapter {
   wordCount       Int      @default(0)
   isPublished     Boolean  @default(false)
   publishedAt     DateTime?
+  sourceUrl       String?
+  licenseReference String?
+  attributionText String?  @db.Text
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
   book            NovelBook @relation(fields: [bookId], references: [id], onDelete: Cascade)
