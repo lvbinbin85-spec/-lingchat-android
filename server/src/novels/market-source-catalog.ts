@@ -249,6 +249,61 @@ export const NOVEL_MARKET_SOURCES: readonly NovelMarketSource[] = [
     notes: "本轮未核实到面向第三方阅读器的公开批量全文接口；需官方授权和作者/权利人权利链核验。"
   },
   {
+    id: "zhihu-salt",
+    name: "盐言故事",
+    aliases: ["知乎盐言", "知乎盐言故事"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.zhihu.com/",
+    cooperationUrl: "https://cp.zhihu.com/",
+    notes: "知乎官方内容合作平台；需由平台确认可供第三方站内阅读的作品范围、书目接口和权利文件。"
+  },
+  {
+    id: "zhulang",
+    name: "逐浪小说",
+    aliases: ["新小说吧", "逐浪小说APP"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.zhulang.com/",
+    cooperationUrl: "https://www.zhulang.com/help/contact.html",
+    notes: "官方公开版权合作和内容合作联系渠道；需确认具体作品在夏小集内展示与全文阅读的授权。"
+  },
+  {
+    id: "goodnovel",
+    name: "GoodNovel",
+    aliases: ["New Reading", "BueNovela"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.goodnovel.com/",
+    cooperationUrl: "https://www.goodnovel.com/contact",
+    notes: "运营主体为新加坡 New Reading Technology PTE. LTD.；平台用户许可仅限按平台功能访问和使用，不构成向夏小集再授权。"
+  },
+  {
+    id: "dreame",
+    name: "Dreame",
+    aliases: ["Dreame Fiction", "STARY"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.ringdomstory.com/",
+    cooperationUrl: "https://www.ringdomstory.com/contact.html",
+    notes: "官方条款列明运营主体为新加坡 STARY PTE. LTD.；需取得单独的第三方站内阅读授权。"
+  },
+  {
+    id: "inkitt",
+    name: "Inkitt",
+    aliases: ["Inkitt Stories"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.inkitt.com/",
+    cooperationUrl: "https://www.inkitt.com/imprint",
+    notes: "作者自助发布平台；其版权说明要求未经权利人同意不得复制/处理受保护内容，未核实到第三方批量全文feed。"
+  },
+  {
     id: "wikisource-zh",
     name: "维基文库中文",
     aliases: ["Wikisource"],
