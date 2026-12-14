@@ -1,0 +1,323 @@
+/**
+ * Research-backed source register for the unified 夏小集 novel catalog.
+ *
+ * This is an integration backlog, not a claim that any listed commercial
+ * provider is connected. Commercial source content, metadata and cover art
+ * require the relevant provider/rights-holder permission. Open catalog feeds
+ * still require per-title and per-territory rights checks before import.
+ */
+export type NovelMarketSourceKind =
+  | "COMMERCIAL_READING_PLATFORM"
+  | "OPEN_TEXT_COLLECTION"
+  | "METADATA_DISCOVERY";
+
+export type NovelMarketIntegrationMode =
+  | "LICENSED_PARTNER_FEED_REQUIRED"
+  | "OPEN_FEED_WITH_PER_TITLE_RIGHTS_REVIEW"
+  | "METADATA_ONLY_NO_GENERAL_FULL_TEXT";
+
+export interface NovelMarketSource {
+  id: string;
+  name: string;
+  aliases: string[];
+  region: "CN" | "GLOBAL";
+  kind: NovelMarketSourceKind;
+  integrationMode: NovelMarketIntegrationMode;
+  officialUrl: string;
+  cooperationUrl?: string;
+  notes: string;
+}
+
+export const NOVEL_MARKET_SOURCES: readonly NovelMarketSource[] = [
+  {
+    id: "yuewen",
+    name: "阅文集团",
+    aliases: ["起点中文网", "QQ阅读", "创世中文网", "云起书院", "Webnovel"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.yuewen.com/",
+    cooperationUrl: "https://www.yuewen.com/contact",
+    notes: "出版电子书、数字内容及海外业务按具体授权范围洽谈；平台会员权益不自动转授给夏小集。"
+  },
+  {
+    id: "qimao-zongheng",
+    name: "七猫／纵横文学",
+    aliases: ["七猫免费小说", "七猫中文网", "纵横中文网", "熊猫看书", "梧桐中文网"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.qimao.com/",
+    cooperationUrl: "https://m.qm989.com/contact.html",
+    notes: "官方公开版权输出、版权引入和内容分销合作渠道；书目、正文与封面均需核实授权范围。"
+  },
+  {
+    id: "fanqie",
+    name: "番茄小说",
+    aliases: ["番茄小说网", "番茄免费小说"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://fanqienovel.com/",
+    cooperationUrl: "https://fanqienovel.com/welfare/",
+    notes: "公开页面可查作者版权收益模式；尚未核实到可供第三方批量导入全文的开放接口。"
+  },
+  {
+    id: "jinjiang",
+    name: "晋江文学城",
+    aliases: ["晋江小说阅读"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.jjwxc.net/",
+    cooperationUrl: "https://m.jjwxc.net/help/contact",
+    notes: "官方列有手机阅读授权合作渠道；公开联系说明称暂不接受个人合作，需公司主体洽谈。"
+  },
+  {
+    id: "ireader",
+    name: "掌阅",
+    aliases: ["掌阅小说", "掌阅书城", "得间免费小说", "红薯中文", "iReader"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://ireader.com.cn/",
+    cooperationUrl: "https://ireader.com.cn/index.php?ca=about.Us&pca=channel.index",
+    notes: "官方介绍已与大量版权方合作；需单独确认第三方书目、封面及站内全文授权的接入条件。"
+  },
+  {
+    id: "migu",
+    name: "咪咕数媒",
+    aliases: ["咪咕阅读", "咪咕文学", "咪咕悦看", "咪咕云书店"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.cmread.com/",
+    cooperationUrl: "https://www.cmread.com/wenxuenew/content_join",
+    notes: "官方内容合作流程要求机构资质、书单、授权文件和内容样本，评审通过后签约并开通管理平台。"
+  },
+  {
+    id: "chinese-online",
+    name: "中文在线",
+    aliases: ["17K小说", "四月天小说", "汤圆创作", "万丈书城", "奇想宇宙"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.col.com/",
+    cooperationUrl: "https://www.col.com/list-n14q5tyc/lianxixinxi/1/10",
+    notes: "官方列有17K、出版机构版权、移动阅读及版权分销合作入口。"
+  },
+  {
+    id: "tadu",
+    name: "塔读文学",
+    aliases: ["塔读小说"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.tadu.com/",
+    cooperationUrl: "https://www.tadu.com/help/cooperate",
+    notes: "官方商务页单列版权分销合作，并提供合作流程及协议/接口文档入口。"
+  },
+  {
+    id: "weread",
+    name: "微信读书",
+    aliases: ["微信读书电子书", "微信读书有声书"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://weread.qq.com/",
+    cooperationUrl: "https://cdn.weread.qq.com/app/weread_setting_connect_us.html",
+    notes: "公开版权合作流程包括授权沟通、合同签署、书籍/有声源文件提供、上架运营和结算。"
+  },
+  {
+    id: "douban-read",
+    name: "豆瓣阅读",
+    aliases: ["豆瓣阅读原创作品"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://read.douban.com/",
+    cooperationUrl: "https://read.douban.com/contact",
+    notes: "官方列出机构方内容入驻、图书出版及影视版权联系渠道；具体电子阅读授权需另行确认。"
+  },
+  {
+    id: "ciweimao",
+    name: "刺猬猫阅读",
+    aliases: ["刺猬猫"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.ciweimao.com/",
+    cooperationUrl: "https://author.ciweimao.com/inset_view/signup_protocol",
+    notes: "作者协议对合作伙伴使用作品的权利范围作有限描述；不能据此推定第三方可获取完整付费章节。"
+  },
+  {
+    id: "changpei",
+    name: "长佩文学",
+    aliases: ["长佩文学城"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://changpeiwenxue.com.cn/",
+    cooperationUrl: "https://changpeiwenxue.com.cn/",
+    notes: "公开页面提及版权合作通道；站内全文、封面和元数据的跨平台授权范围仍待商务确认。"
+  },
+  {
+    id: "shuqi",
+    name: "书旗小说",
+    aliases: ["阿里文学", "书旗原创"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.shuqi.com/",
+    cooperationUrl: "https://beta-write.shuqi.com/",
+    notes: "公开用户协议确认书旗提供在线阅读服务；尚未核实到第三方批量全文开放接口。"
+  },
+  {
+    id: "iqiyi-novel",
+    name: "爱奇艺小说",
+    aliases: ["爱奇艺文学"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.iqiyi.com/",
+    cooperationUrl: "https://www.iqiyi.com/common/novel.html",
+    notes: "官方公布文学作品合作和版权采购模式，具体作品权利需逐项签约。"
+  },
+  {
+    id: "dianzhong",
+    name: "点众阅读",
+    aliases: ["点众免费小说", "点众文学"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.ishugui.com/",
+    cooperationUrl: "https://www.ishugui.com/contact",
+    notes: "官方合作页接受拥有小说版权并希望在平台发行的合作方；跨平台阅读授权需另行确认。"
+  },
+  {
+    id: "huawei-reading",
+    name: "华为阅读",
+    aliases: ["华为阅读精品书"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://consumer.huawei.com/cn/mobileservices/books/",
+    cooperationUrl: "https://consumer.huawei.com/cn/mobileservices/books/",
+    notes: "官方介绍其内容来自大量合作伙伴；没有据此推定开放API，需商务确认。"
+  },
+  {
+    id: "tianyi-reading",
+    name: "天翼阅读",
+    aliases: ["天翼阅读平台"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.189.cn/",
+    cooperationUrl: "https://www.189.cn/",
+    notes: "按内容合作伙伴签约、授权和分销方式接入；当前尚未确认官方公开自助导入接口。"
+  },
+  {
+    id: "webnovel",
+    name: "Webnovel",
+    aliases: ["起点国际", "海外网文"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.webnovel.com/",
+    cooperationUrl: "https://www.yuewen.com/contact",
+    notes: "阅文海外业务联系入口；英文/翻译作品及封面权利需按地区和作品单独核对。"
+  },
+  {
+    id: "tapas-entertainment",
+    name: "Tapas Entertainment",
+    aliases: ["Tapas", "Radish Fiction", "Wuxiaworld"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.tapasentertainment.com/",
+    cooperationUrl: "https://www.tapasentertainment.com/",
+    notes: "官方介绍其品牌组合含Tapas、Radish和Wuxiaworld；媒体/内容授权须通过正式合作流程。"
+  },
+  {
+    id: "wattpad",
+    name: "Wattpad",
+    aliases: ["Wattpad Stories"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.wattpad.com/",
+    notes: "本轮未核实到面向第三方阅读器的公开批量全文接口；需官方授权和作者/权利人权利链核验。"
+  },
+  {
+    id: "wikisource-zh",
+    name: "维基文库中文",
+    aliases: ["Wikisource"],
+    region: "GLOBAL",
+    kind: "OPEN_TEXT_COLLECTION",
+    integrationMode: "OPEN_FEED_WITH_PER_TITLE_RIGHTS_REVIEW",
+    officialUrl: "https://zh.wikisource.org/",
+    cooperationUrl: "https://en.wikisource.org/wiki/Wikisource:REUSE",
+    notes: "可用开放API取数；必须核验每部作品在目标地区的公有领域/许可、署名和相同方式共享要求。"
+  },
+  {
+    id: "project-gutenberg",
+    name: "Project Gutenberg",
+    aliases: ["古腾堡计划"],
+    region: "GLOBAL",
+    kind: "OPEN_TEXT_COLLECTION",
+    integrationMode: "OPEN_FEED_WITH_PER_TITLE_RIGHTS_REVIEW",
+    officialUrl: "https://www.gutenberg.org/",
+    cooperationUrl: "https://www.gutenberg.org/ebooks/offline_catalogs.html",
+    notes: "提供OPDS和机器可读目录；美国公有领域状态不自动等于中国或其他地区公有领域。"
+  },
+  {
+    id: "standard-ebooks",
+    name: "Standard Ebooks",
+    aliases: ["StandardEbooks"],
+    region: "GLOBAL",
+    kind: "OPEN_TEXT_COLLECTION",
+    integrationMode: "OPEN_FEED_WITH_PER_TITLE_RIGHTS_REVIEW",
+    officialUrl: "https://standardebooks.org/",
+    cooperationUrl: "https://standardebooks.org/about/standard-ebooks-and-the-public-domain",
+    notes: "电子书与封面采用美国公有领域范围；仍需逐本判断夏小集目标发行地区的权利状态。"
+  },
+  {
+    id: "open-library",
+    name: "Open Library",
+    aliases: ["Internet Archive Open Library"],
+    region: "GLOBAL",
+    kind: "METADATA_DISCOVERY",
+    integrationMode: "METADATA_ONLY_NO_GENERAL_FULL_TEXT",
+    officialUrl: "https://openlibrary.org/",
+    cooperationUrl: "https://openlibrary.org/developers/api",
+    notes: "API和数据转储可提供书目/封面元数据；官方明确不建议作为第三方高流量或批量商业数据后端，电子书访问受借阅/许可约束。"
+  },
+  {
+    id: "google-books",
+    name: "Google Books",
+    aliases: ["Google 图书"],
+    region: "GLOBAL",
+    kind: "METADATA_DISCOVERY",
+    integrationMode: "METADATA_ONLY_NO_GENERAL_FULL_TEXT",
+    officialUrl: "https://books.google.com/",
+    cooperationUrl: "https://developers.google.com/books/docs/v1/using",
+    notes: "API提供公开书目及按地区限制的viewability/preview信息；不能把普通预览当作可导入的完整正文。"
+  }
+] as const satisfies readonly NovelMarketSource[];
+
+export function validateNovelMarketSources(): void {
+  const seen = new Set<string>();
+  for (const source of NOVEL_MARKET_SOURCES) {
+    if (seen.has(source.id)) throw new Error(`Duplicate novel source id: ${source.id}`);
+    seen.add(source.id);
+    if (!source.name.trim() || !source.officialUrl.startsWith("https://")) {
+      throw new Error(`Invalid novel source record: ${source.id}`);
+    }
+    if (
+      source.kind === "METADATA_DISCOVERY" &&
+      source.integrationMode !== "METADATA_ONLY_NO_GENERAL_FULL_TEXT"
+    ) {
+      throw new Error(`Metadata-only source cannot claim full-text ingestion: ${source.id}`);
+    }
+  }
+}
