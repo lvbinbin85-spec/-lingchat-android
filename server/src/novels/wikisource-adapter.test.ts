@@ -69,7 +69,7 @@ test("MediaWiki HTML preserves visible noprint rights notices and paragraph brea
   const result = mediaWikiHtmlToText(
     '<div><p>第一段&nbsp;正文</p><p>第二段&amp;补充</p><span class="noprint">公有领域说明</span><sup class="reference">[1]</sup></div>'
   );
-  assert.equal(result, "第一段 正文\n第二段&补充 公有领域说明");
+  assert.equal(result, "第一段 正文\n第二段&补充\n公有领域说明");
 });
 
 test("Wikisource accepts the allow-listed work only when its page transcludes the PD template and renders all rights terms", async () => {
