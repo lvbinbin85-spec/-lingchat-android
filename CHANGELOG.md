@@ -1,5 +1,9 @@
 # 夏小集更新日志
 
+## 0.9.64（versionCode 83）
+- 修正 EGL 帧核验回调的 Kotlin 参数绑定，改用显式命名参数，避免回调被误绑定到重试次数参数。
+- 保留 0.9.63 的 EGL 绘制后帧快照与 Surface 最终缓冲区非黑像素核验；本版本需重新完成编译、Lint、签名和真机通话验收。
+
 ## 0.9.63（versionCode 82）
 - 修正 WebRTC 首帧诊断误判：`RendererEvents.onFirstFrameRendered()` 在帧进入渲染器时、EGL 实际绘制之前触发，不再把它作为画面已显示的依据。
 - 新增 EglRenderer 绘制后帧快照核验；先检测 EGL 输出位图亮度，再用 PixelCopy 检查 SurfaceView 最终显示缓冲区，仅在取得非黑显示像素后标记画面已显示。

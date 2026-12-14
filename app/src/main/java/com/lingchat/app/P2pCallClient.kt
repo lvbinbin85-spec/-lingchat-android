@@ -1348,9 +1348,12 @@ internal fun SharedVideoCallSurface(
             override fun onFirstFrameRendered() {
                 mainHandler.post {
                     latestRemoteState.value("对方视频帧已进入渲染器；首帧回调不代表已显示，正在检查 EGL 实际输出")
-                    verifyEglOutput(renderer, "对方", latestRemoteState.value) {
-                        latestRemoteFirstFrame.value()
-                    }
+                    verifyEglOutput(
+                        view = renderer,
+                        label = "对方",
+                        report = latestRemoteState.value,
+                        onSurfaceConfirmed = { latestRemoteFirstFrame.value() }
+                    )
                 }
             }
 
@@ -1406,9 +1409,12 @@ internal fun SharedVideoCallSurface(
             override fun onFirstFrameRendered() {
                 mainHandler.post {
                     latestLocalState.value("本机视频帧已进入渲染器；首帧回调不代表已显示，正在检查 EGL 实际输出")
-                    verifyEglOutput(renderer, "本机", latestLocalState.value) {
-                        latestLocalFirstFrame.value()
-                    }
+                    verifyEglOutput(
+                        view = renderer,
+                        label = "本机",
+                        report = latestLocalState.value,
+                        onSurfaceConfirmed = { latestLocalFirstFrame.value() }
+                    )
                 }
             }
 
