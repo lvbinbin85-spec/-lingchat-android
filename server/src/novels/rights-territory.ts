@@ -23,8 +23,8 @@ export function resolveNovelTerritory(profileRegion: string | null | undefined):
   if (!value) return null;
   const upper = value.toUpperCase();
   if (/^[A-Z]{2}$/.test(upper)) return upper;
-  const leadingIso = upper.match(/^([A-Z]{2})(?:\\b|[,/ -])/);
-  if (leadingIso) return leadingIso[1];
+  const leadingIso = upper.match(/^([A-Z]{2})(?:\b|[,/ -])/);
+  if (leadingIso) return leadingIso[1] ?? null;
   const lower = value.toLowerCase();
 
   // Prefer specific special administrative regions before the broader China
