@@ -482,9 +482,11 @@ internal fun NovelModuleScreen(accessToken: String, onBack: () -> Unit) {
             document = selectedLocal!!,
             onBack = { selectedLocal = null },
             onProgress = { chapterIndex, offset ->
-                val bookId = selectedLocal?.meta?.id ?: return@NovelModuleScreen
-            scope.launch(Dispatchers.IO) {
-                    runCatching { LocalNovelLibrary.saveProgress(context, bookId, chapterIndex, offset) }
+                val bookId = selectedLocal?.meta?.id
+                if (bookId != null) {
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { LocalNovelLibrary.saveProgress(context, bookId, chapterIndex, offset) }
+                    }
                 }
             }
         )
