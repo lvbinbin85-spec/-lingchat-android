@@ -18,6 +18,7 @@ export interface ProviderBook {
   tags?: string[];
   attributionText?: string | null;
   licenseReference: string;
+  sourceUrl?: string | null;
 }
 
 export interface ProviderChapter {
@@ -26,6 +27,9 @@ export interface ProviderChapter {
   title: string;
   content: string;
   isFree: boolean;
+  sourceUrl?: string | null;
+  licenseReference?: string | null;
+  attributionText?: string | null;
 }
 
 export interface NovelProviderAdapter {
