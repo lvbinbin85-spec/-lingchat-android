@@ -219,7 +219,7 @@ export class WikisourceOpenClassicsAdapter implements NovelProviderAdapter {
     const html = typeof parsedWork.text === "string"
       ? parsedWork.text
       : parsedWork.text["*"];
-    const rightsProof = mediaWikiHtmlToText(html).replace(/\\s+/g, " ");
+    const rightsProof = mediaWikiHtmlToText(html).replace(/\s+/g, " ");
     const hasGlobalPdStatement = BOOK.globalPublicDomainProof.test(rightsProof);
     const hasAuthorTerm = BOOK.authorTermProof.test(rightsProof);
     const hasPublicationTerm = BOOK.publicationTermProof.test(rightsProof);
