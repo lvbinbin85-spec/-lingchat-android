@@ -345,7 +345,7 @@ private object LocalNovelLibrary {
         HtmlCompat.fromHtml(value, HtmlCompat.FROM_HTML_MODE_LEGACY).toString().trim()
 
     private fun normalizePath(raw: String): String? {
-        if (raw.startsWith("/") || raw.contains('\\u0000')) return null
+        if (raw.startsWith("/") || raw.contains('\u0000')) return null
         val stack = mutableListOf<String>()
         raw.replace('\\', '/').split('/').forEach { part ->
             when (part) {
