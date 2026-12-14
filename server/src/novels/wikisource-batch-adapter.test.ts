@@ -9,7 +9,7 @@ function jsonResponse(value: unknown): Response {
   });
 }
 
-const WORK_TITLE = "测试作品";
+const WORK_TITLE = "测试演义";
 const RIGHTS_NOTICE =
   "此明朝作品在全世界都属于公有领域，因为作者逝世已经超过100年，且作品于1931年1月1日之前出版。";
 
