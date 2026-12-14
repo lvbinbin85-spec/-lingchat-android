@@ -19,7 +19,7 @@ export type NovelMarketIntegrationMode =
 export interface NovelMarketSource {
   id: string;
   name: string;
-  aliases: string[];
+  aliases: readonly string[];
   region: "CN" | "GLOBAL";
   kind: NovelMarketSourceKind;
   integrationMode: NovelMarketIntegrationMode;
