@@ -3507,7 +3507,16 @@ app.get("/v1/novels/:bookId/chapters/:chapterNumber", async (request, reply) => 
     select: { id: true, bookId: true, chapterNumber: true, title: true, content: true, wordCount: true, sourceUrl: true, licenseReference: true, attributionText: true }
   });
   if (!chapter) return reply.code(404).send({ error: "CHAPTER_NOT_FOUND", message: "章节不存在或尚未发布。" });
-  return { chapter };
+  const attributionLines = [
+    chapter.attributionText,
+    chapter.sourceUrl ? `来源页面：${chapter.sourceUrl}` : null,
+    chapter.licenseReference ? `许可：${chapter.licenseReference}` : null
+  ].filter((line): line is string => typeof line === "string" && line.length > 0);
+  const readerContent = attributionLines.length > 0
+    ? `${chapter.content}\n\n—— 来源与版权说明 ——\n${attributionLines.join("\n")}`
+    : chapter.content;
+  // Include attribution in the body so already-installed readers also display it.
+  return { chapter: { ...chapter, content: readerContent } };
 });
 
 app.post("/v1/novels/:bookId/shelf", async (request, reply) => {
