@@ -92,7 +92,8 @@ internal fun NovelModuleScreen(onBack: () -> Unit) {
 
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
         ) {
