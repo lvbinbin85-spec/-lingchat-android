@@ -14,6 +14,7 @@ import { createMediaUploadTicket, verifyMediaUploadTicket } from "./media-upload
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AccessToken } from "livekit-server-sdk";
+import { NOVEL_MARKET_SOURCES } from "./novels/market-source-catalog.js";
 
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? "0.0.0.0";
@@ -3417,20 +3418,21 @@ function activeNovelRightsFilter(): Prisma.NovelBookWhereInput {
 app.get("/v1/novel-sources", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
-  const providers = [
-    { id: "qimao", name: "七猫免费小说", order: 1 },
-    { id: "fanqie", name: "番茄小说", order: 2 },
-    { id: "qidian", name: "起点读书", order: 3 },
-    { id: "baidu", name: "百度阅读", order: 4 },
-    { id: "yanyan", name: "盐言故事", order: 5 }
-  ];
   return {
     readingMode: "IN_APP_ONLY",
-    providers: providers.map((provider) => ({
-      ...provider,
+    catalogMode: "UNIFIED",
+    providers: NOVEL_MARKET_SOURCES.map((source, index) => ({
+      id: source.id,
+      name: source.name,
+      aliases: source.aliases,
+      region: source.region,
+      category: source.kind,
+      order: index + 1,
       status: "NOT_CONNECTED",
-      accessMode: "OFFICIAL_API_OR_LICENSED_WEB_READER",
-      message: "尚未取得该平台的正式接口或站内阅读授权"
+      accessMode: source.integrationMode,
+      officialUrl: source.officialUrl,
+      cooperationUrl: source.cooperationUrl ?? null,
+      message: source.notes
     }))
   };
 });
