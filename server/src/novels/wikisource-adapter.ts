@@ -17,6 +17,7 @@ type ApiParsePage = {
   pageid: number;
   revid: number;
   text: string | { "*": string };
+  templates?: Array<{ ns: number; title: string }>;
 };
 
 type ApiParseResponse = {
@@ -25,12 +26,7 @@ type ApiParseResponse = {
 };
 
 type ApiRightsVerificationResponse = {
-  parse?: {
-    title: string;
-    pageid: number;
-    revid: number;
-    templates?: Array<{ ns: number; title: string }>;
-  };
+  parse?: ApiParsePage;
   error?: { code?: string; info?: string };
 };
 
@@ -93,7 +89,7 @@ export function mediaWikiHtmlToText(html: string): string {
       .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
       .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
       .replace(/<sup\b[^>]*class=["'][^"']*reference[^"']*["'][^>]*>[\s\S]*?<\/sup>/gi, " ")
-      .replace(/<span\b[^>]*class=["'][^"']*(?:mw-editsection|noprint)[^"']*["'][^>]*>[\s\S]*?<\/span>/gi, " ")
+      .replace(/<span\b[^>]*class=["'][^"']*mw-editsection[^"']*["'][^>]*>[\s\S]*?<\/span>/gi, " ")
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<\/(?:p|div|li|h[1-6]|blockquote|tr|section)>/gi, "\n")
       .replace(/<[^>]+>/g, " ")
@@ -196,15 +192,14 @@ export class WikisourceOpenClassicsAdapter implements NovelProviderAdapter {
       return this.verifiedBookPage;
     }
 
-    // The rendered work page displays its public-domain notice through a
-    // transcluded copyright template. Parse the template list for the work
-    // itself instead of relying on visible page-body text, which may omit
-    // skin/footer template output in the Action API.
+    // Read the work page's rendered HTML and its exact transcluded-template
+    // list from the same parse response. The public-domain notice is wrapped
+    // in a "noprint" span, which is still visible on screen and must be kept.
     const workMetadata = await this.request<ApiRightsVerificationResponse>({
       action: "parse",
       page: BOOK.externalId,
       redirects: "1",
-      prop: "templates|revid"
+      prop: "text|revid|templates"
     });
     const parsedWork = workMetadata.parse;
     const hasApprovedTemplate = parsedWork?.templates?.some((template) => {
@@ -221,26 +216,24 @@ export class WikisourceOpenClassicsAdapter implements NovelProviderAdapter {
       );
     }
 
-    // Confirm the template's current published wording explicitly states
-    // worldwide public-domain status, author death >100 years and the
-    // 1931-01-01 publication cutoff. A generic Wikisource site licence alone
-    // is not accepted as proof for the work.
-    const templatePage = await this.parsePage(PUBLIC_DOMAIN_TEMPLATE_TITLE);
-    const templateProof = templatePage.text.replace(/\s+/g, " ");
-    const hasGlobalPdStatement = BOOK.globalPublicDomainProof.test(templateProof);
-    const hasAuthorTerm = BOOK.authorTermProof.test(templateProof);
-    const hasPublicationTerm = BOOK.publicationTermProof.test(templateProof);
+    const html = typeof parsedWork.text === "string"
+      ? parsedWork.text
+      : parsedWork.text["*"];
+    const rightsProof = mediaWikiHtmlToText(html).replace(/\\s+/g, " ");
+    const hasGlobalPdStatement = BOOK.globalPublicDomainProof.test(rightsProof);
+    const hasAuthorTerm = BOOK.authorTermProof.test(rightsProof);
+    const hasPublicationTerm = BOOK.publicationTermProof.test(rightsProof);
 
     if (!hasGlobalPdStatement || !hasAuthorTerm || !hasPublicationTerm) {
       throw new Error(
-        "Wikisource public-domain template failed its current worldwide rights statement check; it was not imported."
+        "Wikisource rendered work page did not include the required worldwide public-domain, author-term, and publication-date statements; it was not imported."
       );
     }
 
     const verifiedPage: ParsedPage = {
       title: parsedWork.title,
       revisionId: parsedWork.revid,
-      text: templateProof
+      text: rightsProof
     };
     this.verifiedBookPage = verifiedPage;
     this.rightsVerifiedUntil = Date.now() + 6 * 60 * 60 * 1000;
