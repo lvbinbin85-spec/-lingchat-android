@@ -29,7 +29,13 @@ const NOVEL_TITLE_PATTERNS: readonly RegExp[] = [
   /續金瓶梅|续金瓶梅/,
   /英烈傳|英烈传/,
   /飛龍全傳|飞龙全传/,
-  /三寶太監西洋記|三宝太监西洋记/
+  /三寶太監西洋記|三宝太监西洋记/,
+  /官場現形記|官场现形记/,
+  /二十年目睹之怪現狀|二十年目睹之怪现状/,
+  /老殘遊記|老残游记/,
+  /孽海花/,
+  /海上花列傳|海上花列传/,
+  /九尾龜|九尾龟/
 ];
 
 export function isRecognizedClassicalNovelTitle(title: string): boolean {
