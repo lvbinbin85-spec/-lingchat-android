@@ -42,7 +42,10 @@ async function alreadyPublished(title: string, externalBookId: string): Promise<
   const existing = await prisma.novelBook.findFirst({
     where: {
       isPublished: true,
-      OR: [{ title }, { providerBookId: externalBookId }]
+      OR: [
+        { title },
+        { provider: "wikisource-zh", providerBookId: externalBookId }
+      ]
     },
     select: { id: true }
   });
