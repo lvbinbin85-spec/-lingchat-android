@@ -220,6 +220,7 @@ async function main(): Promise<void> {
   let pagesScanned = savedCursor.pagesScanned;
   let isExhausted = savedCursor.isExhausted;
   let pagesThisRun = 0;
+  let adapterPage = 1;
   let imported = 0;
   let skipped = 0;
   let rejected = 0;
@@ -246,7 +247,8 @@ async function main(): Promise<void> {
     if (pendingWorks.length === 0) {
       if (isExhausted || pagesThisRun >= maxPages) break;
 
-      const works = await adapter.searchBooks("", 1, pageSize);
+      const works = await adapter.searchBooks("", adapterPage, pageSize);
+      adapterPage += 1;
       pagesThisRun += 1;
       pagesScanned += 1;
       isExhausted = !adapter.hasMoreCandidatePages;
