@@ -214,8 +214,8 @@ test("batch adapter advances to another verified historical rights template", as
     }
     if (url.searchParams.get("action") === "parse") {
       return rightsResponse({
-        templateTitle: "模板:明朝作者",
-        notice: "此明朝作品在全世界都属于公有领域，因为作者逝世已经超过100年，且作品于1931年1月1日之前出版。"
+        templateTitle: "模板:清朝作者",
+        notice: "此清朝作品在全世界都属于公有领域，因为作者逝世已经超过100年，且作品于1931年1月1日之前出版。"
       });
     }
     throw new Error(`Unexpected request: ${url}`);
