@@ -193,8 +193,8 @@ test("batch adapter resumes from a persisted MediaWiki continuation token", asyn
   const adapter = new WikisourceBatchAdapter(fetchMock, 0, continuation);
   assert.deepEqual(await adapter.searchBooks("", 1, 20), []);
   assert.equal(sawContinuation, true);
-  assert.equal(adapter.continuationState, null);
-  assert.equal(adapter.hasMoreCandidatePages, false);
+  assert.deepEqual(adapter.continuationState, { __wikisourceTemplateIndex: "1" });
+  assert.equal(adapter.hasMoreCandidatePages, true);
 });
 
 test("batch adapter advances to another verified historical rights template", async () => {
