@@ -11,10 +11,11 @@ if (!databaseUrl) {
   throw new Error("DATABASE_URL must be configured to import a licensed novel feed.");
 }
 
-const feedPath = process.argv[2] ?? process.env.NOVEL_LICENSED_FEED_FILE;
-if (!feedPath) {
+const feedPathInput = process.argv[2] ?? process.env.NOVEL_LICENSED_FEED_FILE;
+if (!feedPathInput) {
   throw new Error("Pass a JSONL feed path: npm run catalog:import-licensed-feed -- ./feed.jsonl");
 }
+const feedPath: string = feedPathInput;
 if (process.env.NOVEL_FEED_APPROVED !== "true") {
   throw new Error("Set NOVEL_FEED_APPROVED=true only after manually verifying the signed licence, permitted territories, in-app reader right, metadata display right, cover right and chapter delivery source.");
 }
@@ -77,6 +78,7 @@ async function importBook(book: LicensedFeedBook): Promise<"imported" | "skipped
       existing.chapters.length === expectedChapters.length &&
       existing.chapters.every((saved, index) => {
         const next = expectedChapters[index];
+        if (!next) return false;
         return saved.chapterNumber === next.chapterNumber &&
           saved.title === next.title &&
           createHash("sha256").update(saved.content).digest("hex") ===
