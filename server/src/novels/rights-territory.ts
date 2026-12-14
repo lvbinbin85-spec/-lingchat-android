@@ -23,8 +23,18 @@ export function resolveNovelTerritory(profileRegion: string | null | undefined):
   if (!value) return null;
   const upper = value.toUpperCase();
   if (/^[A-Z]{2}$/.test(upper)) return upper;
+  const leadingIso = upper.match(/^([A-Z]{2})(?:\\b|[,/ -])/);
+  if (leadingIso) return leadingIso[1];
   const lower = value.toLowerCase();
-  for (const [alias, code] of territoryAliases) {
+
+  // Prefer specific special administrative regions before the broader China
+  // alias when a profile string contains both ("香港, 中国").
+  if (lower.includes("香港") || lower.includes("hong kong")) return "HK";
+  if (lower.includes("澳门") || lower.includes("macau") || lower.includes("macao")) return "MO";
+  if (lower.includes("台湾") || lower.includes("taiwan")) return "TW";
+
+  const aliases = [...territoryAliases].sort((a, b) => b[0].length - a[0].length);
+  for (const [alias, code] of aliases) {
     if (lower === alias.toLowerCase() || lower.startsWith(alias.toLowerCase() + ",") ||
         lower.startsWith(alias.toLowerCase() + " ") || lower.includes(alias.toLowerCase())) {
       return code;
