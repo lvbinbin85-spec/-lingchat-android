@@ -1,5 +1,11 @@
 # 夏小集更新日志
 
+## 0.9.65（versionCode 84）
+- 视频双画面渲染由两个独立 SurfaceViewRenderer 改为两个 TextureViewRenderer，避免 SurfaceView 原生窗口层级和 Compose/FrameLayout 叠层问题。
+- EGL 绘制快照监听器改为在 TextureViewRenderer.onFrame() 中、调用 super.onFrame() 之前注册，保证监听注册任务先于同一帧的 EGL 绘制任务进入渲染线程队列。
+- 增加 TextureView SurfaceTexture 创建、销毁、更新回调及可用状态诊断；仅在 EGL 绘制快照和最终 TextureView 像素均确认非黑后才标记显示成功。
+- 仍需真实手机双向视频通话验收；构建通过不代表黑屏已在真机根治。
+
 ## 0.9.64（versionCode 83）
 - 修正 EGL 帧核验回调的 Kotlin 参数绑定，改用显式命名参数，避免回调被误绑定到重试次数参数。
 - 保留 0.9.63 的 EGL 绘制后帧快照与 Surface 最终缓冲区非黑像素核验；本版本需重新完成编译、Lint、签名和真机通话验收。

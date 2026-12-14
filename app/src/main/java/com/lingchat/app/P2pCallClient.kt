@@ -3,13 +3,13 @@ package com.lingchat.app
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.PixelCopy
-import android.view.SurfaceHolder
 import android.view.View
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -70,7 +70,7 @@ import livekit.org.webrtc.StatsObserver
 import livekit.org.webrtc.StatsReport
 import livekit.org.webrtc.SdpObserver
 import livekit.org.webrtc.SessionDescription
-import io.livekit.android.renderer.SurfaceViewRenderer
+import io.livekit.android.renderer.TextureViewRenderer
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.SurfaceTextureHelper
 import livekit.org.webrtc.VideoFrame
@@ -90,6 +90,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicInteger
 
 private val CallBg = Color(0xFF111418)
 private val CallText = Color(0xFFF2F4F5)
@@ -1081,41 +1082,58 @@ internal fun SharedVideoCallSurface(
     val latestLocalState = rememberUpdatedState(onLocalRendererState)
     val latestRemoteFirstFrame = rememberUpdatedState(onRemoteFirstFrameRendered)
     val latestLocalFirstFrame = rememberUpdatedState(onLocalFirstFrameRendered)
-    var remoteRenderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
-    var localRenderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    var remoteRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    var localRenderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
 
-    fun verifySurfacePixels(
-        view: SurfaceViewRenderer,
+    val remoteSnapshotPending = remember { AtomicBoolean(false) }
+    val localSnapshotPending = remember { AtomicBoolean(false) }
+    val remoteSnapshotAttempts = remember { AtomicInteger(0) }
+    val localSnapshotAttempts = remember { AtomicInteger(0) }
+    val remoteSurfaceConfirmed = remember { AtomicBoolean(false) }
+    val localSurfaceConfirmed = remember { AtomicBoolean(false) }
+    val maxEglAttempts = 5
+
+    fun verifyTexturePixels(
+        view: TextureViewRenderer,
         label: String,
         report: (String) -> Unit,
+        surfaceConfirmed: AtomicBoolean,
         onSurfaceConfirmed: () -> Unit,
+        onFinished: () -> Unit,
         retryAttempt: Int = 0
     ) {
         val maxRetries = 5
         val retryDelaysMs = longArrayOf(250L, 450L, 750L, 1_200L, 1_800L)
 
-        fun retryOrReport(message: String) {
+        fun retryOrFinish(message: String) {
             if (retryAttempt < maxRetries) {
                 val delay = retryDelaysMs[retryAttempt]
                 report("$label $message；${delay}ms 后重试（第 ${retryAttempt + 1}/$maxRetries 次）")
                 mainHandler.postDelayed({
                     if (view.isAttachedToWindow) {
-                        verifySurfacePixels(view, label, report, onSurfaceConfirmed, retryAttempt + 1)
+                        verifyTexturePixels(
+                            view,
+                            label,
+                            report,
+                            surfaceConfirmed,
+                            onSurfaceConfirmed,
+                            onFinished,
+                            retryAttempt + 1
+                        )
                     } else {
-                        report("$label Surface 已离开窗口，停止像素核验")
+                        report("$label TextureView 已离开窗口，停止最终显示像素核验")
+                        onFinished()
                     }
                 }, delay)
             } else {
-                report("$label $message；已达到 Surface 像素核验重试上限")
+                report("$label $message；已达到 TextureView 像素核验重试上限")
+                onFinished()
             }
         }
 
-        val width = view.width
-        val height = view.height
-        val surfaceValid = runCatching { view.holder.surface.isValid }.getOrDefault(false)
-        if (width <= 0 || height <= 0 || !surfaceValid || !view.isAttachedToWindow) {
-            retryOrReport(
-                "Surface 尚未就绪：视图=${width}×${height}，surfaceValid=$surfaceValid，attached=${view.isAttachedToWindow}"
+        if (view.width <= 0 || view.height <= 0 || !view.isAvailable || !view.isAttachedToWindow) {
+            retryOrFinish(
+                "TextureView 最终显示层尚未就绪：尺寸=${view.width}×${view.height}，textureAvailable=${view.isAvailable}，attached=${view.isAttachedToWindow}"
             )
             return
         }
@@ -1123,7 +1141,8 @@ internal fun SharedVideoCallSurface(
         val bitmap = runCatching {
             Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
         }.getOrElse {
-            report("$label Surface 像素采样位图创建失败：${it.message ?: it.javaClass.simpleName}")
+            report("$label TextureView 像素采样位图创建失败：${it.message ?: it.javaClass.simpleName}")
+            onFinished()
             return
         }
 
@@ -1135,18 +1154,13 @@ internal fun SharedVideoCallSurface(
                     try {
                         when {
                             result == PixelCopy.ERROR_SOURCE_NO_DATA -> {
-                                retryOrReport("Surface 尚无已提交的显示缓冲帧（PixelCopy result=3）")
+                                retryOrFinish("TextureView 尚无已提交的最终显示缓冲帧（PixelCopy result=3）")
                             }
                             result == PixelCopy.ERROR_TIMEOUT -> {
-                                retryOrReport("读取 Surface 显示缓冲帧超时（PixelCopy result=2）")
+                                retryOrFinish("读取 TextureView 最终显示缓冲帧超时（PixelCopy result=2）")
                             }
                             result != PixelCopy.SUCCESS -> {
-                                val reason = when (result) {
-                                    PixelCopy.ERROR_SOURCE_INVALID -> "Surface 无效或已销毁"
-                                    PixelCopy.ERROR_DESTINATION_INVALID -> "像素采样目标位图无效"
-                                    else -> "未知 PixelCopy 错误"
-                                }
-                                report("$label Surface 像素采样失败：$reason（result=$result）")
+                                retryOrFinish("TextureView 最终显示像素采样失败（PixelCopy result=$result）")
                             }
                             else -> {
                                 var totalLuma = 0L
@@ -1169,13 +1183,16 @@ internal fun SharedVideoCallSurface(
                                 val average = if (samples == 0) 0 else (totalLuma / samples).toInt()
                                 val visible = average > 18 && litSamples >= 3
                                 if (visible) {
-                                    report(
-                                        "$label Surface 最终显示缓冲区像素：平均亮度 $average/255，亮点 $litSamples/$samples；已确认非黑画面"
-                                    )
-                                    onSurfaceConfirmed()
+                                    if (surfaceConfirmed.compareAndSet(false, true)) {
+                                        report(
+                                            "$label TextureView 最终显示像素：平均亮度 $average/255，亮点 $litSamples/$samples；已确认非黑画面"
+                                        )
+                                        onSurfaceConfirmed()
+                                    }
+                                    onFinished()
                                 } else {
-                                    retryOrReport(
-                                        "Surface 已返回显示缓冲帧但像素仍接近全黑：平均亮度 $average/255，亮点 $litSamples/$samples"
+                                    retryOrFinish(
+                                        "TextureView 已返回显示缓冲帧但像素仍接近全黑：平均亮度 $average/255，亮点 $litSamples/$samples"
                                     )
                                 }
                             }
@@ -1188,57 +1205,42 @@ internal fun SharedVideoCallSurface(
             )
         } catch (error: Exception) {
             if (!bitmap.isRecycled) bitmap.recycle()
-            retryOrReport("Surface 像素采样异常：${error.message ?: error.javaClass.simpleName}")
+            retryOrFinish("TextureView 像素采样异常：${error.message ?: error.javaClass.simpleName}")
         }
     }
 
     /**
-     * RendererEvents.onFirstFrameRendered is emitted before SurfaceViewRenderer
-     * forwards the frame into EglRenderer. Register a one-shot frame listener
-     * and inspect its post-draw GL bitmap first; only then sample the actual
-     * SurfaceView buffer with PixelCopy.
+     * Arm the GL frame listener from TextureViewRenderer.onFrame, before forwarding
+     * that same frame to EglRenderer. This preserves Handler FIFO order: listener
+     * registration is queued before the render task, so the first eligible frame
+     * cannot race ahead of listener installation.
      */
-    fun verifyEglOutput(
-        view: SurfaceViewRenderer,
+    fun armEglOutputSnapshot(
+        view: TextureViewRenderer,
         label: String,
         report: (String) -> Unit,
-        onSurfaceConfirmed: () -> Unit,
-        retryAttempt: Int = 0
+        pending: AtomicBoolean,
+        attempts: AtomicInteger,
+        surfaceConfirmed: AtomicBoolean,
+        onSurfaceConfirmed: () -> Unit
     ) {
-        val maxRetries = 5
-        val retryDelaysMs = longArrayOf(400L, 700L, 1_000L, 1_500L, 2_000L)
-
-        fun retryOrReport(message: String) {
-            if (retryAttempt < maxRetries) {
-                val delay = retryDelaysMs[retryAttempt]
-                report("$label $message；等待下一帧后重试（${delay}ms，第 ${retryAttempt + 1}/$maxRetries 次）")
-                mainHandler.postDelayed({
-                    if (view.isAttachedToWindow) {
-                        verifyEglOutput(view, label, report, onSurfaceConfirmed, retryAttempt + 1)
-                    } else {
-                        report("$label SurfaceView 已离开窗口，停止 EGL 输出核验")
-                    }
-                }, delay)
-            } else {
-                report("$label $message；已达到 EGL 输出核验重试上限")
-            }
-        }
-
-        if (!view.isAttachedToWindow || view.width <= 0 || view.height <= 0) {
-            retryOrReport("渲染视图尚未挂载或尺寸为零")
-            return
-        }
+        if (surfaceConfirmed.get() || attempts.get() >= maxEglAttempts) return
+        if (!pending.compareAndSet(false, true)) return
 
         val callbackReceived = AtomicBoolean(false)
+        val timeoutReported = AtomicBoolean(false)
         lateinit var timeout: Runnable
+
         val listener = EglRenderer.FrameListener { renderedBitmap ->
             if (!callbackReceived.compareAndSet(false, true)) {
                 renderedBitmap?.recycle()
             } else {
                 mainHandler.removeCallbacks(timeout)
                 if (renderedBitmap == null) {
+                    val count = attempts.incrementAndGet()
                     mainHandler.post {
-                        retryOrReport("EGL 渲染回调没有返回图像位图")
+                        pending.set(false)
+                        report("$label EGL 已回调但没有返回帧快照；重试计数 $count/$maxEglAttempts")
                     }
                 } else {
                     var totalLuma = 0L
@@ -1264,12 +1266,24 @@ internal fun SharedVideoCallSurface(
                     mainHandler.post {
                         if (visible) {
                             report(
-                                "$label EGL 实际渲染帧快照：平均亮度 $average/255，亮点 $litSamples/$samples；正在核验 Surface 最终显示缓冲区"
+                                "$label EGL 绘制后帧快照：平均亮度 $average/255，亮点 $litSamples/$samples；正在核验 TextureView 最终显示缓冲区"
                             )
-                            verifySurfacePixels(view, label, report, onSurfaceConfirmed)
+                            verifyTexturePixels(
+                                view = view,
+                                label = label,
+                                report = report,
+                                surfaceConfirmed = surfaceConfirmed,
+                                onSurfaceConfirmed = onSurfaceConfirmed,
+                                onFinished = {
+                                    pending.set(false)
+                                    if (!surfaceConfirmed.get()) attempts.incrementAndGet()
+                                }
+                            )
                         } else {
-                            retryOrReport(
-                                "EGL 已回送渲染快照但图像接近全黑：平均亮度 $average/255，亮点 $litSamples/$samples"
+                            val count = attempts.incrementAndGet()
+                            pending.set(false)
+                            report(
+                                "$label EGL 已返回绘制后快照但图像接近全黑：平均亮度 $average/255，亮点 $litSamples/$samples；重试计数 $count/$maxEglAttempts"
                             )
                         }
                     }
@@ -1278,49 +1292,31 @@ internal fun SharedVideoCallSurface(
         }
 
         timeout = Runnable {
-            if (callbackReceived.compareAndSet(false, true)) {
-                runCatching { view.removeFrameListener(listener) }
-                retryOrReport("EGL 渲染线程未回送绘制后帧快照（可能未创建 EGL Surface 或未完成 swap）")
+            if (!callbackReceived.get() && timeoutReported.compareAndSet(false, true)) {
+                val available = runCatching { view.isAvailable }.getOrDefault(false)
+                val surfaceTexturePresent = runCatching { view.surfaceTexture != null }.getOrDefault(false)
+                report(
+                    "$label EGL 尚未回送绘制后快照：TextureView available=$available，surfaceTexture=$surfaceTexturePresent，" +
+                        "view=${view.width}×${view.height}，attached=${view.isAttachedToWindow}；监听已提前注册，等待真正完成 swap 的帧"
+                )
             }
         }
+
+        // Critical ordering: this runs from onFrame() before super.onFrame(frame).
         view.addFrameListener(listener, 0.25f)
-        mainHandler.postDelayed(timeout, 2_000L)
+        mainHandler.postDelayed(timeout, 2_500L)
     }
 
-    fun attachSurfaceLifecycleDiagnostics(
-        view: SurfaceViewRenderer,
-        label: String,
-        report: (String) -> Unit
-    ) {
-        view.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                mainHandler.post {
-                    report("$label Surface 已创建：${holder.surface.isValid}")
-                }
-            }
-
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                mainHandler.post {
-                    report("$label Surface 尺寸：${width}×${height}，format=$format")
-                }
-            }
-
-            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                mainHandler.post {
-                    report("$label Surface 已销毁")
-                }
-            }
-        })
-    }
-
-    fun createRemoteRenderer(viewContext: Context): SurfaceViewRenderer {
+    fun createRemoteRenderer(viewContext: Context): TextureViewRenderer {
         val rendererFrameReported = AtomicBoolean(false)
-        val renderer = object : SurfaceViewRenderer(viewContext) {
+        val textureUpdatedReported = AtomicBoolean(false)
+        val frameCount = AtomicInteger(0)
+        val renderer = object : TextureViewRenderer(viewContext) {
             override fun onAttachedToWindow() {
                 super.onAttachedToWindow()
                 mainHandler.post {
                     latestRemoteState.value(
-                        "对方画面 SurfaceView 已挂载：${width}×${height}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}"
+                        "对方 TextureView 已挂载：${width}×${height}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}，available=$isAvailable"
                     )
                 }
             }
@@ -1328,39 +1324,67 @@ internal fun SharedVideoCallSurface(
             override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
                 super.onSizeChanged(w, h, oldw, oldh)
                 mainHandler.post {
-                    latestRemoteState.value("对方画面 SurfaceView 尺寸 ${w}×${h}")
+                    latestRemoteState.value("对方 TextureView 尺寸 ${w}×${h}，available=$isAvailable")
                 }
             }
 
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                super.onSurfaceTextureAvailable(surface, width, height)
+                mainHandler.post {
+                    latestRemoteState.value("对方 TextureView SurfaceTexture 已创建：${width}×${height}")
+                }
+            }
+
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                super.onSurfaceTextureUpdated(surface)
+                if (textureUpdatedReported.compareAndSet(false, true)) {
+                    mainHandler.post {
+                        latestRemoteState.value("对方 TextureView 已收到首个 SurfaceTexture 更新回调")
+                    }
+                }
+            }
+
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                val released = super.onSurfaceTextureDestroyed(surface)
+                mainHandler.post {
+                    latestRemoteState.value("对方 TextureView SurfaceTexture 已销毁")
+                }
+                return released
+            }
+
             override fun onFrame(frame: VideoFrame) {
+                val count = frameCount.incrementAndGet()
                 if (rendererFrameReported.compareAndSet(false, true)) {
                     mainHandler.post {
                         latestRemoteState.value(
-                            "对方 SurfaceViewRenderer 已收到首帧 ${frame.buffer.width}×${frame.buffer.height}；视图=${this.width}×${this.height}；可见=${isShown}"
+                            "对方 TextureViewRenderer 收到首帧 ${frame.buffer.width}×${frame.buffer.height}；view=${width}×${height}；available=$isAvailable"
                         )
                     }
+                }
+                if (!remoteSurfaceConfirmed.get()) {
+                    armEglOutputSnapshot(
+                        this,
+                        "对方",
+                        latestRemoteState.value,
+                        remoteSnapshotPending,
+                        remoteSnapshotAttempts,
+                        remoteSurfaceConfirmed
+                    ) { latestRemoteFirstFrame.value() }
                 }
                 super.onFrame(frame)
             }
         }
-        renderer.setZOrderMediaOverlay(false)
         renderer.init(eglContext, object : RendererCommon.RendererEvents {
             override fun onFirstFrameRendered() {
                 mainHandler.post {
-                    latestRemoteState.value("对方视频帧已进入渲染器；首帧回调不代表已显示，正在检查 EGL 实际输出")
-                    verifyEglOutput(
-                        view = renderer,
-                        label = "对方",
-                        report = latestRemoteState.value,
-                        onSurfaceConfirmed = { latestRemoteFirstFrame.value() }
-                    )
+                    latestRemoteState.value("对方帧已进入 TextureViewRenderer；正在检查 EGL 绘制后快照")
                 }
             }
 
             override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
                 mainHandler.post {
                     latestRemoteState.value(
-                        "对方画面收到 ${videoWidth}×${videoHeight} 分辨率信息；rotation=$rotation"
+                        "对方 TextureView 收到 ${videoWidth}×${videoHeight} 分辨率；rotation=$rotation，帧数=${frameCount.get()}"
                     )
                 }
             }
@@ -1368,18 +1392,19 @@ internal fun SharedVideoCallSurface(
         renderer.setMirror(false)
         renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
         renderer.disableFpsReduction()
-        attachSurfaceLifecycleDiagnostics(renderer, "对方", latestRemoteState.value)
         return renderer
     }
 
-    fun createLocalRenderer(viewContext: Context): SurfaceViewRenderer {
+    fun createLocalRenderer(viewContext: Context): TextureViewRenderer {
         val rendererFrameReported = AtomicBoolean(false)
-        val renderer = object : SurfaceViewRenderer(viewContext) {
+        val textureUpdatedReported = AtomicBoolean(false)
+        val frameCount = AtomicInteger(0)
+        val renderer = object : TextureViewRenderer(viewContext) {
             override fun onAttachedToWindow() {
                 super.onAttachedToWindow()
                 mainHandler.post {
                     latestLocalState.value(
-                        "本机预览 SurfaceView 已挂载：${width}×${height}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}"
+                        "本机预览 TextureView 已挂载：${width}×${height}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}，available=$isAvailable"
                     )
                 }
             }
@@ -1387,41 +1412,67 @@ internal fun SharedVideoCallSurface(
             override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
                 super.onSizeChanged(w, h, oldw, oldh)
                 mainHandler.post {
-                    latestLocalState.value(
-                        "本机预览 SurfaceView 尺寸 ${w}×${h}，父容器 ${(parent as? View)?.width ?: 0}×${(parent as? View)?.height ?: 0}"
-                    )
+                    latestLocalState.value("本机预览 TextureView 尺寸 ${w}×${h}，available=$isAvailable")
                 }
             }
 
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                super.onSurfaceTextureAvailable(surface, width, height)
+                mainHandler.post {
+                    latestLocalState.value("本机 TextureView SurfaceTexture 已创建：${width}×${height}")
+                }
+            }
+
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                super.onSurfaceTextureUpdated(surface)
+                if (textureUpdatedReported.compareAndSet(false, true)) {
+                    mainHandler.post {
+                        latestLocalState.value("本机 TextureView 已收到首个 SurfaceTexture 更新回调")
+                    }
+                }
+            }
+
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                val released = super.onSurfaceTextureDestroyed(surface)
+                mainHandler.post {
+                    latestLocalState.value("本机 TextureView SurfaceTexture 已销毁")
+                }
+                return released
+            }
+
             override fun onFrame(frame: VideoFrame) {
+                val count = frameCount.incrementAndGet()
                 if (rendererFrameReported.compareAndSet(false, true)) {
                     mainHandler.post {
                         latestLocalState.value(
-                            "本机 SurfaceViewRenderer 已收到首帧 ${frame.buffer.width}×${frame.buffer.height}；视图=${this.width}×${this.height}；可见=${isShown}"
+                            "本机 TextureViewRenderer 收到首帧 ${frame.buffer.width}×${frame.buffer.height}；view=${width}×${height}；available=$isAvailable"
                         )
                     }
+                }
+                if (!localSurfaceConfirmed.get()) {
+                    armEglOutputSnapshot(
+                        this,
+                        "本机",
+                        latestLocalState.value,
+                        localSnapshotPending,
+                        localSnapshotAttempts,
+                        localSurfaceConfirmed
+                    ) { latestLocalFirstFrame.value() }
                 }
                 super.onFrame(frame)
             }
         }
-        renderer.setZOrderMediaOverlay(true)
         renderer.init(eglContext, object : RendererCommon.RendererEvents {
             override fun onFirstFrameRendered() {
                 mainHandler.post {
-                    latestLocalState.value("本机视频帧已进入渲染器；首帧回调不代表已显示，正在检查 EGL 实际输出")
-                    verifyEglOutput(
-                        view = renderer,
-                        label = "本机",
-                        report = latestLocalState.value,
-                        onSurfaceConfirmed = { latestLocalFirstFrame.value() }
-                    )
+                    latestLocalState.value("本机视频帧已进入 TextureViewRenderer；正在检查 EGL 绘制后快照")
                 }
             }
 
             override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
                 mainHandler.post {
                     latestLocalState.value(
-                        "本机预览收到 ${videoWidth}×${videoHeight} 分辨率信息；rotation=$rotation"
+                        "本机 TextureView 收到 ${videoWidth}×${videoHeight} 分辨率；rotation=$rotation，帧数=${frameCount.get()}"
                     )
                 }
             }
@@ -1429,7 +1480,6 @@ internal fun SharedVideoCallSurface(
         renderer.setMirror(true)
         renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
         renderer.disableFpsReduction()
-        attachSurfaceLifecycleDiagnostics(renderer, "本机", latestLocalState.value)
         return renderer
     }
 
@@ -1445,7 +1495,6 @@ internal fun SharedVideoCallSurface(
                 val local = createLocalRenderer(viewContext).apply {
                     elevation = 4f * density
                     visibility = View.VISIBLE
-                    disableFpsReduction()
                 }
 
                 addView(
@@ -1471,8 +1520,8 @@ internal fun SharedVideoCallSurface(
             }
         },
         update = { host ->
-            val remote = host.getChildAt(0) as? SurfaceViewRenderer
-            val local = host.getChildAt(1) as? SurfaceViewRenderer
+            val remote = host.getChildAt(0) as? TextureViewRenderer
+            val local = host.getChildAt(1) as? TextureViewRenderer
 
             val previousLocalTrack = local?.tag as? VideoTrack
             if (local != null && previousLocalTrack !== localTrack) {
@@ -1482,7 +1531,7 @@ internal fun SharedVideoCallSurface(
                     local.disableFpsReduction()
                     local.requestLayout()
                     local.invalidate()
-                    latestLocalState.value("本机摄像头轨道已绑定到独立 SurfaceViewRenderer 预览层")
+                    latestLocalState.value("本机摄像头轨道已绑定到独立 TextureViewRenderer 预览层")
                 }
                 local.tag = localTrack
             }
@@ -1523,7 +1572,7 @@ internal fun SharedVideoCallSurface(
         val currentRenderer = remoteRenderer
         if (currentTrack != null && currentRenderer != null) {
             currentTrack.addSink(currentRenderer)
-            latestRemoteState.value("对方视频轨道已绑定到主画面 SurfaceViewRenderer")
+            latestRemoteState.value("对方视频轨道已绑定到主画面 TextureViewRenderer")
         }
         onDispose {
             if (currentTrack != null && currentRenderer != null) {
