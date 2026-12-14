@@ -31,6 +31,8 @@
 | 书旗小说 | 可确认其提供在线阅读服务；本轮未核实到开放给第三方的全文批量接口 | [书旗协议](https://terms.alicdn.com/legal-agreement/terms/suit_bu1_other/suit_bu1_other202009181421_79060.html) |
 | 爱奇艺小说 | 官方提供文学作品合作、买断/分成及版权采购渠道 | [爱奇艺小说内容合作](https://www.iqiyi.com/common/novel.html) |
 | 点众阅读 | 官方接受拥有小说版权的合作方申请发行 | [点众合作联系](https://www.ishugui.com/contact) |
+| 盐言故事（知乎） | 已找到知乎旗下内容合作平台；需确认第三方站内阅读的书目和作品授权范围 | [盐言内容合作平台](https://cp.zhihu.com/) |
+| 逐浪小说 | 官方公开版权合作和内容合作渠道 | [逐浪合作联系](https://www.zhulang.com/help/contact.html) |
 | 华为阅读 | 官方说明与大量内容伙伴合作；未据此推定存在开放API | [华为阅读](https://consumer.huawei.com/cn/mobileservices/books/) |
 | 天翼阅读 | 按内容合作伙伴签约、授权和分销接入；仍需直接确认当前业务流程和接口 | [中国电信官网](https://www.189.cn/) |
 
@@ -41,6 +43,9 @@
 | Webnovel | 阅文海外业务；须核对英文/翻译作品、封面、地区和电子阅读授权 | [阅文海外商务](https://www.yuewen.com/contact) |
 | Tapas、Radish Fiction、Wuxiaworld | 官方介绍其属于 Tapas Entertainment 品牌组合，提供媒体/内容合作与IP授权入口 | [Tapas Entertainment](https://www.tapasentertainment.com/) |
 | Wattpad | 纳入下一轮覆盖；本轮未核实到面向第三方阅读器的公开全文批量接口 | [Wattpad](https://www.wattpad.com/) |
+| GoodNovel | 新加坡运营主体；公开商务联系入口，但用户使用许可不等于可向第三方再授权 | [GoodNovel合作联系](https://www.goodnovel.com/contact) · [使用条款](https://www.goodnovel.com/terms) |
+| Dreame Fiction | 新加坡 STARY PTE. LTD. 运营；有商务联系入口，需另行取得站内阅读授权 | [Dreame合作联系](https://www.ringdomstory.com/contact.html) · [使用条款](https://www.ringdomstory.com/term.html) |
+| Inkitt | 作者自助发布型平台；受保护作品的站外复制/处理需权利人同意，未核实到第三方批量全文接口 | [Inkitt版权/联系说明](https://www.inkitt.com/imprint) |
 
 ## 开放全文来源（逐本审核）
 
