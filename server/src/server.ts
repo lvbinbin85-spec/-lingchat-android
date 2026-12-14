@@ -1335,7 +1335,12 @@ app.get("/v1/novels/chapters/:chapterId", async (request, reply) => {
   return {
     chapter: {
       id: chapter.id, bookId: chapter.bookId, chapterNumber: chapter.chapterNumber,
-      title: chapter.title, content: chapter.content, isFree: chapter.isFree
+      title: chapter.title,
+      content: chapter.content,
+      isFree: chapter.isFree,
+      sourceUrl: chapter.sourceUrl,
+      licenseReference: chapter.licenseReference,
+      attributionText: chapter.attributionText
     },
     book: chapter.book
   };
