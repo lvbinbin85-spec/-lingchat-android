@@ -1,15 +1,15 @@
-name: Private signed validation APK (production branch)
+name: Private signed validation APK (unified novel library)
 
 on:
   push:
     branches:
-      - release/0.9.67-novel-reader-validation
+      - feature/unified-novel-home-ui-20261214
     paths:
       - "app/**"
   workflow_dispatch:
     inputs:
       build_apk:
-        description: Build a signed private APK from the production-based novel reader branch
+        description: Build a signed private APK from the unified novel library validation branch
         required: true
         type: boolean
         default: false
@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: xiaxiaoji-0-9-67-private-validation
+  group: xiaxiaoji-0-9-68-unified-novel-validation
   cancel-in-progress: true
 
 jobs:
@@ -91,13 +91,13 @@ jobs:
           test -s "$APK"
           "$APKSIGNER" verify --verbose "$APK"
           "$APKSIGNER" verify --print-certs "$APK" | grep -q "Signer #1 certificate SHA-256 digest"
-          test "$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)" = "86"
-          grep -q 'versionName = "0.9.67"' app/build.gradle.kts
+          test "$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)" = "87"
+          grep -q 'versionName = "0.9.68"' app/build.gradle.kts
           sha256sum "$APK"
       - name: Upload private signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: xiaxiaoji-0.9.67-signed-private-validation
+          name: xiaxiaoji-0.9.68-unified-novel-validation
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
