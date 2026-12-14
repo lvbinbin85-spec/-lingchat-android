@@ -101,6 +101,7 @@ export class WikisourceOpenClassicsAdapter implements NovelProviderAdapter {
 
   private lastRequestAt = 0;
   private rightsVerifiedUntil = 0;
+  private verifiedBookPage: ParsedPage | null = null;
 
   constructor(
     private readonly fetchImpl: typeof fetch = fetch,
@@ -180,8 +181,8 @@ export class WikisourceOpenClassicsAdapter implements NovelProviderAdapter {
    * infer rights solely from a page being hosted on Wikisource.
    */
   private async verifyBookRights(): Promise<ParsedPage> {
-    if (Date.now() < this.rightsVerifiedUntil) {
-      return this.parsePage(BOOK.externalId);
+    if (this.verifiedBookPage && Date.now() < this.rightsVerifiedUntil) {
+      return this.verifiedBookPage;
     }
 
     const page = await this.parsePage(BOOK.externalId);
@@ -195,6 +196,7 @@ export class WikisourceOpenClassicsAdapter implements NovelProviderAdapter {
       );
     }
 
+    this.verifiedBookPage = page;
     this.rightsVerifiedUntil = Date.now() + 6 * 60 * 60 * 1000;
     return page;
   }
