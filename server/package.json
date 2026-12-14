@@ -9,7 +9,9 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "db:generate": "prisma generate",
-    "db:migrate": "prisma migrate deploy"
+    "db:migrate": "prisma migrate deploy",
+    "test": "tsx --test src/novels/wikisource-adapter.test.ts",
+    "catalog:sync:wikisource": "tsx src/scripts/sync-wikisource.ts"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.2",
