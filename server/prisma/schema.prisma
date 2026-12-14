@@ -262,6 +262,9 @@ model NovelBook {
   rightsTerritory String        @default("CN")
   rightsStartAt   DateTime?
   rightsEndAt     DateTime?
+  rightsEvidenceReference String?       @db.Text
+  authorizationReference String?       @db.Text
+  coverLicenseReference String?        @db.Text
   isPublished     Boolean       @default(false)
   isCompleted     Boolean       @default(false)
   sortWeight      Int           @default(0)
