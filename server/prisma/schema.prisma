@@ -257,6 +257,9 @@ model NovelChapter {
   title          String
   content        String                  @db.Text
   isFree         Boolean                 @default(true)
+  sourceUrl      String?
+  licenseReference String?
+  attributionText String?                @db.Text
   createdAt      DateTime                @default(now())
   updatedAt      DateTime                @updatedAt
   book           NovelBook               @relation(fields: [bookId], references: [id], onDelete: Cascade)
