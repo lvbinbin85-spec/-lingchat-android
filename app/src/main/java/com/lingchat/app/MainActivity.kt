@@ -8312,6 +8312,7 @@ private data class NovelBookCard(val id: String, val title: String, val author: 
 
 @Composable
 private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBook: (String) -> Unit) {
+    // One in-app catalog; source and rights details belong to each work, not provider landing pages.
     var books by remember { mutableStateOf<List<NovelBookCard>>(emptyList()) }
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("") }
