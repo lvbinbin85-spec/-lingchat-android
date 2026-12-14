@@ -304,6 +304,116 @@ export const NOVEL_MARKET_SOURCES: readonly NovelMarketSource[] = [
     notes: "作者自助发布平台；其版权说明要求未经权利人同意不得复制/处理受保护内容，未核实到第三方批量全文feed。"
   },
   {
+    id: "faloo",
+    name: "飞卢小说",
+    aliases: ["飞卢中文网", "飞卢小说APP"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.faloo.com/",
+    cooperationUrl: "https://www.faloo.com/",
+    notes: "官方区分市场/渠道合作与版权内容合作；须取得对应作品的夏小集站内阅读及封面/简介展示授权。"
+  },
+  {
+    id: "shudan",
+    name: "书耽",
+    aliases: ["书耽小说", "书耽文学"],
+    region: "CN",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.shubl.com/",
+    cooperationUrl: "https://author.shubl.com/inset_view/signup_protocol",
+    notes: "作者协议仅在平台所获授权范围内允许合作伙伴使用公众阅读章节；不能据此推定全本或付费章节可被第三方导入。"
+  },
+  {
+    id: "amazon-kindle",
+    name: "Amazon Kindle",
+    aliases: ["Kindle Store", "KDP"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.amazon.com/kindle-dbs/storefront",
+    cooperationUrl: "https://kdp.amazon.com/",
+    notes: "KDP面向作者/权利人自出版并在Kindle分发，不是向第三方阅读器开放全店目录的接口；仅可导入拥有站外分发权的作品。"
+  },
+  {
+    id: "apple-books",
+    name: "Apple Books",
+    aliases: ["Apple 图书"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://books.apple.com/",
+    cooperationUrl: "https://itunespartner.apple.com/books/",
+    notes: "官方通过iTunes Connect和出版社/聚合商交付EPUB、元数据与封面；上架Apple Books不等于授予夏小集再次分发权。"
+  },
+  {
+    id: "everand",
+    name: "Everand",
+    aliases: ["Scribd", "Scribd Premium"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.everand.com/",
+    cooperationUrl: "https://www.scribdinc.com/commitments",
+    notes: "官方说明Everand内容通过与出版社及权利人的直接许可和分销协议提供；第三方集成需单独签约。"
+  },
+  {
+    id: "novelcat",
+    name: "NovelCat",
+    aliases: ["Novel Cat"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.novel-cat.com/",
+    cooperationUrl: "https://www.novel-cat.com/contactUs",
+    notes: "官方联系方式单列版权与商务合作邮箱；作者投稿许可并不自动授予第三方阅读器全文权利。"
+  },
+  {
+    id: "readict",
+    name: "Readict",
+    aliases: ["Readict Novel"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.readictnovel.com/",
+    cooperationUrl: "https://www.readictnovel.com/about",
+    notes: "官方提供作者发布及合作联系渠道；需与平台/作者核验作品、封面和应用内阅读授权。"
+  },
+  {
+    id: "webfic",
+    name: "Webfic",
+    aliases: ["点众海外阅读"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.webfic.com/",
+    cooperationUrl: "https://www.webfic.com/business",
+    notes: "官方商务页面区分小说发行、脚本及英文作品合作；需对夏小集获得的权利范围另行确认。"
+  },
+  {
+    id: "noveltoon",
+    name: "NovelToon",
+    aliases: ["MangaToon小说"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://noveltoon.mangatoon.mobi/",
+    cooperationUrl: "https://mangatoon.mobi/privacy/en?_app_id=2",
+    notes: "官方条款要求复制/汇编或其他使用服务内容须事先取得书面同意；平台上作者投稿权利不可自动转授。"
+  },
+  {
+    id: "royal-road",
+    name: "Royal Road",
+    aliases: ["RoyalRoad Fiction"],
+    region: "GLOBAL",
+    kind: "COMMERCIAL_READING_PLATFORM",
+    integrationMode: "LICENSED_PARTNER_FEED_REQUIRED",
+    officialUrl: "https://www.royalroad.com/",
+    cooperationUrl: "https://www.royalroad.com/support/knowledgebase/114",
+    notes: "以作者上传原创作品为主；官方指南要求上传者拥有必要权利。站内可读不意味着平台或夏小集拥有第三方全文分发权。"
+  },
+  {
     id: "wikisource-zh",
     name: "维基文库中文",
     aliases: ["Wikisource"],
