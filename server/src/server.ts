@@ -3373,6 +3373,9 @@ const licensedNovelInputSchema = z.object({
   author: z.string().trim().min(1).max(80),
   description: z.string().max(8000).default(""),
   coverUrl: z.string().url().max(2048).optional().nullable(),
+  coverLicenseReference: z.string().trim().min(1).max(2048).optional().nullable(),
+  rightsEvidenceReference: z.string().trim().min(3).max(2048),
+  authorizationReference: z.string().trim().min(3).max(300),
   category: z.string().trim().min(1).max(40).default("其他"),
   tags: z.array(z.string().trim().min(1).max(24)).max(12).default([]),
   provider: z.string().trim().min(2).max(80),
@@ -3383,6 +3386,13 @@ const licensedNovelInputSchema = z.object({
 }).superRefine((value, context) => {
   if (value.rightsEndAt && new Date(value.rightsEndAt) <= new Date(value.rightsStartAt)) {
     context.addIssue({ code: "custom", path: ["rightsEndAt"], message: "授权结束时间必须晚于开始时间。" });
+  }
+  if (value.coverUrl && !value.coverLicenseReference) {
+    context.addIssue({
+      code: "custom",
+      path: ["coverLicenseReference"],
+      message: "必须单独提供封面展示授权依据。"
+    });
   }
 });
 const novelChapterInputSchema = z.object({
@@ -3405,7 +3415,11 @@ function activeNovelRightsFilter(): Prisma.NovelBookWhereInput {
       { rightsStatus: "OWNED" },
       {
         rightsStatus: "LICENSED",
+        rightsEvidenceReference: { not: null },
         AND: [
+          // Cover art is a separate protected asset; a book licence does not
+          // automatically grant the right to display its original cover.
+          { OR: [{ coverUrl: null }, { coverLicenseReference: { not: null } }] },
           { OR: [{ rightsStartAt: null }, { rightsStartAt: { lte: now } }] },
           { OR: [{ rightsEndAt: null }, { rightsEndAt: { gt: now } }] }
         ]
@@ -3464,7 +3478,13 @@ app.get("/v1/novels", async (request, reply) => {
       readingProgress: { where: { userId }, orderBy: { updatedAt: "desc" }, select: { chapterNumber: true, updatedAt: true }, take: 1 } }
   });
   const hasMore = books.length > limit;
-  const items = books.slice(0, limit).map(({ shelfItems, readingProgress, _count, ...book }) => ({
+  const items = books.slice(0, limit).map(({
+    shelfItems, readingProgress, _count,
+    rightsEvidenceReference: _rightsEvidenceReference,
+    authorizationReference: _authorizationReference,
+    coverLicenseReference: _coverLicenseReference,
+    ...book
+  }) => ({
     ...book, chapterCount: _count.chapters, inShelf: shelfItems.length > 0,
     lastReadChapter: readingProgress[0]?.chapterNumber ?? null
   }));
@@ -3482,7 +3502,13 @@ app.get("/v1/novels/:bookId", async (request, reply) => {
       readingProgress: { where: { userId }, take: 1 } }
   });
   if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND", message: "小说不存在或暂未上架。" });
-  const { _count, shelfItems, readingProgress, ...data } = book;
+  const {
+    _count, shelfItems, readingProgress,
+    rightsEvidenceReference: _rightsEvidenceReference,
+    authorizationReference: _authorizationReference,
+    coverLicenseReference: _coverLicenseReference,
+    ...data
+  } = book;
   return { book: { ...data, chapterCount: _count.chapters, inShelf: shelfItems.length > 0, progress: readingProgress[0] ?? null } };
 });
 
@@ -3588,6 +3614,9 @@ app.post("/v1/admin/novels/licensed", async (request, reply) => {
       sourceType: "LICENSED", provider: input.provider, providerBookId: input.providerBookId,
       rightsStatus: "LICENSED", rightsTerritory: input.rightsTerritory,
       rightsStartAt: new Date(input.rightsStartAt), rightsEndAt: input.rightsEndAt ? new Date(input.rightsEndAt) : null,
+      rightsEvidenceReference: input.rightsEvidenceReference,
+      authorizationReference: input.authorizationReference,
+      coverLicenseReference: input.coverLicenseReference ?? null,
       isPublished: false
     },
     update: {
@@ -3595,6 +3624,9 @@ app.post("/v1/admin/novels/licensed", async (request, reply) => {
       coverUrl: input.coverUrl ?? null, category: input.category, tags: input.tags,
       rightsTerritory: input.rightsTerritory, rightsStartAt: new Date(input.rightsStartAt),
       rightsEndAt: input.rightsEndAt ? new Date(input.rightsEndAt) : null,
+      rightsEvidenceReference: input.rightsEvidenceReference,
+      authorizationReference: input.authorizationReference,
+      coverLicenseReference: input.coverLicenseReference ?? null,
       rightsStatus: "LICENSED", isPublished: false
     }
   });
