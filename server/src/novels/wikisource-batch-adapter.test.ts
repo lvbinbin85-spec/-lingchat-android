@@ -13,14 +13,14 @@ const WORK_TITLE = "测试演义";
 const RIGHTS_NOTICE =
   "此明朝作品在全世界都属于公有领域，因为作者逝世已经超过100年，且作品于1931年1月1日之前出版。";
 
-function rightsResponse(options?: { template?: boolean; notice?: string }) {
+function rightsResponse(options?: { template?: boolean; templateTitle?: string; notice?: string }) {
   return jsonResponse({
     parse: {
       title: WORK_TITLE,
       revid: 456,
       templates: options?.template === false
         ? [{ ns: 10, title: "模板:普通作品" }]
-        : [{ ns: 10, title: "模板:明朝作品" }],
+        : [{ ns: 10, title: options?.templateTitle ?? "模板:明朝作品" }],
       text: `<div><p>作者：测试作者。</p><span class="noprint">${options?.notice ?? RIGHTS_NOTICE}</span></div>`
     }
   });
@@ -195,4 +195,58 @@ test("batch adapter resumes from a persisted MediaWiki continuation token", asyn
   assert.equal(sawContinuation, true);
   assert.equal(adapter.continuationState, null);
   assert.equal(adapter.hasMoreCandidatePages, false);
+});
+
+test("batch adapter advances to another verified historical rights template", async () => {
+  const requestedTemplates: string[] = [];
+  const fetchMock: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.searchParams.get("list") === "embeddedin") {
+      const template = url.searchParams.get("eititle") ?? "";
+      requestedTemplates.push(template);
+      if (template === "模板:明朝作品") {
+        return jsonResponse({ query: { embeddedin: [] } });
+      }
+      if (template === "模板:明朝作者") {
+        return jsonResponse({ query: { embeddedin: [{ title: WORK_TITLE }] } });
+      }
+      throw new Error(`Unexpected template request: ${template}`);
+    }
+    if (url.searchParams.get("action") === "parse") {
+      return rightsResponse({
+        templateTitle: "模板:明朝作者",
+        notice: "此明朝作品在全世界都属于公有领域，因为作者逝世已经超过100年，且作品于1931年1月1日之前出版。"
+      });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  };
+
+  const adapter = new WikisourceBatchAdapter(fetchMock, 0);
+  const firstPage = await adapter.searchBooks("", 1, 20);
+  const secondPage = await adapter.searchBooks("", 2, 20);
+  assert.equal(firstPage.length, 0);
+  assert.equal(secondPage.length, 1);
+  assert.deepEqual(requestedTemplates, ["模板:明朝作品", "模板:明朝作者"]);
+  assert.equal(adapter.continuationState?.__wikisourceTemplateIndex, "2");
+});
+
+test("batch adapter resumes at a saved historical rights template index", async () => {
+  const requestedTemplates: string[] = [];
+  const fetchMock: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.searchParams.get("list") !== "embeddedin") {
+      throw new Error(`Unexpected request: ${url}`);
+    }
+    requestedTemplates.push(url.searchParams.get("eititle") ?? "");
+    assert.equal(url.searchParams.has("__wikisourceTemplateIndex"), false);
+    return jsonResponse({ query: { embeddedin: [] } });
+  };
+
+  const adapter = new WikisourceBatchAdapter(
+    fetchMock,
+    0,
+    { __wikisourceTemplateIndex: "2" }
+  );
+  await adapter.searchBooks("", 1, 20);
+  assert.equal(requestedTemplates[0], "模板:清朝作者");
 });
