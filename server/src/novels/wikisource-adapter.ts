@@ -6,6 +6,7 @@ import type {
 
 const WIKISOURCE_API = "https://zh.wikisource.org/w/api.php";
 const WIKISOURCE_PAGE = "https://zh.wikisource.org/wiki/";
+const PUBLIC_DOMAIN_TEMPLATE_TITLE = "模板:明朝作品";
 const WIKISOURCE_TERMS = "https://zh.wikisource.org/wiki/Wikisource:%E7%89%88%E6%9D%83%E4%BF%A1%E6%81%AF/%E5%85%A8%E6%96%87";
 const CC_BY_SA_4 = "https://creativecommons.org/licenses/by-sa/4.0/";
 const CONTACT_USER_AGENT =
@@ -20,6 +21,16 @@ type ApiParsePage = {
 
 type ApiParseResponse = {
   parse?: ApiParsePage;
+  error?: { code?: string; info?: string };
+};
+
+type ApiRightsVerificationResponse = {
+  parse?: {
+    title: string;
+    pageid: number;
+    revid: number;
+    templates?: Array<{ ns: number; title: string }>;
+  };
   error?: { code?: string; info?: string };
 };
 
@@ -185,20 +196,52 @@ export class WikisourceOpenClassicsAdapter implements NovelProviderAdapter {
       return this.verifiedBookPage;
     }
 
-    const page = await this.parsePage(BOOK.externalId);
-    const hasGlobalPdStatement = BOOK.globalPublicDomainProof.test(page.text);
-    const hasAuthorTerm = BOOK.authorTermProof.test(page.text);
-    const hasPublicationTerm = BOOK.publicationTermProof.test(page.text);
+    // The rendered work page displays its public-domain notice through a
+    // transcluded copyright template. Parse the template list for the work
+    // itself instead of relying on visible page-body text, which may omit
+    // skin/footer template output in the Action API.
+    const workMetadata = await this.request<ApiRightsVerificationResponse>({
+      action: "parse",
+      page: BOOK.externalId,
+      redirects: "1",
+      prop: "templates|revid"
+    });
+    const parsedWork = workMetadata.parse;
+    const hasApprovedTemplate = parsedWork?.templates?.some((template) =>
+      template.ns === 10 &&
+      template.title.replace(/_/g, " ").trim() === PUBLIC_DOMAIN_TEMPLATE_TITLE
+    ) === true;
 
-    if (!hasGlobalPdStatement || !hasAuthorTerm || !hasPublicationTerm) {
+    if (!parsedWork || !hasApprovedTemplate) {
       throw new Error(
-        "Wikisource work failed the required worldwide public-domain statement check; it was not imported."
+        "Wikisource work does not transclude the allow-listed worldwide public-domain template; it was not imported."
       );
     }
 
-    this.verifiedBookPage = page;
+    // Confirm the template's current published wording explicitly states
+    // worldwide public-domain status, author death >100 years and the
+    // 1931-01-01 publication cutoff. A generic Wikisource site licence alone
+    // is not accepted as proof for the work.
+    const templatePage = await this.parsePage(PUBLIC_DOMAIN_TEMPLATE_TITLE);
+    const templateProof = templatePage.text.replace(/\\s+/g, " ");
+    const hasGlobalPdStatement = BOOK.globalPublicDomainProof.test(templateProof);
+    const hasAuthorTerm = BOOK.authorTermProof.test(templateProof);
+    const hasPublicationTerm = BOOK.publicationTermProof.test(templateProof);
+
+    if (!hasGlobalPdStatement || !hasAuthorTerm || !hasPublicationTerm) {
+      throw new Error(
+        "Wikisource public-domain template failed its current worldwide rights statement check; it was not imported."
+      );
+    }
+
+    const verifiedPage: ParsedPage = {
+      title: parsedWork.title,
+      revisionId: parsedWork.revid,
+      text: templateProof
+    };
+    this.verifiedBookPage = verifiedPage;
     this.rightsVerifiedUntil = Date.now() + 6 * 60 * 60 * 1000;
-    return page;
+    return verifiedPage;
   }
 
   async searchBooks(query: string, page: number, pageSize: number): Promise<ProviderBook[]> {
