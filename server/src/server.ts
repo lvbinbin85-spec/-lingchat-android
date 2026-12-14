@@ -3373,7 +3373,7 @@ const licensedNovelInputSchema = z.object({
   title: z.string().trim().min(1).max(160),
   author: z.string().trim().min(1).max(80),
   description: z.string().max(8000).default(""),
-  coverUrl: z.string().url().max(2048).optional().nullable(),
+  coverUrl: z.string().url().max(2048).refine((value) => value.startsWith("https://"), "Cover URL must use HTTPS.").optional().nullable(),
   coverLicenseReference: z.string().trim().min(1).max(2048).optional().nullable(),
   rightsEvidenceReference: z.string().trim().min(3).max(2048),
   authorizationReference: z.string().trim().min(3).max(300).optional().nullable(),
@@ -3384,7 +3384,7 @@ const licensedNovelInputSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(24)).max(12).default([]),
   provider: z.string().trim().min(2).max(80),
   providerBookId: z.string().trim().min(1).max(180),
-  rightsTerritory: z.string().trim().min(2).max(8).default("CN"),
+  rightsTerritory: z.string().trim().regex(/^(WORLD|[A-Z]{2})$/).default("CN"),
   rightsStartAt: z.string().datetime(),
   rightsEndAt: z.string().datetime().optional().nullable()
 }).superRefine((value, context) => {
