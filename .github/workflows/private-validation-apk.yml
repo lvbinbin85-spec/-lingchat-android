@@ -97,7 +97,7 @@ jobs:
       - name: Upload private signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: xiaxiaoji-0.9.68-unified-novel-validation
+          name: xiaxiaoji-0.9.69-novel-grid-validation
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14

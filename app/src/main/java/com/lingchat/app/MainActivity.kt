@@ -8324,6 +8324,7 @@ private data class NovelBookCard(
 
 @Composable
 private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBook: (String) -> Unit) {
+    // Grid cards use provider-supplied cover URLs only when the source has granted display rights.
     var books by remember { mutableStateOf<List<NovelBookCard>>(emptyList()) }
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("") }
