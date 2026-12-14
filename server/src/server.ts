@@ -3512,6 +3512,18 @@ app.get("/v1/novel-sources", async (request, reply) => {
   };
 });
 
+function novelCatalogVisibilityFilter(): Prisma.NovelBookWhereInput {
+  // The batch Wikisource connector is restricted to curated narrative fiction.
+  // Other providers and existing user-authored novels retain their normal visibility.
+  return {
+    OR: [
+      { provider: null },
+      { provider: { not: "wikisource-zh-batch" } },
+      { tags: { has: "小说" } }
+    ]
+  };
+}
+
 app.get("/v1/novels", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
@@ -3527,6 +3539,7 @@ app.get("/v1/novels", async (request, reply) => {
   const userTerritory = await getNovelUserTerritory(userId);
   const where: Prisma.NovelBookWhereInput = {
     isPublished: true,
+    AND: [novelCatalogVisibilityFilter()],
     ...activeNovelRightsFilter(userTerritory),
     ...(q ? { OR: [{ title: { contains: q, mode: "insensitive" } }, { author: { contains: q, mode: "insensitive" } }] } : {}),
     ...(category ? { category } : {}),
@@ -3559,7 +3572,7 @@ app.get("/v1/novels/:bookId", async (request, reply) => {
   const { bookId } = request.params as { bookId: string };
   const userTerritory = await getNovelUserTerritory(userId);
   const book = await prisma.novelBook.findFirst({
-    where: { id: bookId, isPublished: true, ...activeNovelRightsFilter(userTerritory) },
+    where: { id: bookId, isPublished: true, AND: [novelCatalogVisibilityFilter()], ...activeNovelRightsFilter(userTerritory) },
     include: { _count: { select: { chapters: { where: { isPublished: true } } } },
       shelfItems: { where: { userId }, select: { id: true } },
       readingProgress: { where: { userId }, take: 1 } }
@@ -3580,7 +3593,7 @@ app.get("/v1/novels/:bookId/chapters", async (request, reply) => {
   if (!userId) return;
   const { bookId } = request.params as { bookId: string };
   const userTerritory = await getNovelUserTerritory(userId);
-  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true, ...activeNovelRightsFilter(userTerritory) }, select: { id: true } });
+  const book = await prisma.novelBook.findFirst({ where: { id: bookId, isPublished: true, AND: [novelCatalogVisibilityFilter()], ...activeNovelRightsFilter(userTerritory) }, select: { id: true } });
   if (!book) return reply.code(404).send({ error: "NOVEL_NOT_FOUND" });
   const chapters = await prisma.novelChapter.findMany({
     where: { bookId, isPublished: true }, orderBy: { chapterNumber: "asc" },
@@ -3596,7 +3609,7 @@ app.get("/v1/novels/:bookId/chapters/:chapterNumber", async (request, reply) => 
   const params = z.object({ bookId: z.string().cuid(), chapterNumber: z.coerce.number().int().positive() }).safeParse(request.params);
   if (!params.success) return reply.code(400).send({ error: "INVALID_CHAPTER" });
   const chapter = await prisma.novelChapter.findFirst({
-    where: { bookId: params.data.bookId, chapterNumber: params.data.chapterNumber, isPublished: true, book: { isPublished: true, ...activeNovelRightsFilter(userTerritory) } },
+    where: { bookId: params.data.bookId, chapterNumber: params.data.chapterNumber, isPublished: true, book: { isPublished: true, AND: [novelCatalogVisibilityFilter()], ...activeNovelRightsFilter(userTerritory) } },
     select: { id: true, bookId: true, chapterNumber: true, title: true, content: true, wordCount: true, sourceUrl: true, licenseReference: true, attributionText: true }
   });
   if (!chapter) return reply.code(404).send({ error: "CHAPTER_NOT_FOUND", message: "章节不存在或尚未发布。" });
