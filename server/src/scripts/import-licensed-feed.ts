@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { createReadStream } from "node:fs";
+import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { PrismaClient } from "../generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -13,6 +14,9 @@ if (!databaseUrl) {
 const feedPath = process.argv[2] ?? process.env.NOVEL_LICENSED_FEED_FILE;
 if (!feedPath) {
   throw new Error("Pass a JSONL feed path: npm run catalog:import-licensed-feed -- ./feed.jsonl");
+}
+if (process.env.NOVEL_FEED_APPROVED !== "true") {
+  throw new Error("Set NOVEL_FEED_APPROVED=true only after manually verifying the signed licence, permitted territories, in-app reader right, metadata display right, cover right and chapter delivery source.");
 }
 
 const prisma = new PrismaClient({
@@ -39,20 +43,64 @@ async function importBook(book: LicensedFeedBook): Promise<"imported" | "skipped
       isPublished: true,
       rightsStatus: true,
       licenseReference: true,
-      _count: { select: { chapters: { where: { isPublished: true } } } }
+      rightsEvidenceReference: true,
+      authorizationReference: true,
+      coverLicenseReference: true,
+      rightsBasis: true,
+      metadataDisplayAllowed: true,
+      readerAccessMode: true,
+      title: true,
+      author: true,
+      description: true,
+      coverUrl: true,
+      category: true,
+      isCompleted: true,
+      sortWeight: true,
+      chapters: {
+        orderBy: { chapterNumber: "asc" },
+        select: {
+          chapterNumber: true, title: true, content: true,
+          sourceUrl: true, licenseReference: true, attributionText: true,
+          isPublished: true
+        }
+      }
     }
   });
 
   if (existing?.isPublished) {
-    if (
+    const expectedChapters = [...book.chapters].sort((a, b) => a.chapterNumber - b.chapterNumber);
+    const sameChapters =
+      existing.chapters.length === expectedChapters.length &&
+      existing.chapters.every((saved, index) => {
+        const next = expectedChapters[index];
+        return saved.chapterNumber === next.chapterNumber &&
+          saved.title === next.title &&
+          createHash("sha256").update(saved.content).digest("hex") ===
+            createHash("sha256").update(next.content).digest("hex") &&
+          saved.sourceUrl === (next.sourceUrl ?? book.sourceUrl) &&
+          saved.licenseReference === (next.licenseReference ?? book.licenseReference) &&
+          saved.attributionText === (next.attributionText ?? book.attributionText) &&
+          saved.isPublished;
+      });
+    const sameMetadata =
       existing.rightsStatus === "LICENSED" &&
       existing.licenseReference === book.licenseReference &&
-      existing._count.chapters === book.chapters.length
-    ) {
-      return "skipped";
-    }
+      existing.rightsEvidenceReference === book.rightsEvidenceReference &&
+      existing.authorizationReference === (book.authorizationReference ?? null) &&
+      existing.coverLicenseReference === (book.coverLicenseReference ?? null) &&
+      existing.rightsBasis === book.rightsBasis &&
+      existing.metadataDisplayAllowed === true &&
+      existing.readerAccessMode === "IN_APP_GRANTED" &&
+      existing.title === book.title &&
+      existing.author === book.author &&
+      existing.description === book.description &&
+      existing.coverUrl === (book.coverUrl ?? null) &&
+      existing.category === book.category &&
+      existing.isCompleted === book.isCompleted &&
+      existing.sortWeight === book.sortWeight;
+    if (sameMetadata && sameChapters) return "skipped";
     throw new Error(
-      `Refusing to overwrite already-published work ${book.provider}/${book.providerBookId}; use an approved version migration.`
+      `Published work ${book.provider}/${book.providerBookId} differs from this feed; refusing in-place overwrite. Use an approved version migration.`
     );
   }
 
@@ -72,10 +120,16 @@ async function importBook(book: LicensedFeedBook): Promise<"imported" | "skipped
     rightsEndAt: book.rightsEndAt ? new Date(book.rightsEndAt) : null,
     licenseReference: book.licenseReference,
     attributionText: book.attributionText,
+    rightsEvidenceReference: book.rightsEvidenceReference,
+    authorizationReference: book.authorizationReference ?? null,
+    coverLicenseReference: book.coverLicenseReference ?? null,
+    rightsBasis: book.rightsBasis,
+    metadataDisplayAllowed: book.metadataDisplayAllowed,
+    readerAccessMode: book.readerAccess,
     isPublished: false,
     isCompleted: book.isCompleted,
     sortWeight: book.sortWeight
-  } as const;
+  };
 
   const savedBook = await prisma.novelBook.upsert({
     where: unique,
