@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { licensedFeedBookSchema } from "./licensed-feed-schema.js";
 
+const now = Date.now();
 const validBook = {
   provider: "partner-demo",
   providerBookId: "book-001",
@@ -17,8 +18,8 @@ const validBook = {
   rightsEvidenceReference: "internal-contracts/partner-demo/book-001",
   authorizationReference: "CONTRACT-2026-001",
   rightsTerritory: "SG",
-  rightsStartAt: "2026-01-01T00:00:00.000Z",
-  rightsEndAt: "2027-01-01T00:00:00.000Z",
+  rightsStartAt: new Date(now - 24 * 60 * 60 * 1000).toISOString(),
+  rightsEndAt: new Date(now + 365 * 24 * 60 * 60 * 1000).toISOString(),
   licenseReference: "CONTRACT-2026-001",
   attributionText: "由权利人依授权协议提供。",
   sourceUrl: "https://partner.example/books/book-001",
@@ -69,4 +70,44 @@ test("licensed feed rejects missing, duplicate and non-contiguous chapter number
     ]
   });
   assert.equal(gap.success, false);
+});
+
+test("licensed feed rejects future, expired and non-standard territories", () => {
+  const future = licensedFeedBookSchema.safeParse({
+    ...validBook,
+    rightsStartAt: "2999-01-01T00:00:00.000Z"
+  });
+  assert.equal(future.success, false);
+
+  const expired = licensedFeedBookSchema.safeParse({
+    ...validBook,
+    rightsEndAt: "2000-01-01T00:00:00.000Z"
+  });
+  assert.equal(expired.success, false);
+
+  const invalidTerritory = licensedFeedBookSchema.safeParse({
+    ...validBook,
+    rightsTerritory: "WORLDWIDE"
+  });
+  assert.equal(invalidTerritory.success, false);
+});
+
+test("licensed feed permits a cover only when the explicit cover licence is supplied", () => {
+  const result = licensedFeedBookSchema.safeParse({
+    ...validBook,
+    coverUrl: "https://partner.example/covers/book-001.jpg",
+    coverDisplayAllowed: true,
+    coverLicenseReference: "CONTRACT-2026-001#cover"
+  });
+  assert.equal(result.success, true);
+});
+
+test("licensed feed rejects an insecure external cover URL", () => {
+  const result = licensedFeedBookSchema.safeParse({
+    ...validBook,
+    coverUrl: "http://partner.example/covers/book-001.jpg",
+    coverDisplayAllowed: true,
+    coverLicenseReference: "CONTRACT-2026-001#cover"
+  });
+  assert.equal(result.success, false);
 });
