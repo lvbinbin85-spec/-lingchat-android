@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { WikisourceBatchAdapter } from "./wikisource-batch-adapter.js";
+import { extractWikisourceAuthor, WikisourceBatchAdapter } from "./wikisource-batch-adapter.js";
 
 function jsonResponse(value: unknown): Response {
   return new Response(JSON.stringify(value), {
@@ -163,4 +163,14 @@ test("batch adapter refuses incomplete chapter indexes", async () => {
     () => adapter.listChapters(WORK_TITLE),
     /incomplete chapter sequence/
   );
+});
+
+
+test("Wikisource author extraction excludes adjacent navigation and version metadata", () => {
+  assert.equal(
+    extractWikisourceAuthor("作者：凌濛初 二刻拍案惊奇 → 版本信息 姊妹计划：百科 · 语录 · 数据项"),
+    "凌濛初"
+  );
+  assert.equal(extractWikisourceAuthor("作者：罗贯中。作品目录"), "罗贯中");
+  assert.equal(extractWikisourceAuthor("没有作者字段的作品"), "佚名");
 });
