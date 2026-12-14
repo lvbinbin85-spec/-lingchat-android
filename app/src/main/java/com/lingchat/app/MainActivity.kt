@@ -1384,7 +1384,7 @@ private fun XiaXiaoJiApp() {
                 activeAccount = updated
             }
         )
-        detailTitle == "小说" -> NovelHomeScreen(session = signedIn, onBack = { detailTitle = null }, onOpenBook = { bookId -> novelSelectedBookId = bookId; detailTitle = "小说详情" }, onOpenQimaoFreeBooks = { detailTitle = "七猫免费书库" })
+        detailTitle == "小说" -> NovelHomeScreen(session = signedIn, onBack = { detailTitle = null }, onOpenBook = { bookId -> novelSelectedBookId = bookId; detailTitle = "小说详情" })
         detailTitle == "七猫免费书库" -> QimaoFreeBooksScreen(onBack = { detailTitle = "小说" })
         detailTitle == "小说详情" && novelSelectedBookId != null -> NovelDetailScreen(session = signedIn, bookId = novelSelectedBookId!!, onBack = { detailTitle = "小说" }, onRead = { n -> novelSelectedChapterNumber = n; detailTitle = "小说阅读" })
         detailTitle == "小说阅读" && novelSelectedBookId != null -> NovelReaderScreen(session = signedIn, bookId = novelSelectedBookId!!, chapterNumber = novelSelectedChapterNumber, onBack = { detailTitle = "小说详情" }, onChapterChange = { novelSelectedChapterNumber = it })
@@ -8311,15 +8311,17 @@ private fun QrScanScreen(session: CloudSession, onBack: () -> Unit) {
 private data class NovelBookCard(val id: String, val title: String, val author: String, val description: String, val category: String, val chapterCount: Int)
 
 @Composable
-private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBook: (String) -> Unit, onOpenQimaoFreeBooks: () -> Unit) {
+private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBook: (String) -> Unit) {
     var books by remember { mutableStateOf<List<NovelBookCard>>(emptyList()) }
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var notice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+
     suspend fun load() {
         loading = true
+        notice = null
         try {
             val path = "/v1/novels?limit=40" +
                 (if (query.isBlank()) "" else "&q=" + java.net.URLEncoder.encode(query.trim(), "UTF-8")) +
@@ -8329,74 +8331,147 @@ private fun NovelHomeScreen(session: CloudSession, onBack: () -> Unit, onOpenBoo
             books = buildList {
                 for (i in 0 until array.length()) {
                     val item = array.optJSONObject(i) ?: continue
-                    add(NovelBookCard(item.optString("id"), item.optString("title"), item.optString("author"), item.optString("description"), item.optString("category"), item.optInt("chapterCount")))
+                    add(
+                        NovelBookCard(
+                            item.optString("id"),
+                            item.optString("title"),
+                            item.optString("author"),
+                            item.optString("description"),
+                            item.optString("category"),
+                            item.optInt("chapterCount")
+                        )
+                    )
                 }
             }
-            notice = if (books.isEmpty()) "目前还没有可在夏小集内阅读的已授权小说。平台接入状态请查看下方列表。" else null
-        } catch (e: Exception) { notice = e.message ?: "小说书库加载失败" }
-        finally { loading = false }
+            if (books.isEmpty()) {
+                notice = "目前书库里还没有符合条件的可阅读作品。新接入且获得阅读授权的内容会统一显示在这里。"
+            }
+        } catch (e: Exception) {
+            notice = e.message ?: "书库暂时无法加载，请稍后重试。"
+        } finally {
+            loading = false
+        }
     }
+
     LaunchedEffect(session.userId) { load() }
+
     Column(Modifier.fillMaxSize().background(AppBg)) {
         TopBar("小说", showBack = true, onBack = onBack)
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                .clip(RoundedCornerShape(14.dp)).background(White)
-                .clickable(onClick = onOpenQimaoFreeBooks).padding(15.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("七猫中文网 · 免费书库", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text("官方免费作品筛选页，在夏小集内直接阅读", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-                }
-                Text("打开免费书库  ›", color = Color(0xFF222222), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            }
+
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
+            Text("夏小集书库", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "一个书库，统一搜索、收藏与阅读。",
+                color = Ink,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(top = 5.dp)
+            )
+            Text(
+                "不按平台分区。来源与版权说明只在作品详情中展示。",
+                color = Sub,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 5.dp)
+            )
         }
-        Text(
-            "仅浏览官方标记为免费的作品；付费章节不会解锁，也不会绕过平台限制。",
-            color = Sub, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            placeholder = { Text("搜索书名或作者") },
+            singleLine = true,
+            trailingIcon = {
+                TextButton(onClick = { scope.launch { load() } }) { Text("搜索") }
+            }
         )
-        OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), placeholder = { Text("搜索书名或作者") }, singleLine = true, trailingIcon = {
-            TextButton(onClick = { scope.launch { load() } }) { Text("搜索") }
-        })
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             listOf("全部", "玄幻", "仙侠", "都市", "言情", "悬疑", "科幻").forEach { label ->
-                FilterChip(selected = (if (label == "全部") category.isBlank() else category == label), onClick = {
-                    category = if (label == "全部") "" else label; scope.launch { load() }
-                }, label = { Text(label) })
+                FilterChip(
+                    selected = (if (label == "全部") category.isBlank() else category == label),
+                    onClick = {
+                        category = if (label == "全部") "" else label
+                        scope.launch { load() }
+                    },
+                    label = { Text(label) }
+                )
             }
         }
 
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-            Text("免费阅读来源", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Text("优先展示无需会员即可阅读的正版内容；广告支持的免费服务保留原平台规则。", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp, bottom = 8.dp))
-            listOf(
-                "七猫中文网免费区" to "已找到官方网页免费书库 · 可在夏小集内打开",
-                "七猫免费小说 App 书库" to "广告支持免费阅读 · 暂无完整官方网页阅读入口",
-                "番茄小说" to "网页有部分正文；全本免费阅读目前需官方 App",
-                "起点读书" to "仅免费区与限时免费作品；VIP章节不解锁",
-                "百度阅读" to "优先筛选官方免费书目 · 仍需逐项核验",
-                "盐言故事" to "仅可阅读官方开放的免费内容"
-            ).forEachIndexed { index, item ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text((index + 1).toString(), color = Sub, fontSize = 12.sp, modifier = Modifier.width(24.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(item.first, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text(item.second, color = Sub, fontSize = 11.sp)
-                    }
-                    Text("未授权", color = Sub, fontSize = 11.sp)
-                }
-                if (index < 5) HorizontalDivider(color = Line)
-            }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("全部作品", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Text(if (loading) "正在更新" else "${books.size} 部", color = Sub, fontSize = 11.sp)
         }
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
-        if (notice != null) Text(notice!!, color = Sub, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(24.dp))
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(books, key = { it.id }) { book ->
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(White).clickable { onOpenBook(book.id) }.padding(14.dp)) {
-                    Text(book.title, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Text(book.author + " · " + book.category + " · " + book.chapterCount + "章", color = Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-                    if (book.description.isNotBlank()) Text(book.description, color = Sub, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+
+        if (loading) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+        }
+
+        if (books.isEmpty() && !loading && notice != null) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 18.dp)
+                    .clip(RoundedCornerShape(16.dp)).background(White).padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("书库暂时没有匹配作品", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    notice!!,
+                    color = Sub,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+                TextButton(onClick = { scope.launch { load() } }, modifier = Modifier.padding(top = 4.dp)) {
+                    Text("重新加载")
+                }
+            }
+        } else {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(books, key = { it.id }) { book ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(White)
+                            .clickable { onOpenBook(book.id) }.padding(15.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                book.title,
+                                color = Ink,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text("可在夏小集阅读", color = Green, fontSize = 10.sp)
+                        }
+                        Text(
+                            listOf(book.author, book.category, "${book.chapterCount}章")
+                                .filter { it.isNotBlank() }.joinToString(" · "),
+                            color = Sub,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                        if (book.description.isNotBlank()) {
+                            Text(
+                                book.description,
+                                color = Sub,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
