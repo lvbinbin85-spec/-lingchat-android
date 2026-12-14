@@ -49,6 +49,10 @@ async function importBook(book: LicensedFeedBook): Promise<"imported" | "skipped
       rightsBasis: true,
       metadataDisplayAllowed: true,
       readerAccessMode: true,
+      rightsTerritory: true,
+      rightsStartAt: true,
+      rightsEndAt: true,
+      tags: true,
       title: true,
       author: true,
       description: true,
@@ -93,7 +97,7 @@ async function importBook(book: LicensedFeedBook): Promise<"imported" | "skipped
       existing.readerAccessMode === "IN_APP_GRANTED" &&
       existing.rightsTerritory === book.rightsTerritory &&
       existing.rightsStartAt?.getTime() === new Date(book.rightsStartAt).getTime() &&
-      existing.rightsEndAt?.getTime() === (book.rightsEndAt ? new Date(book.rightsEndAt).getTime() : null) &&
+      (existing.rightsEndAt?.getTime() ?? null) === (book.rightsEndAt ? new Date(book.rightsEndAt).getTime() : null) &&
       JSON.stringify(existing.tags) === JSON.stringify(book.tags) &&
       existing.title === book.title &&
       existing.author === book.author &&
