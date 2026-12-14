@@ -270,6 +270,17 @@ jobs:
             -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" -d '{"prompt":"测试视频生成","duration":5,"aspectRatio":"16:9"}')
           test "$video_status" = "503"
           jq -e '.error == "VIDEO_DISABLED_PENDING_PRICE_CONFIRMATION"' /tmp/video-response.json
+      - name: Smoke test unified novel catalog API
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/novels \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.books == [] and .total == 0 and .hasMore == false'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/novels/sources \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.sources == []'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/novels/shelf \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.shelf == []'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/novels/progress \
+            -H "Authorization: Bearer $FIRST_TOKEN" | jq -e '.progress == []'
       - name: Build deployment Docker image
         run: docker build -t xiaxiaoji-api:ci .
       - name: Report API log on failure

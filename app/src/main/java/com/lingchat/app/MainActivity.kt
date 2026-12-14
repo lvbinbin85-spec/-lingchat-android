@@ -671,7 +671,7 @@ private fun XiaXiaoJiApp() {
             }
         )
         detailTitle == "收藏" -> FavoritesScreen(session = signedIn, onBack = { detailTitle = null })
-        detailTitle == "小说" -> NovelModuleScreen(onBack = { detailTitle = null })
+        detailTitle == "小说" -> NovelModuleScreen(accessToken = signedIn.accessToken, onBack = { detailTitle = null })
         detailTitle == "设置" -> SettingsScreen(prefs = prefs, storagePrefix = storagePrefix, onBack = { detailTitle = null })
         detailTitle == "扫一扫" -> QrScanScreen(session = signedIn, onBack = { detailTitle = null })
         detailTitle == "我的二维码" -> MyQrCodeScreen(session = signedIn, onBack = { detailTitle = null })
