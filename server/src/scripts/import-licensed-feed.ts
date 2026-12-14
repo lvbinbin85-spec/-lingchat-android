@@ -91,6 +91,10 @@ async function importBook(book: LicensedFeedBook): Promise<"imported" | "skipped
       existing.rightsBasis === book.rightsBasis &&
       existing.metadataDisplayAllowed === true &&
       existing.readerAccessMode === "IN_APP_GRANTED" &&
+      existing.rightsTerritory === book.rightsTerritory &&
+      existing.rightsStartAt?.getTime() === new Date(book.rightsStartAt).getTime() &&
+      existing.rightsEndAt?.getTime() === (book.rightsEndAt ? new Date(book.rightsEndAt).getTime() : null) &&
+      JSON.stringify(existing.tags) === JSON.stringify(book.tags) &&
       existing.title === book.title &&
       existing.author === book.author &&
       existing.description === book.description &&
@@ -141,6 +145,16 @@ async function importBook(book: LicensedFeedBook): Promise<"imported" | "skipped
   await prisma.novelChapter.updateMany({
     where: { bookId: savedBook.id },
     data: { isPublished: false, publishedAt: null }
+  });
+
+  const expectedChapterNumbers = book.chapters.map((chapter) => chapter.chapterNumber);
+  // A previous interrupted draft import may have left extra, unpublished
+  // chapter rows. Remove only rows outside this validated feed's complete index.
+  await prisma.novelChapter.deleteMany({
+    where: {
+      bookId: savedBook.id,
+      chapterNumber: { notIn: expectedChapterNumbers }
+    }
   });
 
   for (const chapter of [...book.chapters].sort((a, b) => a.chapterNumber - b.chapterNumber)) {
