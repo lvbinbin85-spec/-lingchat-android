@@ -38,25 +38,18 @@ const adapter = new WikisourceBatchAdapter();
 const LICENSE = "https://creativecommons.org/licenses/by-sa/4.0/";
 const RIGHTS_START = new Date("1900-01-01T00:00:00.000Z");
 
-async function alreadyPublished(title: string, chapterCount: number): Promise<boolean> {
+async function alreadyPublished(title: string): Promise<boolean> {
   const existing = await prisma.novelBook.findFirst({
     where: { title, isPublished: true },
-    select: {
-      id: true,
-      chapters: {
-        where: { isPublished: true },
-        select: { chapterNumber: true }
-      }
-    }
+    select: { id: true }
   });
-  if (!existing) return false;
-  return existing.chapters.length >= chapterCount;
+  return Boolean(existing);
 }
 
 async function importWork(work: Awaited<ReturnType<typeof adapter.searchBooks>>[number]): Promise<"imported" | "skipped"> {
   const chapters = await adapter.listChapters(work.externalId);
   if (chapters.length < 5) throw new Error(`Refusing to import ${work.title}: chapter index is too short.`);
-  if (await alreadyPublished(work.title, chapters.length)) return "skipped";
+  if (await alreadyPublished(work.title)) return "skipped";
 
   const unique = {
     provider_providerBookId: {
@@ -193,6 +186,13 @@ async function main(): Promise<void> {
         else skipped += 1;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        const bookDataIsIncomplete =
+          message.includes("incomplete chapter sequence") ||
+          message.includes("fewer than five numbered chapter pages") ||
+          message.includes("has no usable text") ||
+          message.includes("Chapter not found") ||
+          message.includes("Refusing to publish incomplete book");
+        if (!bookDataIsIncomplete) throw error;
         rejected += 1;
         console.warn(`\n跳过《${work.title}》：${message}`);
       }
