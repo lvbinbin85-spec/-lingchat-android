@@ -29,4 +29,9 @@ while [ "$attempt" -le "$max_attempts" ]; do
   attempt=$((attempt + 1))
 done
 
+if [ "${WIKISOURCE_AUTO_SYNC:-}" = "once" ]; then
+  echo "Starting the first verified Wikisource catalog import."
+  node dist/scripts/sync-wikisource.js
+fi
+
 exec node dist/server.js
