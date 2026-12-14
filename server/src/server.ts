@@ -3720,9 +3720,9 @@ app.post("/v1/admin/novels/:bookId/publish", async (request, reply) => {
   const book = await prisma.novelBook.findFirst({
     where: {
       id: bookId,
-      OR: [
-        { rightsStatus: "OWNED" },
-        activeNovelRightsFilter()
+      AND: [
+        { id: bookId },
+        verifiedNovelRightsFilter()
       ]
     },
     select: { id: true }
