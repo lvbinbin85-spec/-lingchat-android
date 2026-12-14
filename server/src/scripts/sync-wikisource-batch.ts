@@ -1,7 +1,8 @@
 import "dotenv/config";
-import { PrismaClient } from "../generated/prisma/client.js";
+import { Prisma, PrismaClient } from "../generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { WikisourceBatchAdapter } from "../novels/wikisource-batch-adapter.js";
+import type { ProviderBook } from "../novels/provider-adapter.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
@@ -34,9 +35,38 @@ const prisma = new PrismaClient({
   })
 });
 
-const adapter = new WikisourceBatchAdapter();
+let adapter: WikisourceBatchAdapter;
 const LICENSE = "https://creativecommons.org/licenses/by-sa/4.0/";
+
 const RIGHTS_START = new Date("1900-01-01T00:00:00.000Z");
+const CURSOR_PROVIDER = "wikisource-zh-batch";
+
+function readContinuation(value: Prisma.JsonValue | null): Record<string, string> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const continuation: Record<string, string> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (typeof item === "string") continuation[key] = item;
+  }
+  return Object.keys(continuation).length > 0 ? continuation : null;
+}
+
+function readPendingCandidates(value: Prisma.JsonValue | null): ProviderBook[] {
+  if (!Array.isArray(value)) return [];
+  const pending: ProviderBook[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const candidate = item as Prisma.JsonObject;
+    if (
+      typeof candidate.externalId === "string" &&
+      typeof candidate.title === "string" &&
+      typeof candidate.licenseReference === "string"
+    ) {
+      pending.push(candidate as unknown as ProviderBook);
+    }
+  }
+  return pending;
+}
+
 
 async function alreadyPublished(title: string, externalBookId: string): Promise<boolean> {
   const existing = await prisma.novelBook.findFirst({
@@ -174,44 +204,94 @@ async function importWork(work: Awaited<ReturnType<typeof adapter.searchBooks>>[
 }
 
 async function main(): Promise<void> {
+  const savedCursor = await prisma.novelSourceSyncCursor.upsert({
+    where: { provider: CURSOR_PROVIDER },
+    create: { provider: CURSOR_PROVIDER },
+    update: {}
+  });
+
+  adapter = new WikisourceBatchAdapter(
+    fetch,
+    1200,
+    readContinuation(savedCursor.continuation)
+  );
+
+  let pendingWorks = readPendingCandidates(savedCursor.pendingCandidates);
+  let pagesScanned = savedCursor.pagesScanned;
+  let isExhausted = savedCursor.isExhausted;
+  let pagesThisRun = 0;
   let imported = 0;
   let skipped = 0;
   let rejected = 0;
-  let scannedPages = 0;
 
-  for (let page = 1; page <= maxPages && imported < maxBooks; page += 1) {
-    const works = await adapter.searchBooks("", page, pageSize);
-    scannedPages = page;
-    process.stdout.write(`\n维基文库目录页 ${page}：发现 ${works.length} 部权利核验通过的候选作品。\n`);
+  const saveCursor = async (): Promise<void> => {
+    await prisma.novelSourceSyncCursor.update({
+      where: { provider: CURSOR_PROVIDER },
+      data: {
+        continuation: adapter.continuationState
+          ? adapter.continuationState as Prisma.InputJsonValue
+          : Prisma.DbNull,
+        pendingCandidates: pendingWorks as unknown as Prisma.InputJsonValue,
+        pagesScanned,
+        isExhausted
+      }
+    });
+  };
 
-    for (const work of works) {
-      if (imported >= maxBooks) break;
-      try {
-        const result = await importWork(work);
-        if (result === "imported") imported += 1;
-        else skipped += 1;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        const bookDataIsIncomplete =
-          message.includes("incomplete chapter sequence") ||
-          message.includes("fewer than five numbered chapter pages") ||
-          message.includes("has no usable text") ||
-          message.includes("chapter not found") ||
-          message.includes("Refusing to publish incomplete book");
-        if (!bookDataIsIncomplete) throw error;
-        rejected += 1;
-        console.warn(`\n跳过《${work.title}》：${message}`);
+  if (pendingWorks.length > 0) {
+    process.stdout.write(`\n从上次中断位置恢复：待处理候选作品 ${pendingWorks.length} 部；已扫描目录页 ${pagesScanned} 页。\n`);
+  }
+
+  while (imported < maxBooks) {
+    if (pendingWorks.length === 0) {
+      if (isExhausted || pagesThisRun >= maxPages) break;
+
+      const works = await adapter.searchBooks("", 1, pageSize);
+      pagesThisRun += 1;
+      pagesScanned += 1;
+      isExhausted = !adapter.hasMoreCandidatePages;
+      pendingWorks = works;
+      await saveCursor();
+
+      process.stdout.write(
+        `\n维基文库目录累计第 ${pagesScanned} 页：发现 ${works.length} 部权利核验通过的候选作品。\n`
+      );
+      if (pendingWorks.length === 0) {
+        if (isExhausted) break;
+        continue;
       }
     }
 
-    if (!adapter.hasMoreCandidatePages) break;
+    const work = pendingWorks[0];
+    if (!work) break;
+
+    try {
+      const result = await importWork(work);
+      if (result === "imported") imported += 1;
+      else skipped += 1;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const bookDataIsIncomplete =
+        message.includes("incomplete chapter sequence") ||
+        message.includes("fewer than five numbered chapter pages") ||
+        message.includes("has no usable text") ||
+        message.includes("chapter not found") ||
+        message.includes("Refusing to publish incomplete book");
+      if (!bookDataIsIncomplete) throw error;
+      rejected += 1;
+      console.warn(`\n跳过《${work.title}》：${message}`);
+    }
+
+    // Remove a candidate only after it has been imported, found already present,
+    // or safely rejected. A crash during import leaves it in the queue for retry.
+    pendingWorks = pendingWorks.slice(1);
+    await saveCursor();
   }
 
   process.stdout.write(
-    `\n维基文库批量同步结束：新增上架 ${imported} 部，已存在跳过 ${skipped} 部，核验/导入失败 ${rejected} 部，扫描目录页 ${scannedPages} 页。\n`
+    `\n维基文库批量同步结束：新增上架 ${imported} 部，已存在跳过 ${skipped} 部，核验/导入失败 ${rejected} 部；本次扫描目录页 ${pagesThisRun} 页，累计扫描 ${pagesScanned} 页；待续处理 ${pendingWorks.length} 部；目录是否扫描完毕：${isExhausted ? "是" : "否"}。\n`
   );
 }
-
 main()
   .catch((error: unknown) => {
     console.error("\nWikisource batch sync stopped safely; incomplete books remain hidden.", error);
