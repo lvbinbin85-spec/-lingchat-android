@@ -212,8 +212,10 @@ export class WikisourceBatchAdapter implements NovelProviderAdapter {
 
     const renderedText = mediaWikiHtmlToText(pageText(parsed.text));
     const rightsText = renderedText.replace(/\s+/g, " ");
-    const hasWorldwidePd = /此明朝作品在全世界都(?:属|屬)于\s*公有领域|此明朝作品在全世界都(?:属|屬)於\s*公有領域/.test(rightsText);
-    const hasAuthorTerm = /作者逝世已(?:经|經)超过100年/.test(rightsText);
+    const hasWorldwidePd =
+      /此.{0,16}作品在全世界都(?:属|屬)于\\s*公有领域/.test(rightsText) ||
+      /此.{0,16}作品在全世界都(?:属|屬)於\\s*公有領域/.test(rightsText);
+    const hasAuthorTerm = /作者逝世已(?:经|經)?超过100年/.test(rightsText);
     const hasPublicationTerm = /1931年1月1日之前出版/.test(rightsText);
     if (!hasWorldwidePd || !hasAuthorTerm || !hasPublicationTerm) {
       throw new Error(`Wikisource rights review failed for ${pageTitle}: required worldwide-public-domain terms missing.`);
