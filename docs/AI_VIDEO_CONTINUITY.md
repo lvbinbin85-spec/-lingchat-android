@@ -119,3 +119,36 @@ MiniMax H3 只能作为后续可选适配器；在核实官方 API 接入方式�
 - 不自动创建或使用 MiniMax 付费 API。
 - 不把开源权重等同于免费算力或无限生成。
 - 不承诺无缝一致或无限并发。
+
+
+# Video continuity worker — mock phase
+
+## Scope
+
+The current worker executable is intentionally limited to a no-charge mock provider. It claims one persisted segment at a time through the authenticated internal API and reports a deterministic failure. This exercises worker authentication, lease ownership, result submission, and the server's bounded retry path.
+
+**It does not generate, upload, or pretend to complete a playable video.** It must not run in production.
+
+## Local/staging-only run
+
+Build the server first, apply migrations, and configure the API with a random `VIDEO_WORKER_TOKEN` of at least 32 characters. Then run the worker outside production with:
+
+- `NODE_ENV=development`
+- `VIDEO_MOCK_WORKER_ENABLED=true`
+- `VIDEO_PROVIDER=mock`
+- `API_BASE_URL=https://your-staging-api.example`
+- `VIDEO_WORKER_TOKEN` set to the same secret as the API
+
+Run `npm run worker:video:mock`. Stop it with SIGINT/SIGTERM. The worker polls the durable queue; empty queues sleep between polls.
+
+## Safety gates
+
+- The process exits immediately when `NODE_ENV=production`.
+- The only supported provider value is `mock`.
+- The mock returns a failure result and creates no media objects.
+- The server retries failed segments up to three total attempts. The final attempt is marked failed.
+- Do not add this mock worker as a production Render service.
+
+## Next implementation gate
+
+Add a real provider adapter only after API credentials, supported durations, rights/terms, per-second pricing, and an explicit spend limit are confirmed. Then add media-object upload, heartbeat renewal for long provider calls, provider polling/webhooks, FFmpeg validation/assembly, and end-to-end tests with playable output fixtures.
