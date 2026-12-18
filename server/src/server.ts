@@ -8,7 +8,7 @@ import bcrypt from "bcryptjs";
 import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, createSign, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AccessToken } from "livekit-server-sdk";
@@ -56,6 +56,120 @@ function sendRealtimeEvent(userId: string, event: Record<string, unknown>) {
   const payload = JSON.stringify(event);
   for (const socket of sockets) {
     if (socket.readyState === 1) socket.send(payload);
+  }
+}
+
+type FirebaseServiceAccount = {
+  project_id: string;
+  client_email: string;
+  private_key: string;
+};
+
+let firebaseAccessTokenCache: { token: string; expiresAt: number } | null = null;
+
+function readFirebaseServiceAccount(): FirebaseServiceAccount | null {
+  const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as Partial<FirebaseServiceAccount>;
+    if (!value.project_id || !value.client_email || !value.private_key) return null;
+    return value as FirebaseServiceAccount;
+  } catch {
+    app.log.error("FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON");
+    return null;
+  }
+}
+
+function base64UrlJson(value: Record<string, unknown>): string {
+  return Buffer.from(JSON.stringify(value)).toString("base64url");
+}
+
+async function getFirebaseAccessToken(account: FirebaseServiceAccount): Promise<string> {
+  if (firebaseAccessTokenCache && firebaseAccessTokenCache.expiresAt > Date.now() + 60_000) {
+    return firebaseAccessTokenCache.token;
+  }
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const unsigned = [
+    base64UrlJson({ alg: "RS256", typ: "JWT" }),
+    base64UrlJson({
+      iss: account.client_email,
+      scope: "https://www.googleapis.com/auth/firebase.messaging",
+      aud: "https://oauth2.googleapis.com/token",
+      iat: issuedAt,
+      exp: issuedAt + 3600
+    })
+  ].join(".");
+  const signer = createSign("RSA-SHA256");
+  signer.update(unsigned);
+  signer.end();
+  const assertion = unsigned + "." + signer.sign(account.private_key).toString("base64url");
+  const response = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion
+    }),
+    signal: AbortSignal.timeout(10_000)
+  });
+  if (!response.ok) throw new Error(`FIREBASE_OAUTH_HTTP_${response.status}`);
+  const result = await response.json() as { access_token?: string; expires_in?: number };
+  if (!result.access_token) throw new Error("FIREBASE_OAUTH_TOKEN_MISSING");
+  firebaseAccessTokenCache = {
+    token: result.access_token,
+    expiresAt: Date.now() + Math.max(60, result.expires_in ?? 3600) * 1000
+  };
+  return result.access_token;
+}
+
+async function sendFcmDataMessage(token: string, data: Record<string, string>): Promise<"sent" | "invalid" | "skipped"> {
+  const account = readFirebaseServiceAccount();
+  if (!account) return "skipped";
+  try {
+    const accessToken = await getFirebaseAccessToken(account);
+    const response = await fetch(
+      `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(account.project_id)}/messages:send`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          message: {
+            token,
+            data,
+            android: { priority: "HIGH", ttl: "60s" }
+          }
+        }),
+        signal: AbortSignal.timeout(10_000)
+      }
+    );
+    if (response.ok) return "sent";
+    const body = await response.text();
+    if (body.includes("UNREGISTERED") || body.includes("registration-token-not-registered")) return "invalid";
+    app.log.warn({ status: response.status, response: body.slice(0, 500) }, "FCM message delivery failed");
+    return "skipped";
+  } catch (error) {
+    app.log.warn({ error }, "FCM message delivery failed");
+    return "skipped";
+  }
+}
+
+async function sendPushToUser(userId: string, data: Record<string, string>) {
+  if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) return;
+  const devices = await prisma.pushDevice.findMany({
+    where: { userId, platform: "ANDROID" },
+    select: { id: true, token: true }
+  });
+  if (devices.length === 0) return;
+  const results = await Promise.all(devices.map(async (device) => ({
+    id: device.id,
+    result: await sendFcmDataMessage(device.token, data)
+  })));
+  const invalidIds = results.filter((item) => item.result === "invalid").map((item) => item.id);
+  if (invalidIds.length > 0) {
+    await prisma.pushDevice.deleteMany({ where: { id: { in: invalidIds } } });
   }
 }
 
@@ -293,6 +407,15 @@ async function createMessage(userId: string, conversationId: string, content: st
       if (socket.readyState === 1) socket.send(event);
     }
   }
+  const preview = message.type === "TEXT" ? message.content.slice(0, 160) : "给你发送了一条消息";
+  await Promise.all(members
+    .filter((entry) => entry.userId !== userId && (connectedSockets.get(entry.userId)?.size ?? 0) === 0)
+    .map((entry) => sendPushToUser(entry.userId, {
+      type: "message.new",
+      conversationId,
+      senderName: message.sender.displayName,
+      preview
+    })));
   return message;
 }
 
@@ -895,6 +1018,15 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
     if (!sockets) continue;
     for (const socket of sockets) if (socket.readyState === 1) socket.send(event);
   }
+  const preview = message.type === "TEXT" ? message.content.slice(0, 160) : "给你发送了一条消息";
+  await Promise.all(members
+    .filter((entry) => entry.userId !== userId && (connectedSockets.get(entry.userId)?.size ?? 0) === 0)
+    .map((entry) => sendPushToUser(entry.userId, {
+      type: "message.new",
+      conversationId,
+      senderName: message.sender.displayName,
+      preview
+    })));
   if (!message) return reply.code(403).send({ error: "NOT_A_MEMBER" });
   return reply.code(201).send({
     message: { ...message, readByCount: 0, readRecipientCount: Math.max(members.length - 1, 0) }
@@ -905,6 +1037,22 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
 const startRtcCallSchema = z.object({
   conversationId: z.string().cuid(),
   mediaType: z.enum(["AUDIO", "VIDEO"])
+});
+
+app.get("/v1/calls/incoming", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const calls = [...activeRtcCalls.values()]
+    .filter((call) => call.calleeId === userId && call.status === "RINGING")
+    .map((call) => ({
+      callId: call.callId,
+      conversationId: call.conversationId,
+      callerId: call.callerId,
+      callerName: call.callerName,
+      mediaType: call.mediaType,
+      status: call.status
+    }));
+  return { calls };
 });
 
 app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
@@ -969,6 +1117,13 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
       callerName: call.callerName,
       mediaType: call.mediaType
     });
+    if ((connectedSockets.get(callee.userId)?.size ?? 0) === 0) {
+      await sendPushToUser(callee.userId, {
+        type: "call.invite",
+        callId: call.callId,
+        conversationId: call.conversationId
+      });
+    }
     return reply.code(201).send({
       callId: call.callId,
       roomUrl: process.env.LIVEKIT_URL,
