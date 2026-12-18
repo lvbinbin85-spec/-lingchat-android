@@ -1093,13 +1093,15 @@ jobs:
           done
           curl --fail --silent http://127.0.0.1:8086/healthz > /dev/null
 
+          sender_device_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+          recipient_device_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
           sender=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8086/v1/auth/register \
             -H "Content-Type: application/json" \
-            -d '{"identifier":"fcm-sender@example.test","displayName":"CI 推送发送者","password":"fcm-sender-password-123"}')
+            -d "{\"identifier\":\"fcm-sender@example.test\",\"displayName\":\"CI 推送发送者\",\"password\":\"fcm-sender-password-123\",\"deviceId\":\"$sender_device_id\"}")
           sender_token=$(printf '%s' "$sender" | jq -r '.accessToken')
           recipient=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8086/v1/auth/register \
             -H "Content-Type: application/json" \
-            -d '{"identifier":"fcm-recipient@example.test","displayName":"CI 推送接收者","password":"fcm-recipient-password-123"}')
+            -d "{\"identifier\":\"fcm-recipient@example.test\",\"displayName\":\"CI 推送接收者\",\"password\":\"fcm-recipient-password-123\",\"deviceId\":\"$recipient_device_id\"}")
           recipient_token=$(printf '%s' "$recipient" | jq -r '.accessToken')
           recipient_id=$(printf '%s' "$recipient" | jq -r '.user.id')
 
@@ -1121,7 +1123,7 @@ jobs:
             if [ "$token" = "$sender_device" ]; then auth_token="$sender_token"; else auth_token="$recipient_token"; fi
             curl --fail --silent --show-error -X POST http://127.0.0.1:8086/v1/push/devices \
               -H "Authorization: Bearer $auth_token" -H "Content-Type: application/json" \
-              -d "$(jq -nc --arg token "$token" '{token:$token,platform:"ANDROID"}')" > /dev/null
+              -d "$(if [ "$token" = "$sender_device" ]; then jq -nc --arg token "$token" --arg deviceId "$sender_device_id" '{token:$token,platform:"ANDROID",deviceId:$deviceId}'; else jq -nc --arg token "$token" --arg deviceId "$recipient_device_id" '{token:$token,platform:"ANDROID",deviceId:$deviceId}'; fi)" > /dev/null
           done
 
           printf -v text_content '通知预览第一行\n第二行'
