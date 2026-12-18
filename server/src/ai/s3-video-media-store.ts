@@ -83,7 +83,7 @@ export class S3VideoMediaStore {
     return key;
   }
 
-  async extractAndPersistLastFrame(input: { videoObjectKey: string; userId: string; projectId: string; segmentId: string; sequence: number }): Promise<string> {
+  async extractAndPersistLastFrame(input: { videoObjectKey: string; userId: string; projectId: string; segmentId: string; sequence: number; signal?: AbortSignal }): Promise<string> {
     const expectedPrefix = this.outputPrefix(input.userId, input.projectId, input.sequence);
     if (input.videoObjectKey !== expectedPrefix + "video.mp4") throw new Error("Video object key does not match its owner and segment.");
     const object = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: input.videoObjectKey }), input.signal ? { abortSignal: input.signal } : undefined);
