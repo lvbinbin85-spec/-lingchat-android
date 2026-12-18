@@ -64,7 +64,32 @@ async function processOne(): Promise<boolean> {
     attemptCount: segment.attemptCount,
     previousLastFrameObjectKey: segment.firstFrameObjectKey
   };
-  const result = await provider.generate(input);
+  // Real video providers can take several minutes. Keep the 15-minute
+  // database lease alive while generation is in progress so another worker
+  // cannot reclaim the same segment and race its result.
+  let heartbeatInFlight = false;
+  const heartbeat = setInterval(async () => {
+    if (heartbeatInFlight) return;
+    heartbeatInFlight = true;
+    try {
+      await requestJson(
+        "/internal/ai/video/segments/" + encodeURIComponent(segment.id) + "/heartbeat",
+        {},
+        segment.leaseToken
+      );
+    } catch (error) {
+      console.error("[video-worker] lease heartbeat failed for segment", segment.id, error instanceof Error ? error.message : error);
+    } finally {
+      heartbeatInFlight = false;
+    }
+  }, 4 * 60 * 1000);
+
+  let result;
+  try {
+    result = await provider.generate(input);
+  } finally {
+    clearInterval(heartbeat);
+  }
   await requestJson(
     "/internal/ai/video/segments/" + encodeURIComponent(segment.id) + "/result",
     result,
