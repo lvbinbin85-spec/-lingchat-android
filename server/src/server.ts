@@ -8,7 +8,7 @@ import bcrypt from "bcryptjs";
 import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AccessToken } from "livekit-server-sdk";
@@ -1696,7 +1696,7 @@ app.post("/internal/ai/video/segments/:segmentId/result", async (request, reply)
   }
   const expectedDigest = createHmac("sha256", expected).update("xiaxiaoji-video-worker").digest();
   const suppliedDigest = createHmac("sha256", supplied).update("xiaxiaoji-video-worker").digest();
-  if (!expectedDigest.equals(suppliedDigest)) return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+  if (!timingSafeEqual(expectedDigest, suppliedDigest)) return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
 
   const parsed = videoSegmentResultSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_SEGMENT_RESULT" });
@@ -1766,7 +1766,7 @@ app.post("/internal/ai/video/segments/claim", async (request, reply) => {
   }
   const expectedDigest = createHmac("sha256", expected).update("xiaxiaoji-video-worker").digest();
   const suppliedDigest = createHmac("sha256", supplied).update("xiaxiaoji-video-worker").digest();
-  if (!expectedDigest.equals(suppliedDigest)) return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+  if (!timingSafeEqual(expectedDigest, suppliedDigest)) return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
 
   const claimed = await prisma.$transaction(async (tx) => {
     const rows = await tx.$queryRaw<Array<{ id: string; projectId: string; previousLastFrameObjectKey: string | null }>>`
