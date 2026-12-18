@@ -9,7 +9,7 @@ import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
 import { createHash, createHmac } from "node:crypto";
-import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AccessToken } from "livekit-server-sdk";
 import { buildVideoSegmentPlan } from "./ai/video-project-planning.js";
@@ -1667,6 +1667,106 @@ app.post("/v1/ai/video/projects/:projectId/scenes", async (request, reply) => {
   if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
   const scene = await prisma.videoSceneReference.create({ data: { projectId, ...parsed.data } });
   return reply.code(201).send({ scene });
+});
+
+
+const videoReferenceImageSchema = z.object({
+  contentType: z.enum(["image/jpeg", "image/png", "image/webp"]),
+  size: z.number().int().positive().max(10 * 1024 * 1024)
+});
+const videoReferenceImageAttachSchema = z.object({
+  objectKey: z.string().trim().min(1).max(500)
+});
+
+async function createVideoReferenceImageUpload(
+  kind: "characters" | "scenes",
+  userId: string,
+  projectId: string,
+  referenceId: string,
+  request: FastifyRequest,
+  reply: FastifyReply
+) {
+  const parsed = videoReferenceImageSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_REFERENCE_IMAGE", message: "参考图仅支持 JPG、PNG、WebP，且不能超过 10MB。" });
+  const project = await prisma.videoProject.findFirst({ where: { id: projectId, userId }, select: { id: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  const reference = kind === "characters"
+    ? await prisma.videoCharacterReference.findFirst({ where: { id: referenceId, projectId }, select: { id: true } })
+    : await prisma.videoSceneReference.findFirst({ where: { id: referenceId, projectId }, select: { id: true } });
+  if (!reference) return reply.code(404).send({ error: "VIDEO_REFERENCE_NOT_FOUND" });
+  const storage = getStorageClient();
+  const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+  if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "参考图存储尚未配置。" });
+  const extension = parsed.data.contentType === "image/jpeg" ? "jpg" : parsed.data.contentType === "image/png" ? "png" : "webp";
+  const key = "users/" + userId + "/video-projects/" + projectId + "/references/" + kind + "/" + referenceId + "/" + crypto.randomUUID() + "." + extension;
+  const uploadUrl = await getSignedUrl(storage, new PutObjectCommand({
+    Bucket: bucket, Key: key, ContentType: parsed.data.contentType, ContentLength: parsed.data.size
+  }), { expiresIn: 300 });
+  return { uploadUrl, objectKey: key, contentType: parsed.data.contentType, expiresIn: 300 };
+}
+
+async function attachVideoReferenceImage(
+  kind: "characters" | "scenes",
+  userId: string,
+  projectId: string,
+  referenceId: string,
+  request: FastifyRequest,
+  reply: FastifyReply
+) {
+  const parsed = videoReferenceImageAttachSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_REFERENCE_IMAGE", message: "参考图文件标识不正确。" });
+  const project = await prisma.videoProject.findFirst({ where: { id: projectId, userId }, select: { id: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  const prefix = "users/" + userId + "/video-projects/" + projectId + "/references/" + kind + "/" + referenceId + "/";
+  if (!parsed.data.objectKey.startsWith(prefix) || parsed.data.objectKey.includes("..")) {
+    return reply.code(400).send({ error: "INVALID_REFERENCE_IMAGE_KEY" });
+  }
+  const reference = kind === "characters"
+    ? await prisma.videoCharacterReference.findFirst({ where: { id: referenceId, projectId }, select: { id: true } })
+    : await prisma.videoSceneReference.findFirst({ where: { id: referenceId, projectId }, select: { id: true } });
+  if (!reference) return reply.code(404).send({ error: "VIDEO_REFERENCE_NOT_FOUND" });
+  const storage = getStorageClient();
+  const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+  if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED" });
+  try {
+    const object = await storage.send(new HeadObjectCommand({ Bucket: bucket, Key: parsed.data.objectKey }));
+    if (!object.ContentType || !["image/jpeg", "image/png", "image/webp"].includes(object.ContentType) ||
+        object.ContentLength == null || object.ContentLength < 1 || object.ContentLength > 10 * 1024 * 1024) {
+      return reply.code(400).send({ error: "INVALID_REFERENCE_IMAGE_OBJECT", message: "上传文件类型或大小不符合要求。" });
+    }
+    const updated = kind === "characters"
+      ? await prisma.videoCharacterReference.update({ where: { id: referenceId }, data: { imageObjectKey: parsed.data.objectKey } })
+      : await prisma.videoSceneReference.update({ where: { id: referenceId }, data: { imageObjectKey: parsed.data.objectKey } });
+    return { reference: updated };
+  } catch (error) {
+    request.log.warn({ errorName: error instanceof Error ? error.name : "UnknownError" }, "Video reference image verification failed");
+    return reply.code(400).send({ error: "REFERENCE_IMAGE_NOT_UPLOADED", message: "尚未检测到上传完成的参考图，请重新上传。" });
+  }
+}
+
+app.post("/v1/ai/video/projects/:projectId/characters/:referenceId/image-upload-url", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const params = request.params as { projectId: string; referenceId: string };
+  return createVideoReferenceImageUpload("characters", userId, params.projectId, params.referenceId, request, reply);
+});
+app.post("/v1/ai/video/projects/:projectId/characters/:referenceId/image", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const params = request.params as { projectId: string; referenceId: string };
+  return attachVideoReferenceImage("characters", userId, params.projectId, params.referenceId, request, reply);
+});
+app.post("/v1/ai/video/projects/:projectId/scenes/:referenceId/image-upload-url", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const params = request.params as { projectId: string; referenceId: string };
+  return createVideoReferenceImageUpload("scenes", userId, params.projectId, params.referenceId, request, reply);
+});
+app.post("/v1/ai/video/projects/:projectId/scenes/:referenceId/image", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const params = request.params as { projectId: string; referenceId: string };
+  return attachVideoReferenceImage("scenes", userId, params.projectId, params.referenceId, request, reply);
 });
 
 const aiImageSchema = z.object({
