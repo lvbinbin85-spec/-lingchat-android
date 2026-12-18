@@ -7,6 +7,7 @@ export type VideoReferenceInput = {
 export type VideoSegmentInput = {
   segmentId: string;
   projectId: string;
+  userId: string;
   sequence: number;
   duration: number;
   prompt: string;
