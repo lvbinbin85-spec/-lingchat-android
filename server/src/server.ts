@@ -1032,7 +1032,7 @@ app.post("/v1/calls/:callId/end", async (request, reply) => {
   return { ok: true };
 });
 
-app.get("/v1/realtime", { websocket: true }, (socket, request) => {
+app.get("/v1/realtime", { websocket: true }, async (socket, request) => {
   const authorization = request.headers.authorization;
   if (!authorization?.startsWith("Bearer ")) {
     socket.close(1008, "Authentication required");
@@ -1040,11 +1040,21 @@ app.get("/v1/realtime", { websocket: true }, (socket, request) => {
   }
 
   try {
-    const payload = app.jwt.verify<{ sub: string; sid?: string }>(authorization.slice(7));
+    const payload = await app.jwt.verify<{ sub: string; sid?: string }>(authorization.slice(7));
     const userId = payload.sub;
     if (!userId) {
       socket.close(1008, "Invalid token");
       return;
+    }
+    if (payload.sid) {
+      const activeSession = await prisma.authSession.findFirst({
+        where: { id: payload.sid, userId, revokedAt: null, expiresAt: { gt: new Date() } },
+        select: { id: true }
+      });
+      if (!activeSession) {
+        socket.close(1008, "Session revoked or expired");
+        return;
+      }
     }
 
     const sockets = connectedSockets.get(userId) ?? new Set();
