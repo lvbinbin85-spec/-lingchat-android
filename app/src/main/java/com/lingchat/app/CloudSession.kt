@@ -235,6 +235,9 @@ internal object CloudSessionVault {
                 // automatically after its rolling 365-day inactivity window.
             } finally {
                 connection?.disconnect()
+                // Serialize local logout with refreshSession(): a refresh already
+                // in flight must not write a fresh session back after sign-out.
+                clearCloudSession(prefs)
             }
         }
     }
