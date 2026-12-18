@@ -61,9 +61,9 @@ export class S3VideoMediaStore {
     return assertHttps(url);
   }
 
-  async persistVideoFromUrl(input: { sourceUrl: string; userId: string; projectId: string; segmentId: string; sequence: number }): Promise<string> {
+  async persistVideoFromUrl(input: { sourceUrl: string; userId: string; projectId: string; segmentId: string; sequence: number; signal?: AbortSignal }): Promise<string> {
     const sourceUrl = assertHttps(input.sourceUrl);
-    const response = await this.fetchImpl(sourceUrl, { signal: AbortSignal.timeout(120_000), redirect: "error" });
+    const response = await this.fetchImpl(sourceUrl, { signal: input.signal ? AbortSignal.any([input.signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000), redirect: "error" });
     if (!response.ok) throw new Error("Provider video download failed with HTTP " + response.status + ".");
     const contentType = (response.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
     if (contentType && contentType !== "video/mp4" && contentType !== "application/octet-stream") {
@@ -75,17 +75,18 @@ export class S3VideoMediaStore {
     if (bytes.length < 1024 || bytes.length > MAX_VIDEO_BYTES) throw new Error("Provider video size is invalid.");
     const prefix = this.outputPrefix(input.userId, input.projectId, input.sequence);
     const key = prefix + "video.mp4";
+    if (input.signal?.aborted) throw input.signal.reason ?? new Error("Aborted");
     await this.client.send(new PutObjectCommand({
       Bucket: this.bucket, Key: key, Body: bytes, ContentType: "video/mp4",
       ContentLength: bytes.length, Metadata: { segmentid: safeSegment(input.segmentId) }
-    }));
+    }), input.signal ? { abortSignal: input.signal } : undefined);
     return key;
   }
 
   async extractAndPersistLastFrame(input: { videoObjectKey: string; userId: string; projectId: string; segmentId: string; sequence: number }): Promise<string> {
     const expectedPrefix = this.outputPrefix(input.userId, input.projectId, input.sequence);
     if (input.videoObjectKey !== expectedPrefix + "video.mp4") throw new Error("Video object key does not match its owner and segment.");
-    const object = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: input.videoObjectKey }));
+    const object = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: input.videoObjectKey }), input.signal ? { abortSignal: input.signal } : undefined);
     if (!object.Body) throw new Error("Stored video object is empty.");
     const bytes = Buffer.from(await object.Body.transformToByteArray());
     if (bytes.length < 1024 || bytes.length > MAX_VIDEO_BYTES) throw new Error("Stored video size is invalid.");
@@ -98,14 +99,15 @@ export class S3VideoMediaStore {
       await execFileAsync("ffmpeg", [
         "-hide_banner", "-loglevel", "error", "-sseof", "-1", "-i", inputPath,
         "-frames:v", "1", "-q:v", "2", "-y", framePath
-      ], { timeout: 60_000, maxBuffer: 2 * 1024 * 1024 });
+      ], { timeout: 60_000, maxBuffer: 2 * 1024 * 1024, ...(input.signal ? { signal: input.signal } : {}) });
       const frame = await readFile(framePath);
       if (frame.length < 100) throw new Error("FFmpeg did not produce a valid last frame.");
       const key = expectedPrefix + "last-frame.jpg";
+      if (input.signal?.aborted) throw input.signal.reason ?? new Error("Aborted");
       await this.client.send(new PutObjectCommand({
         Bucket: this.bucket, Key: key, Body: frame, ContentType: "image/jpeg",
         ContentLength: frame.length, Metadata: { segmentid: safeSegment(input.segmentId) }
-      }));
+      }), input.signal ? { abortSignal: input.signal } : undefined);
       return key;
     } finally {
       await rm(directory, { recursive: true, force: true });
