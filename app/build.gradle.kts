@@ -24,8 +24,8 @@ android {
         applicationId = "com.lingchat.app"
         minSdk = 24
         targetSdk = 37
-        versionCode = 88
-        versionName = "0.9.69"
+        versionCode = 89
+        versionName = "0.9.70"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
