@@ -12,7 +12,8 @@
     "db:migrate": "prisma migrate deploy",
     "test": "tsx --test src/novels/wikisource-adapter.test.ts src/ai/video-project-planning.test.ts src/ai/mock-video-provider.test.ts src/workers/lease-heartbeat.test.ts src/ai/minimax-h3-video-provider.test.ts",
     "catalog:sync:wikisource": "tsx src/scripts/sync-wikisource.ts",
-    "worker:video:mock": "node dist/workers/video-segment-worker.js"
+    "worker:video:mock": "node dist/workers/video-segment-worker.js",
+    "worker:video:minimax-h3": "node dist/workers/minimax-h3-video-worker.js"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.2",
