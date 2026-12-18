@@ -1040,7 +1040,7 @@ app.get("/v1/realtime", { websocket: true }, (socket, request) => {
   }
 
   try {
-    const payload = app.jwt.verify<{ sub: string }>(authorization.slice(7));
+    const payload = app.jwt.verify<{ sub: string; sid?: string }>(authorization.slice(7));
     const userId = payload.sub;
     if (!userId) {
       socket.close(1008, "Invalid token");
