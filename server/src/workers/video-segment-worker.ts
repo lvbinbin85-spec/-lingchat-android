@@ -1,5 +1,5 @@
 import { MockVideoProvider } from "../ai/mock-video-provider.js";
-import type { VideoSegmentInput } from "../ai/video-provider.js";
+import type { VideoSegmentInput, VideoProviderResult } from "../ai/video-provider.js";
 
 type ClaimedSegment = {
   id: string;
@@ -84,7 +84,7 @@ async function processOne(): Promise<boolean> {
     }
   }, 4 * 60 * 1000);
 
-  let result;
+  let result: VideoProviderResult;
   try {
     result = await provider.generate(input);
   } finally {
