@@ -1660,7 +1660,7 @@ app.post("/v1/ai/video/projects/:projectId/queue", { config: { rateLimit: { max:
   const queued = await prisma.$transaction(async (tx) => {
     const changed = await tx.videoSegment.updateMany({
       where: { projectId, status: { in: ["PLANNED", "FAILED"] } },
-      data: { status: "QUEUED", failureMessage: null, providerTaskId: null }
+      data: { status: "QUEUED", failureMessage: null, providerTaskId: null, attemptCount: 0, lockedAt: null, leaseExpiresAt: null, nextAttemptAt: new Date() }
     });
     if (changed.count === 0) return 0;
     await tx.videoProject.update({ where: { id: projectId }, data: { status: "QUEUED" } });
@@ -1734,7 +1734,10 @@ app.post("/internal/ai/video/segments/:segmentId/result", async (request, reply)
         status: "COMPLETED",
         videoObjectKey: parsed.data.videoObjectKey,
         lastFrameObjectKey: parsed.data.lastFrameObjectKey,
-        failureMessage: null
+        failureMessage: null,
+        lockedAt: null,
+        leaseExpiresAt: null,
+        nextAttemptAt: null
       }
     });
     const remaining = await prisma.videoSegment.count({
@@ -1747,15 +1750,23 @@ app.post("/internal/ai/video/segments/:segmentId/result", async (request, reply)
     return { segmentId, status: "COMPLETED", remainingSegments: remaining };
   }
 
+  const willRetry = segment.attemptCount < 3;
+  const retryAt = willRetry ? new Date(Date.now() + segment.attemptCount * 30 * 1000) : null;
   await prisma.videoSegment.update({
     where: { id: segmentId },
-    data: { status: "FAILED", failureMessage: parsed.data.failureMessage.slice(0, 1000) }
+    data: {
+      status: willRetry ? "QUEUED" : "FAILED",
+      failureMessage: parsed.data.failureMessage.slice(0, 1000),
+      lockedAt: null,
+      leaseExpiresAt: null,
+      nextAttemptAt: retryAt
+    }
   });
   await prisma.videoProject.update({
     where: { id: segment.projectId },
-    data: { status: "FAILED" }
+    data: { status: willRetry ? "QUEUED" : "FAILED" }
   });
-  return { segmentId, status: "FAILED" };
+  return { segmentId, status: willRetry ? "QUEUED" : "FAILED", willRetry, nextAttemptAt: retryAt };
 });
 
 app.post("/internal/ai/video/segments/claim", async (request, reply) => {
@@ -1769,6 +1780,16 @@ app.post("/internal/ai/video/segments/claim", async (request, reply) => {
   if (!timingSafeEqual(expectedDigest, suppliedDigest)) return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
 
   const claimed = await prisma.$transaction(async (tx) => {
+    const expired = await tx.$queryRaw<Array<{ projectId: string }>>`
+      UPDATE "VideoSegment"
+      SET "status" = 'FAILED', "failureMessage" = '后台工作进程租约超时，已达到最大尝试次数', "lockedAt" = NULL, "leaseExpiresAt" = NULL
+      WHERE "status" = 'PROCESSING' AND "leaseExpiresAt" <= NOW() AND "attemptCount" >= 3
+      RETURNING "projectId"
+    `;
+    const expiredProjectIds = [...new Set(expired.map((item) => item.projectId))];
+    if (expiredProjectIds.length) {
+      await tx.videoProject.updateMany({ where: { id: { in: expiredProjectIds } }, data: { status: "FAILED" } });
+    }
     const rows = await tx.$queryRaw<Array<{ id: string; projectId: string; previousLastFrameObjectKey: string | null }>>`
       SELECT
         segment."id",
@@ -1783,7 +1804,10 @@ app.post("/internal/ai/video/segments/claim", async (request, reply) => {
         ) AS "previousLastFrameObjectKey"
       FROM "VideoSegment" AS segment
       INNER JOIN "VideoProject" AS project ON project."id" = segment."projectId"
-      WHERE segment."status" = 'QUEUED'
+      WHERE (
+          (segment."status" = 'QUEUED' AND (segment."nextAttemptAt" IS NULL OR segment."nextAttemptAt" <= NOW()) AND segment."attemptCount" < 3)
+          OR (segment."status" = 'PROCESSING' AND segment."leaseExpiresAt" IS NOT NULL AND segment."leaseExpiresAt" <= NOW() AND segment."attemptCount" < 3)
+        )
         AND NOT EXISTS (
           SELECT 1
           FROM "VideoSegment" AS earlier
@@ -1799,7 +1823,7 @@ app.post("/internal/ai/video/segments/claim", async (request, reply) => {
     if (!row) return null;
     const updated = await tx.videoSegment.update({
       where: { id: row.id },
-      data: { status: "PROCESSING", failureMessage: null, firstFrameObjectKey: row.previousLastFrameObjectKey },
+      data: { status: "PROCESSING", failureMessage: null, firstFrameObjectKey: row.previousLastFrameObjectKey, attemptCount: { increment: 1 }, lockedAt: new Date(), leaseExpiresAt: new Date(Date.now() + 15 * 60 * 1000), nextAttemptAt: null },
       include: {
         project: {
           include: {
