@@ -1,4 +1,4 @@
 ALTER TABLE "NovelChapter"
-  ADD COLUMN "sourceUrl" TEXT,
-  ADD COLUMN "licenseReference" TEXT,
-  ADD COLUMN "attributionText" TEXT;
+  ADD COLUMN IF NOT EXISTS "sourceUrl" TEXT,
+  ADD COLUMN IF NOT EXISTS "licenseReference" TEXT,
+  ADD COLUMN IF NOT EXISTS "attributionText" TEXT;
