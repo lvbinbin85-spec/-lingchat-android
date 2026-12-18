@@ -2095,13 +2095,13 @@ private fun AssistantScreen(session: CloudSession) {
                 Column(Modifier.fillMaxWidth().background(White).padding(horizontal = 10.dp, vertical = 6.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("时长", color = Sub, fontSize = 11.sp)
-                        listOf(5, 8, 10, 12).forEach { seconds -> FilterChip(selected = videoDuration == seconds, onClick = { videoDuration = seconds }, label = { Text("${seconds}秒", fontSize = 11.sp) }) }
+                        listOf(5, 10, 15, 30, 60, 120).forEach { seconds -> FilterChip(selected = videoDuration == seconds, onClick = { videoDuration = seconds }, label = { Text("${seconds}秒", fontSize = 11.sp) }) }
                         Spacer(Modifier.width(8.dp))
                         Text("比例", color = Sub, fontSize = 11.sp)
                         listOf("16:9", "9:16", "1:1").forEach { ratio -> FilterChip(selected = videoAspectRatio == ratio, onClick = { videoAspectRatio = ratio }, label = { Text(ratio, fontSize = 10.sp) }) }
                     }
                     OutlinedTextField(value = videoImageUrl, onValueChange = { videoImageUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("可选：公开 HTTPS 图片地址，用于图生视频") })
-                    Text(if (videoServiceEnabled) "Agnes Video 2.5 Flash · 720P · 文生视频 / 首帧图生视频" else "视频服务暂不可用，请稍后重试或检查模型权限。", color = Sub, fontSize = 10.sp)
+                    Text(if (videoDuration > 12) "连续剧情项目 · 自动拆分分段 · 当前创建项目规划，不会调用收费模型" else if (videoServiceEnabled) "Agnes Video 2.5 Flash · 720P · 单段短视频" else "短视频服务暂不可用；长视频可先创建分段项目规划。", color = Sub, fontSize = 10.sp)
                 }
             }
             Row(Modifier.fillMaxWidth().background(White).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2154,14 +2154,14 @@ private fun AssistantScreen(session: CloudSession) {
                         }
                     },
                     contentPadding = PaddingValues(horizontal = 15.dp, vertical = 13.dp)
-                ) { Text(if (sending) "处理中…" else if (aiMode == "video") "生成视频" else "发送") }
+                ) { Text(if (sending) "处理中…" else if (aiMode == "video" && videoDuration > 12) "创建项目" else if (aiMode == "video") "生成视频" else "发送") }
             }
         }
     }
     if (showVideoConfirm) AlertDialog(
         onDismissRequest = { showVideoConfirm = false },
-        title = { Text("确认生成 AI 视频") },
-        text = { Text("将调用 Agnes Video 2.5 Flash 生成 ${videoDuration} 秒、${videoAspectRatio}、720P 视频。平台促销、账号额度和计费规则可能变化；提交任务可能消耗额度或产生费用，请以 Agnes 控制台显示为准。") },
+        title = { Text(if (videoDuration > 12) "创建连续剧情视频项目" else "确认生成 AI 短视频") },
+        text = { Text(if (videoDuration > 12) "将创建 ${videoDuration} 秒连续视频项目，并自动拆分为不超过 15 秒的分段，保存项目与分镜计划。此步骤不会调用视频模型，也不会产生模型生成费用。" else "将调用 Agnes Video 2.5 Flash 生成 ${videoDuration} 秒、${videoAspectRatio}、720P 视频。平台促销、账号额度和计费规则可能变化；提交任务可能消耗额度或产生费用，请以 Agnes 控制台显示为准。") },
         confirmButton = {
             TextButton(enabled = !sending, onClick = {
                 showVideoConfirm = false
@@ -2171,52 +2171,64 @@ private fun AssistantScreen(session: CloudSession) {
                 sending = true
                 scope.launch {
                     try {
-                        val payload = JSONObject().put("prompt", prompt).put("duration", videoDuration).put("aspectRatio", videoAspectRatio)
-                        if (videoImageUrl.startsWith("https://")) payload.put("imageUrl", videoImageUrl.trim())
-                        messages = messages + ChatMessage("正在连接视频生成服务…", false, "现在")
-                        val progressIndex = messages.lastIndex
-                        val retryDelays = listOf(30_000L, 60_000L, 120_000L)
-                        var created: JSONObject? = null
-                        for (attempt in 0..retryDelays.size) {
-                            try {
-                                created = cloudRequest("/v1/ai/video", session.accessToken, "POST", payload).getJSONObject("job")
-                                break
-                            } catch (e: Exception) {
-                                val errorText = e.message ?: "视频生成暂时不可用"
-                                val upstreamBusy = errorText.contains("上游 HTTP 503") || errorText.contains("上游 HTTP 502")
-                                if (!upstreamBusy || attempt >= retryDelays.size) throw e
-                                val waitMs = retryDelays[attempt]
-                                val waitSeconds = waitMs / 1000
-                                val waiting = ChatMessage("视频服务当前繁忙，${waitSeconds}秒后自动重试（${attempt + 1}/3）…", false, "现在")
-                                messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = waiting }
-                                delay(waitMs)
+                        if (videoDuration > 12) {
+                            val payload = JSONObject()
+                                .put("title", prompt.take(80))
+                                .put("prompt", prompt)
+                                .put("targetDuration", videoDuration)
+                                .put("aspectRatio", videoAspectRatio)
+                                .put("style", "")
+                            val project = cloudRequest("/v1/ai/video/projects", session.accessToken, "POST", payload).getJSONObject("project")
+                            val segmentCount = project.optJSONArray("segments")?.length() ?: 0
+                            messages = messages + ChatMessage("连续视频项目已创建：${videoDuration} 秒，已规划 ${segmentCount} 个片段。当前已保存项目和分段计划；人物/场景参考、模型逐段生成及自动合成将在后续阶段接入。本次没有调用视频模型。项目编号：${project.optString("id")}", false, "现在")
+                        } else {
+                            val payload = JSONObject().put("prompt", prompt).put("duration", videoDuration).put("aspectRatio", videoAspectRatio)
+                            if (videoImageUrl.startsWith("https://")) payload.put("imageUrl", videoImageUrl.trim())
+                            messages = messages + ChatMessage("正在连接视频生成服务…", false, "现在")
+                            val progressIndex = messages.lastIndex
+                            val retryDelays = listOf(30_000L, 60_000L, 120_000L)
+                            var created: JSONObject? = null
+                            for (attempt in 0..retryDelays.size) {
+                                try {
+                                    created = cloudRequest("/v1/ai/video", session.accessToken, "POST", payload).getJSONObject("job")
+                                    break
+                                } catch (e: Exception) {
+                                    val errorText = e.message ?: "视频生成暂时不可用"
+                                    val upstreamBusy = errorText.contains("上游 HTTP 503") || errorText.contains("上游 HTTP 502")
+                                    if (!upstreamBusy || attempt >= retryDelays.size) throw e
+                                    val waitMs = retryDelays[attempt]
+                                    val waitSeconds = waitMs / 1000
+                                    val waiting = ChatMessage("视频服务当前繁忙，${waitSeconds}秒后自动重试（${attempt + 1}/3）…", false, "现在")
+                                    messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = waiting }
+                                    delay(waitMs)
+                                }
                             }
+                            val createdJob = created ?: throw IllegalStateException("视频服务暂时繁忙，请稍后再试。")
+                            val jobId = createdJob.getString("id")
+                            messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = ChatMessage("视频任务已提交，正在排队生成…", false, "现在") }
+                            var finished = false
+                            for (attempt in 0 until 180) {
+                                delay(5000)
+                                val polled = cloudRequest("/v1/ai/video/$jobId", session.accessToken).getJSONObject("job")
+                                val status = polled.optString("status")
+                                if (status == "DONE") {
+                                    val key = polled.optString("key")
+                                    val completed = ChatMessage("视频已生成，点击播放。", false, "现在", null, "FILE", key)
+                                    messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = completed }
+                                    finished = true
+                                    break
+                                }
+                                if (status == "FAIL") {
+                                    val failed = ChatMessage("视频生成失败：" + polled.optString("failureMessage", "请调整提示词后重试"), false, "现在")
+                                    messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = failed }
+                                    finished = true
+                                    break
+                                }
+                                val progress = ChatMessage(if (status == "WAIT") "视频任务排队中…" else "视频正在生成，请稍候…", false, "现在")
+                                messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = progress }
+                            }
+                            if (!finished) messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = ChatMessage("生成任务仍在云端运行，可稍后重新进入查看任务状态。", false, "现在") }
                         }
-                        val createdJob = created ?: throw IllegalStateException("视频服务暂时繁忙，请稍后再试。")
-                        val jobId = createdJob.getString("id")
-                        messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = ChatMessage("视频任务已提交，正在排队生成…", false, "现在") }
-                        var finished = false
-                        for (attempt in 0 until 180) {
-                            delay(5000)
-                            val polled = cloudRequest("/v1/ai/video/$jobId", session.accessToken).getJSONObject("job")
-                            val status = polled.optString("status")
-                            if (status == "DONE") {
-                                val key = polled.optString("key")
-                                val completed = ChatMessage("视频已生成，点击播放。", false, "现在", null, "FILE", key)
-                                messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = completed }
-                                finished = true
-                                break
-                            }
-                            if (status == "FAIL") {
-                                val failed = ChatMessage("视频生成失败：" + polled.optString("failureMessage", "请调整提示词后重试"), false, "现在")
-                                messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = failed }
-                                finished = true
-                                break
-                            }
-                            val progress = ChatMessage(if (status == "WAIT") "视频任务排队中…" else "视频正在生成，请稍候…", false, "现在")
-                            messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = progress }
-                        }
-                        if (!finished) messages = messages.toMutableList().also { if (progressIndex in it.indices) it[progressIndex] = ChatMessage("生成任务仍在云端运行，可稍后重新进入查看任务状态。", false, "现在") }
                     } catch (e: Exception) {
                         aiError = e.message ?: "视频生成暂时不可用"
                         messages = messages + ChatMessage("视频任务未能提交：" + aiError, false, "现在")
