@@ -5,6 +5,7 @@ on:
     branches:
       - feature/three-person-cloudflare-sfu
       - feature/one-to-one-only
+      - integration/0.9.70-release-candidate
       - fix/push-device-status-verification
     paths:
       - "server/**"
