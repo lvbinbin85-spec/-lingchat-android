@@ -73,6 +73,11 @@ function readFirebaseServiceAccount(): FirebaseServiceAccount | null {
   try {
     const value = JSON.parse(raw) as Partial<FirebaseServiceAccount>;
     if (!value.project_id || !value.client_email || !value.private_key) return null;
+    const expectedProjectId = process.env.FIREBASE_ANDROID_PROJECT_ID;
+    if (expectedProjectId && expectedProjectId !== value.project_id) {
+      app.log.error("Firebase service account project does not match FIREBASE_ANDROID_PROJECT_ID");
+      return null;
+    }
     return value as FirebaseServiceAccount;
   } catch {
     app.log.error("FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON");
