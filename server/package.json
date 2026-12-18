@@ -10,7 +10,7 @@
     "start": "node dist/server.js",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
-    "test": "tsx --test src/novels/wikisource-adapter.test.ts",
+    "test": "tsx --test src/novels/wikisource-adapter.test.ts src/ai/video-project-planning.test.ts",
     "catalog:sync:wikisource": "tsx src/scripts/sync-wikisource.ts"
   },
   "dependencies": {
