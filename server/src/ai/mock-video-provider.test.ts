@@ -12,6 +12,10 @@ test("mock provider deterministically reports a non-generative failure without c
     prompt: "测试镜头",
     continuityPrompt: "保持角色一致",
     attemptCount: 1,
+    aspectRatio: "16:9",
+    style: "cinematic",
+    characters: [{ name: "主角", description: "黑发角色", imageObjectKey: "users/test/character.png" }],
+    scenes: [{ name: "庭院", description: "夜间庭院", imageObjectKey: "users/test/scene.png" }],
     previousLastFrameObjectKey: null
   });
   assert.equal(provider.name, "mock-no-charge");
