@@ -144,9 +144,38 @@ jobs:
           echo "THIRD_ID=$third_id" >> "$GITHUB_ENV"
           echo "GROUP_ID=$group_id" >> "$GITHUB_ENV"
       - name: Smoke test multi-device sessions, refresh rotation and push binding
+        env:
+          JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
         run: |
           set -euo pipefail
           device_one="11111111-1111-4111-8111-111111111111"
+          # Exercise pre-0.9.70 signed JWTs, which did not include a jti claim.
+          legacy_account=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"legacy-no-jti@example.test","displayName":"旧令牌升级测试","password":"legacy-session-password"}')
+          legacy_user_id=$(printf '%s' "$legacy_account" | jq -r '.user.id')
+          legacy_device_id="33333333-3333-4333-8333-333333333333"
+          legacy_token=$(node - "$legacy_user_id" <<'NODE'
+          const crypto = require("node:crypto");
+          const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+          const now = Math.floor(Date.now() / 1000);
+          const header = encode({ alg: "HS256", typ: "JWT" });
+          const payload = encode({ sub: process.argv[2], iat: now, exp: now + 3600 });
+          const unsigned = header + "." + payload;
+          const signature = crypto.createHmac("sha256", process.env.JWT_SECRET).update(unsigned).digest("base64url");
+          process.stdout.write(unsigned + "." + signature);
+          NODE
+          )
+          legacy_upgrade=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/session/upgrade \
+            -H "Authorization: Bearer $legacy_token" -H "Content-Type: application/json" \
+            -d "{\"deviceId\":\"$legacy_device_id\"}")
+          test "$(printf '%s' "$legacy_upgrade" | jq -r '.deviceId')" = "$legacy_device_id"
+          test -n "$(printf '%s' "$legacy_upgrade" | jq -r '.refreshToken')"
+          legacy_replay_status=$(curl --silent --output /tmp/legacy-upgrade-replay.json --write-out "%{http_code}" \
+            -X POST http://127.0.0.1:8080/v1/auth/session/upgrade -H "Authorization: Bearer $legacy_token" \
+            -H "Content-Type: application/json" -d '{"deviceId":"44444444-4444-4444-8444-444444444444"}')
+          test "$legacy_replay_status" = "401"
+
           device_two="22222222-2222-4222-8222-222222222222"
           account=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
             -H "Content-Type: application/json" \
