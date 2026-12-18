@@ -8,7 +8,7 @@ import bcrypt from "bcryptjs";
 import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AccessToken } from "livekit-server-sdk";
@@ -35,6 +35,7 @@ const prismaAdapter = new PrismaPg({
 const prisma = new PrismaClient({ adapter: prismaAdapter });
 const app = Fastify({ logger: true, bodyLimit: 1024 * 1024 });
 const connectedSockets = new Map<string, Set<{ send: (data: string) => void; readyState: number }>>();
+const socketSessionIds = new WeakMap<object, string>();
 type ActiveRtcCall = {
   callId: string;
   conversationId: string;
@@ -109,12 +110,30 @@ const identifierSchema = z.string().trim().min(3).max(190);
 const registerSchema = z.object({
   identifier: identifierSchema,
   displayName: z.string().trim().min(1).max(32),
-  password: z.string().min(8).max(128)
+  password: z.string().min(8).max(128),
+  deviceId: z.string().uuid().optional()
 });
 const loginSchema = z.object({
   identifier: identifierSchema,
-  password: z.string().min(1).max(128)
+  password: z.string().min(1).max(128),
+  deviceId: z.string().uuid().optional()
 });
+const authDeviceSchema = z.string().uuid();
+const refreshSessionSchema = z.object({
+  sessionId: z.string().cuid(),
+  deviceId: authDeviceSchema,
+  refreshToken: z.string().min(32).max(512)
+});
+const logoutSessionSchema = refreshSessionSchema.extend({
+  fcmToken: z.string().trim().min(20).max(4096).nullable().optional()
+});
+const upgradeSessionSchema = z.object({ deviceId: authDeviceSchema });
+const pushDeviceSchema = z.object({
+  token: z.string().trim().min(20).max(4096),
+  platform: z.enum(["ANDROID"]).default("ANDROID"),
+  deviceId: z.string().uuid().optional()
+});
+const AUTH_SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 const messageSchema = z.object({
   conversationId: z.string().cuid(),
   content: z.string().trim().min(1).max(10000)
@@ -145,6 +164,71 @@ function normalizeIdentifier(value: string): string {
   return value.trim().toLowerCase();
 }
 
+function hashRefreshToken(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+async function issueAuthSession(userId: string, deviceId: string, legacyJtiHash?: string) {
+  const refreshToken = randomBytes(48).toString("base64url");
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + AUTH_SESSION_TTL_MS);
+  const refreshTokenHash = hashRefreshToken(refreshToken);
+  let session: { id: string };
+
+  if (legacyJtiHash) {
+    const binding = await prisma.authSession.findUnique({
+      where: { legacyJtiHash },
+      select: { id: true, userId: true, deviceId: true, revokedAt: true }
+    });
+    if (binding) {
+      if (binding.userId !== userId || binding.deviceId !== deviceId || binding.revokedAt) {
+        throw new Error("LEGACY_SESSION_ALREADY_BOUND");
+      }
+      session = await prisma.authSession.update({
+        where: { id: binding.id },
+        data: { refreshTokenHash, expiresAt, lastUsedAt: now },
+        select: { id: true }
+      });
+    } else {
+      const existing = await prisma.authSession.findUnique({
+        where: { userId_deviceId: { userId, deviceId } },
+        select: { id: true }
+      });
+      if (existing) throw new Error("INSTALLATION_SESSION_ALREADY_EXISTS");
+      session = await prisma.authSession.create({
+        data: { userId, deviceId, refreshTokenHash, legacyJtiHash, expiresAt, lastUsedAt: now },
+        select: { id: true }
+      });
+    }
+  } else {
+    session = await prisma.authSession.upsert({
+      where: { userId_deviceId: { userId, deviceId } },
+      create: { userId, deviceId, refreshTokenHash, expiresAt, lastUsedAt: now },
+      update: {
+        id: "c" + randomBytes(12).toString("hex"),
+        refreshTokenHash,
+        legacyJtiHash: null,
+        expiresAt,
+        lastUsedAt: now,
+        revokedAt: null
+      },
+      select: { id: true }
+    });
+  }
+
+  const accessToken = app.jwt.sign(
+    { sub: userId, sid: session.id, jti: randomUUID() },
+    { expiresIn: "30d" }
+  );
+  return {
+    accessToken,
+    refreshToken,
+    sessionId: session.id,
+    deviceId,
+    refreshExpiresAt: expiresAt.toISOString()
+  };
+}
+
 async function authenticate(request: FastifyRequest, reply: FastifyReply): Promise<string | null> {
   const authorization = request.headers.authorization;
   if (!authorization?.startsWith("Bearer ")) {
@@ -152,11 +236,18 @@ async function authenticate(request: FastifyRequest, reply: FastifyReply): Promi
     return null;
   }
   try {
-    const payload = await app.jwt.verify<{ sub: string }>(authorization.slice(7));
+    const payload = await app.jwt.verify<{ sub: string; sid?: string }>(authorization.slice(7));
     if (!payload.sub) throw new Error("Missing subject");
+    if (payload.sid) {
+      const activeSession = await prisma.authSession.findFirst({
+        where: { id: payload.sid, userId: payload.sub, revokedAt: null, expiresAt: { gt: new Date() } },
+        select: { id: true }
+      });
+      if (!activeSession) throw new Error("Session revoked or expired");
+    }
     return payload.sub;
   } catch {
-    await reply.code(401).send({ error: "INVALID_TOKEN", message: "登录状态已失效，请重新登录。" });
+    await reply.code(401).send({ error: "INVALID_TOKEN", message: "登录状态已失效，请自动恢复登录或重新验证账号。" });
     return null;
   }
 }
@@ -218,17 +309,15 @@ app.post("/v1/auth/register", {
   config: { rateLimit: { max: 5, timeWindow: "1 minute" } }
 }, async (request, reply) => {
   const parsed = registerSchema.safeParse(request.body);
-  if (!parsed.success) {
-    return reply.code(400).send({ error: "INVALID_INPUT", details: parsed.error.issues });
-  }
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", details: parsed.error.issues });
   const identifier = normalizeIdentifier(parsed.data.identifier);
   const passwordHash = await bcrypt.hash(parsed.data.password, 12);
   try {
     const user = await prisma.user.create({
       data: { identifier, displayName: parsed.data.displayName, passwordHash }
     });
-    const accessToken = app.jwt.sign({ sub: user.id }, { expiresIn: "7d" });
-    return reply.code(201).send({ accessToken, tokenType: "Bearer", user: publicUser(user) });
+    const authSession = await issueAuthSession(user.id, parsed.data.deviceId ?? randomUUID());
+    return reply.code(201).send({ ...authSession, tokenType: "Bearer", user: publicUser(user) });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       return reply.code(409).send({ error: "IDENTIFIER_TAKEN", message: "该手机号或邮箱已注册。" });
@@ -241,17 +330,173 @@ app.post("/v1/auth/login", {
   config: { rateLimit: { max: 10, timeWindow: "1 minute" } }
 }, async (request, reply) => {
   const parsed = loginSchema.safeParse(request.body);
-  if (!parsed.success) {
-    return reply.code(400).send({ error: "INVALID_INPUT", details: parsed.error.flatten() });
-  }
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", details: parsed.error.flatten() });
   const user = await prisma.user.findUnique({
     where: { identifier: normalizeIdentifier(parsed.data.identifier) }
   });
   if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
     return reply.code(401).send({ error: "INVALID_CREDENTIALS", message: "账号或密码不正确。" });
   }
-  const accessToken = app.jwt.sign({ sub: user.id }, { expiresIn: "7d" });
-  return { accessToken, tokenType: "Bearer", user: publicUser(user) };
+  const authSession = await issueAuthSession(user.id, parsed.data.deviceId ?? randomUUID());
+  return { ...authSession, tokenType: "Bearer", user: publicUser(user) };
+});
+
+app.post("/v1/auth/session/upgrade", {
+  config: { rateLimit: { max: 100, timeWindow: "1 minute" } }
+}, async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = upgradeSessionSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_DEVICE_ID" });
+  const bearer = (request.headers.authorization ?? "").slice(7);
+  try {
+    const payload = await app.jwt.verify<{ sub: string; sid?: string; jti?: string }>(bearer);
+    if (payload.sub !== userId || payload.sid) {
+      return reply.code(401).send({ error: "LEGACY_SESSION_UPGRADE_NOT_ALLOWED" });
+    }
+    // Earlier 0.9.57 JWTs did not carry a jti. Hash the signed token itself
+    // as a stable one-time legacy binding in that case.
+    const legacyIdentifier = payload.jti ?? hashRefreshToken(bearer);
+    const authSession = await issueAuthSession(userId, parsed.data.deviceId, hashRefreshToken(legacyIdentifier));
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) return reply.code(404).send({ error: "USER_NOT_FOUND" });
+    return { ...authSession, tokenType: "Bearer", user: publicUser(user) };
+  } catch (error) {
+    if (error instanceof Error && (error.message === "LEGACY_SESSION_ALREADY_BOUND" || error.message === "INSTALLATION_SESSION_ALREADY_EXISTS")) {
+      return reply.code(401).send({ error: "LEGACY_SESSION_ALREADY_BOUND", message: "旧设备凭据已绑定，请重新验证账号。" });
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      return reply.code(409).send({ error: "LEGACY_SESSION_UPGRADE_RACE" });
+    }
+    return reply.code(401).send({ error: "INVALID_LEGACY_SESSION" });
+  }
+});
+
+app.post("/v1/auth/refresh", {
+  config: { rateLimit: { max: 200, timeWindow: "1 minute" } }
+}, async (request, reply) => {
+  const parsed = refreshSessionSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_REFRESH_REQUEST" });
+  const now = new Date();
+  const previousHash = hashRefreshToken(parsed.data.refreshToken);
+  const existing = await prisma.authSession.findFirst({
+    where: {
+      id: parsed.data.sessionId,
+      deviceId: parsed.data.deviceId,
+      refreshTokenHash: previousHash,
+      revokedAt: null,
+      expiresAt: { gt: now }
+    },
+    select: { id: true, userId: true }
+  });
+  if (!existing) return reply.code(401).send({ error: "REFRESH_SESSION_INVALID", message: "设备登录凭据已失效，请重新验证账号。" });
+  const nextRefreshToken = randomBytes(48).toString("base64url");
+  const nextExpiresAt = new Date(now.getTime() + AUTH_SESSION_TTL_MS);
+  const rotated = await prisma.authSession.updateMany({
+    where: { id: existing.id, deviceId: parsed.data.deviceId, refreshTokenHash: previousHash, revokedAt: null, expiresAt: { gt: now } },
+    data: { refreshTokenHash: hashRefreshToken(nextRefreshToken), expiresAt: nextExpiresAt, lastUsedAt: now }
+  });
+  if (rotated.count !== 1) return reply.code(409).send({ error: "REFRESH_ALREADY_ROTATED", message: "设备登录状态已更新，请自动同步。" });
+  const user = await prisma.user.findUnique({ where: { id: existing.userId } });
+  if (!user) return reply.code(404).send({ error: "USER_NOT_FOUND" });
+  const accessToken = app.jwt.sign({ sub: user.id, sid: existing.id, jti: randomUUID() }, { expiresIn: "30d" });
+  return { accessToken, refreshToken: nextRefreshToken, sessionId: existing.id, deviceId: parsed.data.deviceId, refreshExpiresAt: nextExpiresAt.toISOString(), tokenType: "Bearer", user: publicUser(user) };
+});
+
+app.post("/v1/auth/logout", async (request, reply) => {
+  const parsed = logoutSessionSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_LOGOUT_REQUEST" });
+  const session = await prisma.authSession.findFirst({
+    where: { id: parsed.data.sessionId, deviceId: parsed.data.deviceId, refreshTokenHash: hashRefreshToken(parsed.data.refreshToken), revokedAt: null },
+    select: { id: true, userId: true, deviceId: true }
+  });
+  if (session) {
+    await prisma.$transaction([
+      prisma.authSession.update({ where: { id: session.id }, data: { revokedAt: new Date() } }),
+      prisma.pushDevice.deleteMany({ where: { userId: session.userId, deviceId: session.deviceId, ...(parsed.data.fcmToken ? { token: parsed.data.fcmToken } : {}) } })
+    ]);
+    const sockets = connectedSockets.get(session.userId);
+    for (const activeSocket of sockets ?? []) {
+      if (socketSessionIds.get(activeSocket as object) === session.id) {
+        (activeSocket as unknown as { close?: (code?: number, reason?: string) => void }).close?.(1008, "This installation signed out");
+      }
+    }
+  }
+  return reply.code(204).send();
+});
+
+app.post("/v1/push/devices", { config: { rateLimit: { max: 200, timeWindow: "1 minute" } } }, async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = pushDeviceSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_PUSH_DEVICE" });
+  let claims: { sub: string; sid?: string };
+  try {
+    claims = await app.jwt.verify<{ sub: string; sid?: string }>((request.headers.authorization ?? "").slice(7));
+  } catch {
+    return reply.code(401).send({ error: "INVALID_DEVICE_SESSION" });
+  }
+  if (claims.sub !== userId) return reply.code(401).send({ error: "INVALID_DEVICE_SESSION" });
+  if (claims.sid) {
+    if (!parsed.data.deviceId) return reply.code(400).send({ error: "DEVICE_ID_REQUIRED" });
+    const owner = await prisma.authSession.findFirst({
+      where: { id: claims.sid, userId, deviceId: parsed.data.deviceId, revokedAt: null, expiresAt: { gt: new Date() } },
+      select: { id: true }
+    });
+    if (!owner) return reply.code(403).send({ error: "DEVICE_SESSION_MISMATCH" });
+    try {
+      await prisma.$transaction(async (tx) => {
+        const existingToken = await tx.pushDevice.findUnique({ where: { token: parsed.data.token }, select: { userId: true, deviceId: true } });
+        if (existingToken?.deviceId && existingToken.deviceId !== parsed.data.deviceId) throw new Error("PUSH_TOKEN_BOUND_TO_OTHER_INSTALLATION");
+        await tx.pushDevice.deleteMany({ where: { deviceId: parsed.data.deviceId, token: { not: parsed.data.token } } });
+        await tx.pushDevice.upsert({
+          where: { token: parsed.data.token },
+          create: { userId, deviceId: parsed.data.deviceId, token: parsed.data.token, platform: parsed.data.platform },
+          update: { userId, deviceId: parsed.data.deviceId, platform: parsed.data.platform, lastSeenAt: new Date() }
+        });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Error && error.message === "PUSH_TOKEN_BOUND_TO_OTHER_INSTALLATION") return reply.code(409).send({ error: "PUSH_TOKEN_BOUND_TO_OTHER_INSTALLATION" });
+      if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === "P2002" || error.code === "P2034")) return reply.code(409).send({ error: "PUSH_DEVICE_REGISTRATION_CONFLICT" });
+      throw error;
+    }
+  } else {
+    if (parsed.data.deviceId) return reply.code(401).send({ error: "DEVICE_SESSION_REQUIRED" });
+    await prisma.pushDevice.upsert({
+      where: { token: parsed.data.token },
+      create: { userId, token: parsed.data.token, platform: parsed.data.platform },
+      update: { userId, platform: parsed.data.platform, lastSeenAt: new Date() }
+    });
+  }
+  return reply.code(204).send();
+});
+
+app.get("/v1/push/devices/status", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  return { deviceCount: await prisma.pushDevice.count({ where: { userId } }) };
+});
+
+app.post("/v1/push/devices/verify", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = pushDeviceSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_PUSH_DEVICE" });
+  const [device, deviceCount] = await Promise.all([
+    prisma.pushDevice.findUnique({ where: { token: parsed.data.token }, select: { userId: true, lastSeenAt: true } }),
+    prisma.pushDevice.count({ where: { userId } })
+  ]);
+  const currentDeviceRegistered = device?.userId === userId;
+  return { currentDeviceRegistered, deviceCount, lastSeenAt: currentDeviceRegistered ? device?.lastSeenAt?.toISOString() ?? null : null };
+});
+
+app.delete("/v1/push/devices", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = z.object({ token: z.string().trim().min(20).max(4096) }).safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_PUSH_DEVICE" });
+  await prisma.pushDevice.deleteMany({ where: { userId, token: parsed.data.token } });
+  return reply.code(204).send();
 });
 
 app.get("/v1/me", async (request, reply) => {
@@ -804,6 +1049,7 @@ app.get("/v1/realtime", { websocket: true }, (socket, request) => {
 
     const sockets = connectedSockets.get(userId) ?? new Set();
     sockets.add(socket);
+    if (payload.sid) socketSessionIds.set(socket as object, payload.sid);
     connectedSockets.set(userId, sockets);
 
     // Detect half-open mobile connections so stale sockets do not linger in the delivery registry.
