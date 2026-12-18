@@ -60,7 +60,6 @@ jobs:
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
       - name: Verify upgrade preserves a legacy PushDevice table and rows
-        working-directory: .
         run: |
           set -euo pipefail
           createdb -h localhost -U test xiaxiaoji_legacy
