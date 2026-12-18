@@ -23,10 +23,10 @@ async function api(path, { method = "GET", token, body, expected = [200] } = {})
   return data;
 }
 
-async function register(identifier, displayName, password) {
+async function register(identifier, displayName, password, deviceId) {
   const result = await api("/v1/auth/register", {
     method: "POST",
-    body: { identifier, displayName, password },
+    body: { identifier, displayName, password, deviceId },
     expected: [201]
   });
   assert.ok(result?.accessToken && result?.user?.id, "Registration must return a session and cloud user");
@@ -37,27 +37,32 @@ async function main() {
   const suffix = randomUUID().replaceAll("-", "").slice(0, 18);
   const identifier = `multi-install-${suffix}@example.test`;
   const password = "multi-install-password-123";
-  const firstInstall = await register(identifier, "跨设备账号", password);
+  const firstDeviceId = randomUUID();
+  const secondDeviceId = randomUUID();
+  const firstInstall = await register(identifier, "跨设备账号", password, firstDeviceId);
   const secondInstall = await api("/v1/auth/login", {
     method: "POST",
-    body: { identifier, password }
+    body: { identifier, password, deviceId: secondDeviceId }
   });
 
   assert.equal(secondInstall.user.id, firstInstall.user.id, "Independent installs must resolve to one cloud account");
   assert.notEqual(secondInstall.accessToken, firstInstall.accessToken, "Each install must receive an independent login session");
+  assert.equal(firstInstall.deviceId, firstDeviceId, "Registration must preserve the first installation ID");
+  assert.equal(secondInstall.deviceId, secondDeviceId, "Login must preserve the second installation ID");
+  assert.notEqual(firstInstall.sessionId, secondInstall.sessionId, "Each installation must have its own server session");
 
   const firstPushToken = `ci-multi-install-a-${suffix}-first-token`;
   const secondPushToken = `ci-multi-install-a-${suffix}-second-token`;
   await api("/v1/push/devices", {
     method: "POST",
     token: firstInstall.accessToken,
-    body: { token: firstPushToken, platform: "ANDROID" },
+    body: { token: firstPushToken, platform: "ANDROID", deviceId: firstDeviceId },
     expected: [204]
   });
   await api("/v1/push/devices", {
     method: "POST",
     token: secondInstall.accessToken,
-    body: { token: secondPushToken, platform: "ANDROID" },
+    body: { token: secondPushToken, platform: "ANDROID", deviceId: secondDeviceId },
     expected: [204]
   });
   const pushStatus = await api("/v1/push/devices/status", { token: firstInstall.accessToken });
