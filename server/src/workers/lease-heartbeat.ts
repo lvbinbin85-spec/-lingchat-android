@@ -20,7 +20,8 @@ export async function runWithLeaseHeartbeat<T>(options: {
 
   const timer = setInterval(() => {
     if (heartbeatInFlight || leaseLost) return;
-    heartbeatInFlight = options.renew()
+    heartbeatInFlight = Promise.resolve()
+      .then(options.renew)
       .catch((error: unknown) => {
         leaseLost = true;
         controller.abort(error);
