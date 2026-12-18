@@ -179,12 +179,12 @@ jobs:
           set -euo pipefail
           first=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
             -H "Content-Type: application/json" \
-            -d '{"identifier":"first@example.test","displayName":"测试用户甲","password":"test-password-123"}')
+            -d '{"identifier":"first@example.test","displayName":"测试用户甲","password":"test-password-123","deviceId":"11111111-1111-4111-8111-111111111111"}')
           first_token=$(printf '%s' "$first" | jq -r '.accessToken')
           first_id=$(printf '%s' "$first" | jq -r '.user.id')
           second=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
             -H "Content-Type: application/json" \
-            -d '{"identifier":"second@example.test","displayName":"测试用户乙","password":"test-password-456"}')
+            -d '{"identifier":"second@example.test","displayName":"测试用户乙","password":"test-password-456","deviceId":"22222222-2222-4222-8222-222222222222"}')
           second_token=$(printf '%s' "$second" | jq -r '.accessToken')
           second_id=$(printf '%s' "$second" | jq -r '.user.id')
 
@@ -217,7 +217,7 @@ jobs:
           test "$(printf '%s' "$second_device_user" | jq -r '.user.id')" = "$first_id"
 
           push_token="ci-fcm-registration-token-for-first-device-123456"
-          register_status=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/push/devices -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"token\":\"$push_token\",\"platform\":\"ANDROID\"}")
+          register_status=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/push/devices -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"token\":\"$push_token\",\"platform\":\"ANDROID\",\"deviceId\":\"11111111-1111-4111-8111-111111111111\"}")
           test "$register_status" = "204"
           delete_status=$(curl --fail --silent --show-error -o /dev/null -w "%{http_code}" -X DELETE http://127.0.0.1:8080/v1/push/devices -H "Authorization: Bearer $first_token" -H "Content-Type: application/json" -d "{\"token\":\"$push_token\"}")
           test "$delete_status" = "204"
