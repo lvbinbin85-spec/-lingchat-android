@@ -19,9 +19,9 @@ export interface VideoMediaStore {
   /** Return a short-lived HTTPS URL readable by MiniMax for this private object. */
   createReadUrl(objectKey: string, userId: string, projectId: string, expiresInSeconds: number): Promise<string>;
   /** Download the temporary provider URL and persist the MP4 under this user's private project path. */
-  persistVideoFromUrl(input: { sourceUrl: string; userId: string; projectId: string; segmentId: string; sequence: number }): Promise<string>;
+  persistVideoFromUrl(input: { sourceUrl: string; userId: string; projectId: string; segmentId: string; sequence: number; signal?: AbortSignal }): Promise<string>;
   /** Extract and persist the last decodable frame from the stored MP4. */
-  extractAndPersistLastFrame(input: { videoObjectKey: string; userId: string; projectId: string; segmentId: string; sequence: number }): Promise<string>;
+  extractAndPersistLastFrame(input: { videoObjectKey: string; userId: string; projectId: string; segmentId: string; sequence: number; signal?: AbortSignal }): Promise<string>;
 }
 
 export interface MiniMaxH3Options {
@@ -155,14 +155,16 @@ export class MiniMaxH3VideoProvider implements VideoProvider {
             userId: input.userId,
             projectId: input.projectId,
             segmentId: input.segmentId,
-            sequence: input.sequence
+            sequence: input.sequence,
+            signal
           });
           const lastFrameObjectKey = await this.options.mediaStore.extractAndPersistLastFrame({
             videoObjectKey,
             userId: input.userId,
             projectId: input.projectId,
             segmentId: input.segmentId,
-            sequence: input.sequence
+            sequence: input.sequence,
+            signal
           });
           return { status: "COMPLETED", videoObjectKey, lastFrameObjectKey };
         }
