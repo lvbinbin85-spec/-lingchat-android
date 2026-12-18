@@ -7,6 +7,7 @@ test("mock provider deterministically reports a non-generative failure without c
   const result = await provider.generate({
     segmentId: "segment-test",
     projectId: "project-test",
+    userId: "user-test",
     sequence: 1,
     duration: 15,
     prompt: "测试镜头",
