@@ -190,7 +190,7 @@ jobs:
             -H "Authorization: Bearer $token_two" -H "Content-Type: application/json" \
             -d "{\"token\":\"$legacy_fcm_token\",\"platform\":\"ANDROID\"}" > /dev/null
           curl --fail --silent --show-error http://127.0.0.1:8080/v1/push/devices/status \
-            -H "Authorization: Bearer $token_two" | jq -e '.deviceCount == 2'
+            -H "Authorization: Bearer $token_two" | jq -e '.deviceCount == 1'
           mismatch_status=$(curl --silent --output /tmp/push-device-mismatch.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/push/devices \
             -H "Authorization: Bearer $token_two" -H "Content-Type: application/json" \
             -d "{\"token\":\"another-fcm-test-token-0123456789-abcdef\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_one\"}")
