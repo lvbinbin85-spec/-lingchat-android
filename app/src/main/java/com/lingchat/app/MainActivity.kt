@@ -2117,6 +2117,7 @@ private fun AssistantScreen(session: CloudSession) {
         val result = cloudRequest("/v1/ai/video/projects/$projectId", session.accessToken)
         selectedVideoProjectDetail = result.optJSONObject("project")
         selectedVideoProjectId = projectId
+        refreshVideoProjects()
     }
     suspend fun uploadVideoReferenceImage(kind: String, referenceId: String, uri: Uri) {
         referenceUploadMessage = "正在读取参考图…"
@@ -2294,6 +2295,36 @@ private fun AssistantScreen(session: CloudSession) {
                     }
                     if (selectedVideoProjectDetail != null && selectedVideoProjectId.isNotBlank()) {
                         val detail = selectedVideoProjectDetail!!
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("项目进度 · 分段状态", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                scope.launch {
+                                    try { refreshVideoProjectDetail(selectedVideoProjectId) }
+                                    catch (e: Exception) { videoProjectError = e.message ?: "刷新进度失败" }
+                                }
+                            }) { Text("刷新进度", fontSize = 10.sp) }
+                        }
+                        val segments = detail.optJSONArray("segments") ?: JSONArray()
+                        for (index in 0 until segments.length()) {
+                            val segment = segments.optJSONObject(index) ?: continue
+                            val segmentStatus = when (segment.optString("status")) {
+                                "PLANNED" -> "待生成"
+                                "QUEUED" -> "排队中"
+                                "PROCESSING" -> "生成中"
+                                "COMPLETED" -> "已完成"
+                                "FAILED" -> "失败，可重试"
+                                else -> segment.optString("status")
+                            }
+                            Column(Modifier.fillMaxWidth().padding(vertical = 3.dp).background(AppBg, RoundedCornerShape(8.dp)).padding(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("第 ${segment.optInt("sequence") + 1} 段 · ${segment.optInt("duration")} 秒", color = Ink, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                    Text(segmentStatus, color = if (segment.optString("status") == "FAILED") Color(0xFFB45309) else Sub, fontSize = 10.sp)
+                                }
+                                if (segment.optString("failureMessage").isNotBlank()) {
+                                    Text(segment.optString("failureMessage"), color = Color(0xFFB45309), fontSize = 10.sp)
+                                }
+                            }
+                        }
                         Text("项目素材 · 人物与场景", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
                         Text("上传清晰参考图，后续片段会使用同一项目素材；单张不超过 10MB。", color = Sub, fontSize = 10.sp)
                         OutlinedTextField(value = characterDraftName, onValueChange = { characterDraftName = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("人物名称") })
