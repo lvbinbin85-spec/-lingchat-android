@@ -152,7 +152,7 @@ export class MiniMaxH3VideoProvider implements VideoProvider {
           if (!task.content?.url) throw new Error("MiniMax-H3 succeeded without a video URL.");
           const videoObjectKey = await this.options.mediaStore.persistVideoFromUrl({
             sourceUrl: assertHttpsUrl(task.content.url),
-            userId: (input as VideoSegmentInput & { userId?: string }).userId ?? "unassigned",
+            userId: input.userId,
             projectId: input.projectId,
             segmentId: input.segmentId
           });
