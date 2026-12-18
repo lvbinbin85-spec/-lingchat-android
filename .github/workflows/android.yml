@@ -23,6 +23,19 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Configure Firebase for Android (optional repository secret)
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        shell: bash
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "::warning::Firebase is not configured. APK will build without FCM registration."
+            exit 0
+          fi
+          mkdir -p app
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          jq -e '.client[] | select(.client_info.android_client_info.package_name == "com.lingchat.app")' app/google-services.json >/dev/null
+          echo "Firebase Android configuration validated for com.lingchat.app."
       - name: Compile Android app without packaging APK
         run: gradle --no-daemon :app:compileDebugKotlin
 
