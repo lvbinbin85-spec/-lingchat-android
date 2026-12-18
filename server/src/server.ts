@@ -1686,20 +1686,37 @@ app.post("/internal/ai/video/segments/claim", async (request, reply) => {
   if (!expectedDigest.equals(suppliedDigest)) return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
 
   const claimed = await prisma.$transaction(async (tx) => {
-    const rows = await tx.$queryRaw<Array<{ id: string; projectId: string }>>`
-      SELECT segment."id", segment."projectId"
+    const rows = await tx.$queryRaw<Array<{ id: string; projectId: string; previousLastFrameObjectKey: string | null }>>`
+      SELECT
+        segment."id",
+        segment."projectId",
+        (
+          SELECT prior."lastFrameObjectKey"
+          FROM "VideoSegment" AS prior
+          WHERE prior."projectId" = segment."projectId"
+            AND prior."sequence" < segment."sequence"
+          ORDER BY prior."sequence" DESC
+          LIMIT 1
+        ) AS "previousLastFrameObjectKey"
       FROM "VideoSegment" AS segment
       INNER JOIN "VideoProject" AS project ON project."id" = segment."projectId"
       WHERE segment."status" = 'QUEUED'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "VideoSegment" AS earlier
+          WHERE earlier."projectId" = segment."projectId"
+            AND earlier."sequence" < segment."sequence"
+            AND earlier."status" <> 'COMPLETED'
+        )
       ORDER BY segment."createdAt" ASC, segment."sequence" ASC
-      FOR UPDATE OF segment SKIP LOCKED
       LIMIT 1
+      FOR UPDATE OF segment SKIP LOCKED
     `;
     const row = rows[0];
     if (!row) return null;
     const updated = await tx.videoSegment.update({
       where: { id: row.id },
-      data: { status: "PROCESSING", failureMessage: null },
+      data: { status: "PROCESSING", failureMessage: null, firstFrameObjectKey: row.previousLastFrameObjectKey },
       include: {
         project: {
           include: {
