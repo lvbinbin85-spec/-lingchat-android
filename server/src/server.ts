@@ -1538,18 +1538,19 @@ app.post("/v1/auth/session/upgrade", {
   const parsed = upgradeSessionSchema.safeParse(request.body);
   if (!parsed.success) return reply.code(400).send({ error: "INVALID_DEVICE_ID" });
 
-  let legacyJti: string | undefined;
+  let legacyBindingHash: string;
   try {
-    const payload = await app.jwt.verify<{ sub: string; sid?: string; jti?: string }>(
-      (request.headers.authorization ?? "").slice(7)
-    );
-    if (payload.sub !== userId || payload.sid || !payload.jti) {
+    const bearer = (request.headers.authorization ?? "").slice(7);
+    const payload = await app.jwt.verify<{ sub: string; sid?: string; jti?: string }>(bearer);
+    if (payload.sub !== userId || payload.sid) {
       return reply.code(401).send({
         error: "LEGACY_SESSION_UPGRADE_NOT_ALLOWED",
         message: "当前登录会话已升级，不能用于创建其他设备会话。"
       });
     }
-    legacyJti = payload.jti;
+    // Older signed-in clients may have JWTs without a jti claim. Hash the
+    // complete verified bearer token as the stable one-time legacy identity.
+    legacyBindingHash = hashRefreshToken(payload.jti ?? bearer);
   } catch {
     return reply.code(401).send({ error: "INVALID_LEGACY_SESSION" });
   }
@@ -1560,7 +1561,7 @@ app.post("/v1/auth/session/upgrade", {
     const authSession = await issueAuthSession(
       userId,
       parsed.data.deviceId,
-      hashRefreshToken(legacyJti)
+      legacyBindingHash
     );
     return { ...authSession, tokenType: "Bearer", user: publicUser(user) };
   } catch (error) {
@@ -1714,22 +1715,22 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 2000, timeWindow: "1 
   if (claims.sub !== userId) return reply.code(401).send({ error: "INVALID_DEVICE_SESSION" });
 
   if (claims.sid) {
-    // New installation sessions must always bind their FCM token to the exact
-    // device ID stored in that session; they cannot fall back to the legacy path.
-    if (!parsed.data.deviceId) {
-      return reply.code(400).send({ error: "DEVICE_ID_REQUIRED" });
-    }
+    // Some installed clients omit deviceId in their push payload. Resolve it
+    // from the authenticated session; if the client supplies one, still check it.
     const ownerSession = await prisma.authSession.findFirst({
       where: {
         id: claims.sid,
         userId,
-        deviceId: parsed.data.deviceId,
         revokedAt: null,
         expiresAt: { gt: new Date() }
       },
-      select: { id: true }
+      select: { id: true, deviceId: true }
     });
     if (!ownerSession) return reply.code(403).send({ error: "DEVICE_SESSION_MISMATCH" });
+    if (parsed.data.deviceId && parsed.data.deviceId !== ownerSession.deviceId) {
+      return reply.code(403).send({ error: "DEVICE_SESSION_MISMATCH" });
+    }
+    const boundDeviceId = ownerSession.deviceId;
 
     try {
       await prisma.$transaction(async (tx) => {
@@ -1737,7 +1738,7 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 2000, timeWindow: "1 
           where: { token: parsed.data.token },
           select: { userId: true, deviceId: true }
         });
-        if (existingToken?.deviceId && existingToken.deviceId !== parsed.data.deviceId) {
+        if (existingToken?.deviceId && existingToken.deviceId !== boundDeviceId) {
           throw new Error("PUSH_TOKEN_BOUND_TO_OTHER_INSTALLATION");
         }
 
@@ -1745,7 +1746,7 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 2000, timeWindow: "1 
         // user switches accounts on this phone, remove the old account's token.
         await tx.pushDevice.deleteMany({
           where: {
-            deviceId: parsed.data.deviceId,
+            deviceId: boundDeviceId,
             token: { not: parsed.data.token }
           }
         });
@@ -1753,13 +1754,13 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 2000, timeWindow: "1 
           where: { token: parsed.data.token },
           create: {
             userId,
-            deviceId: parsed.data.deviceId,
+            deviceId: boundDeviceId,
             token: parsed.data.token,
             platform: parsed.data.platform
           },
           update: {
             userId,
-            deviceId: parsed.data.deviceId,
+            deviceId: boundDeviceId,
             platform: parsed.data.platform,
             lastSeenAt: new Date()
           }
