@@ -54,7 +54,7 @@ export class S3VideoMediaStore {
     const prefix = this.referencePrefix(userId, projectId);
     const segmentFramePrefix = "users/" + safeSegment(userId) + "/video-projects/" + safeSegment(projectId) + "/segments/";
     const isReference = objectKey.startsWith(prefix);
-    const isPriorFrame = objectKey.startsWith(segmentFramePrefix) && /\\/segments\\/[0-9]+\\/last-frame\\.jpg$/.test(objectKey);
+    const isPriorFrame = objectKey.startsWith(segmentFramePrefix) && /\/segments\/[0-9]+\/last-frame\.jpg$/.test(objectKey);
     if ((!isReference && !isPriorFrame) || objectKey.includes("..") || objectKey.includes("\\")) {
       throw new Error("Reference object key is outside the private video project namespace.");
     }
