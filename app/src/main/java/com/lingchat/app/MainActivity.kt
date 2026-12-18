@@ -313,6 +313,7 @@ private val initialMessages = mapOf(
 @Composable
 private fun XiaXiaoJiApp() {
     val context = LocalContext.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val prefs = remember { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var activeAccount by remember { mutableStateOf(loadCloudSession(prefs)) }
@@ -325,6 +326,13 @@ private fun XiaXiaoJiApp() {
     var showGroupSettings by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
     val signedIn = activeAccount
+    LaunchedEffect(signedIn?.userId) {
+        if (signedIn != null && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     LaunchedEffect(signedIn?.userId) {
         val current = signedIn
         if (current != null) {
