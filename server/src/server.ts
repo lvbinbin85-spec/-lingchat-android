@@ -3503,11 +3503,13 @@ app.get("/v1/novel-sources", async (request, reply) => {
       region: source.region,
       category: source.kind,
       order: index + 1,
-      status: "NOT_CONNECTED",
+      status: source.id === "wikisource-zh" ? "CONNECTED_LIMITED" : "NOT_CONNECTED",
       accessMode: source.integrationMode,
       officialUrl: source.officialUrl,
       cooperationUrl: source.cooperationUrl ?? null,
-      message: source.notes
+      message: source.id === "wikisource-zh"
+        ? "已接入开放API并上架1部经权利核验的作品；其他作品仍须逐本核验权利与章节完整性。"
+        : source.notes
     }))
   };
 });
