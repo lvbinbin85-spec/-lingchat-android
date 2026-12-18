@@ -97,6 +97,26 @@ jobs:
           test "$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)" = "88"
           grep -q 'versionName = "0.9.69"' app/build.gradle.kts
           sha256sum "$APK"
+      - name: Compare official release signing certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          OLD="$RUNNER_TEMP/xiaxiaoji-current-release.apk"
+          APKSIGNER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/36.0.0/apksigner"
+          AAPT="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/36.0.0/aapt"
+          curl --fail --location --retry 3 --retry-all-errors \
+            "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.57-76/xiaxiaoji-release.apk" \
+            --output "$OLD"
+          OLD_CERT="$("$APKSIGNER" verify --print-certs "$OLD" | sed -n 's/.*Signer #1 certificate SHA-256 digest: //p')"
+          NEW_CERT="$("$APKSIGNER" verify --print-certs "$APK" | sed -n 's/.*Signer #1 certificate SHA-256 digest: //p')"
+          test -n "$OLD_CERT"
+          test -n "$NEW_CERT"
+          printf 'Current release signer: %s\nCandidate signer: %s\n' "$OLD_CERT" "$NEW_CERT"
+          test "$OLD_CERT" = "$NEW_CERT"
+          "$AAPT" dump badging "$OLD" | grep -q "package: name='com.lingchat.app' versionCode='76'"
+          test "$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)" -gt 76
+          echo "Official signer matches; candidate versionCode is higher than the installed public release."
       - name: Upload private signed APK
         uses: actions/upload-artifact@v4
         with:
@@ -135,6 +155,44 @@ jobs:
           script: |
             adb logcat -c
             adb install -r dist/app-release.apk
+            adb shell am start -W -n com.lingchat.app/.MainActivity
+            sleep 5
+            adb shell pidof com.lingchat.app
+            ! adb logcat -d -t 4000 | grep -q "Process: com.lingchat.app"
+
+  upgrade-compatibility:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download candidate APK
+        uses: actions/download-artifact@v4
+        with:
+          name: xiaxiaoji-0.9.69-novel-grid-validation
+          path: dist
+      - name: Download current public release APK
+        run: |
+          curl --fail --location --retry 3 --retry-all-errors \
+            "https://github.com/lvbinbin85-spec/-lingchat-android/releases/download/xiaxiaoji-v0.9.57-76/xiaxiaoji-release.apk" \
+            --output dist/xiaxiaoji-0.9.57.apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Upgrade installed 0.9.57 to 0.9.69
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            adb install dist/xiaxiaoji-0.9.57.apk
+            adb shell dumpsys package com.lingchat.app | grep -q "versionCode=76"
+            adb install -r dist/app-release.apk
+            adb shell dumpsys package com.lingchat.app | grep -q "versionCode=88"
             adb shell am start -W -n com.lingchat.app/.MainActivity
             sleep 5
             adb shell pidof com.lingchat.app
