@@ -50,7 +50,18 @@ function assertHttpsUrl(value: string): string {
 }
 
 function buildPrompt(input: VideoSegmentInput): string {
-  return [input.prompt.trim(), input.continuityPrompt.trim()].filter(Boolean).join("\n\n");
+  const identity = input.characters.map(item => "Character " + item.name + ": " + item.description);
+  const locations = input.scenes.map(item => "Scene " + item.name + ": " + item.description);
+  const prompt = [
+    input.prompt.trim(),
+    input.continuityPrompt.trim(),
+    input.style.trim() ? "Visual style: " + input.style.trim() : "",
+    ...identity,
+    ...locations
+  ].filter(Boolean).join("\\n\\n");
+  if (!prompt.trim()) throw new Error("MiniMax-H3 requires a non-empty prompt.");
+  if (prompt.length > 7000) throw new Error("MiniMax-H3 prompt and continuity notes exceed 7000 characters.");
+  return prompt;
 }
 
 export function buildMiniMaxH3Payload(input: VideoSegmentInput, imageUrls: string[]) {
