@@ -2042,6 +2042,15 @@ private fun AssistantScreen(session: CloudSession) {
     var activeVideoUrl by remember(session.userId) { mutableStateOf("") }
     var videoProjectError by remember { mutableStateOf("") }
     var savingVideo by remember { mutableStateOf(false) }
+    var selectedVideoProjectId by remember(session.userId) { mutableStateOf("") }
+    var selectedVideoProjectDetail by remember(session.userId) { mutableStateOf<JSONObject?>(null) }
+    var characterDraftName by remember { mutableStateOf("") }
+    var characterDraftDescription by remember { mutableStateOf("") }
+    var sceneDraftName by remember { mutableStateOf("") }
+    var sceneDraftDescription by remember { mutableStateOf("") }
+    var referenceUploadMessage by remember { mutableStateOf("") }
+    var pendingReferenceKind by remember { mutableStateOf("") }
+    var pendingReferenceId by remember { mutableStateOf("") }
     suspend fun refreshVideoProjects() {
         try {
             val response = cloudRequest("/v1/ai/video/projects", session.accessToken)
@@ -2103,6 +2112,62 @@ private fun AssistantScreen(session: CloudSession) {
         } catch (e: Exception) {
             videoProjectError = e.message ?: "保存视频失败"
         } finally { savingVideo = false }
+    }
+    suspend fun refreshVideoProjectDetail(projectId: String) {
+        val result = cloudRequest("/v1/ai/video/projects/$projectId", session.accessToken)
+        selectedVideoProjectDetail = result.optJSONObject("project")
+        selectedVideoProjectId = projectId
+    }
+    suspend fun uploadVideoReferenceImage(kind: String, referenceId: String, uri: Uri) {
+        referenceUploadMessage = "正在读取参考图…"
+        val mimeType = context.contentResolver.getType(uri)?.lowercase()
+        if (mimeType !in setOf("image/jpeg", "image/png", "image/webp")) {
+            referenceUploadMessage = "只支持 JPG、PNG、WebP 图片，请选择其他图片。"
+            return
+        }
+        val bytes = withContext(Dispatchers.IO) {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("无法读取所选图片")
+        }
+        if (bytes.isEmpty() || bytes.size > 10 * 1024 * 1024) {
+            referenceUploadMessage = "图片不能为空，且不能超过 10MB。"
+            return
+        }
+        referenceUploadMessage = "正在上传参考图…"
+        val basePath = "/v1/ai/video/projects/$selectedVideoProjectId/$kind/$referenceId"
+        val upload = cloudRequest(
+            "$basePath/image-upload-url", session.accessToken, "POST",
+            JSONObject().put("contentType", mimeType).put("size", bytes.size)
+        )
+        val uploadUrl = upload.getString("uploadUrl")
+        val objectKey = upload.getString("objectKey")
+        withContext(Dispatchers.IO) {
+            val connection = java.net.URL(uploadUrl).openConnection() as java.net.HttpURLConnection
+            try {
+                connection.requestMethod = "PUT"
+                connection.connectTimeout = 15000
+                connection.readTimeout = 60000
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", mimeType)
+                connection.setFixedLengthStreamingMode(bytes.size)
+                connection.outputStream.use { it.write(bytes) }
+                val status = connection.responseCode
+                if (status !in 200..299) throw IllegalStateException("参考图上传失败（HTTP $status）")
+            } finally { connection.disconnect() }
+        }
+        cloudRequest("$basePath/image", session.accessToken, "POST", JSONObject().put("objectKey", objectKey))
+        refreshVideoProjectDetail(selectedVideoProjectId)
+        referenceUploadMessage = "参考图已安全保存，可用于保持人物或场景连续一致。"
+    }
+    val videoReferenceImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val kind = pendingReferenceKind
+        val referenceId = pendingReferenceId
+        if (uri != null && kind.isNotBlank() && referenceId.isNotBlank()) {
+            scope.launch {
+                try { uploadVideoReferenceImage(kind, referenceId, uri) }
+                catch (e: Exception) { referenceUploadMessage = e.message ?: "参考图上传失败" }
+            }
+        }
     }
     LaunchedEffect(aiMode, session.accessToken) {
         if (aiMode == "video") {
@@ -2201,8 +2266,14 @@ private fun AssistantScreen(session: CloudSession) {
                             Row(Modifier.fillMaxWidth().padding(top = 5.dp).background(AppBg, RoundedCornerShape(10.dp)).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(project.optString("title", "连续视频项目"), color = Ink, fontSize = 11.sp, maxLines = 1)
-                                    Text("$statusLabel · $count 个片段 · ${project.optInt("targetDuration")} 秒", color = Sub, fontSize = 10.sp)
+                                    Text("$statusLabel · $count 个片段 · " + project.optInt("targetDuration") + " 秒", color = Sub, fontSize = 10.sp)
                                 }
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        try { refreshVideoProjectDetail(projectId) }
+                                        catch (e: Exception) { referenceUploadMessage = e.message ?: "项目素材加载失败" }
+                                    }
+                                }) { Text("素材", fontSize = 11.sp) }
                                 if (status == "COMPLETED") {
                                     TextButton(onClick = { scope.launch { loadVideoPreview(projectId) } }) { Text("预览", fontSize = 11.sp) }
                                     TextButton(enabled = !savingVideo, onClick = { scope.launch { saveVideoToGallery(projectId) } }) { Text(if (savingVideo) "保存中" else "保存", fontSize = 11.sp) }
@@ -2220,6 +2291,67 @@ private fun AssistantScreen(session: CloudSession) {
                         }
                     } else {
                         Text("创建的连续视频项目会显示在这里；完成合成后可预览并保存到手机相册。", color = Sub, fontSize = 10.sp, modifier = Modifier.padding(top = 6.dp))
+                    }
+                    if (selectedVideoProjectDetail != null && selectedVideoProjectId.isNotBlank()) {
+                        val detail = selectedVideoProjectDetail!!
+                        Text("项目素材 · 人物与场景", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
+                        Text("上传清晰参考图，后续片段会使用同一项目素材；单张不超过 10MB。", color = Sub, fontSize = 10.sp)
+                        OutlinedTextField(value = characterDraftName, onValueChange = { characterDraftName = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("人物名称") })
+                        OutlinedTextField(value = characterDraftDescription, onValueChange = { characterDraftDescription = it }, modifier = Modifier.fillMaxWidth(), minLines = 2, label = { Text("人物外貌、服装与特征") })
+                        TextButton(enabled = characterDraftName.isNotBlank() && characterDraftDescription.isNotBlank(), onClick = {
+                            scope.launch {
+                                try {
+                                    cloudRequest("/v1/ai/video/projects/$selectedVideoProjectId/characters", session.accessToken, "POST",
+                                        JSONObject().put("name", characterDraftName.trim()).put("description", characterDraftDescription.trim()))
+                                    characterDraftName = ""; characterDraftDescription = ""
+                                    refreshVideoProjectDetail(selectedVideoProjectId)
+                                    referenceUploadMessage = "人物资料已添加，请为人物选择参考图。"
+                                } catch (e: Exception) { referenceUploadMessage = e.message ?: "人物资料添加失败" }
+                            }
+                        }) { Text("添加人物") }
+                        val characters = detail.optJSONArray("characters") ?: JSONArray()
+                        for (index in 0 until characters.length()) {
+                            val item = characters.optJSONObject(index) ?: continue
+                            Row(Modifier.fillMaxWidth().background(AppBg, RoundedCornerShape(8.dp)).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(item.optString("name"), color = Ink, fontSize = 11.sp)
+                                    Text(if (item.optString("imageObjectKey").isNotBlank()) "参考图已上传" else "尚未上传参考图", color = Sub, fontSize = 10.sp)
+                                }
+                                TextButton(onClick = {
+                                    pendingReferenceKind = "characters"; pendingReferenceId = item.optString("id")
+                                    videoReferenceImagePicker.launch("image/*")
+                                }) { Text("选择图片", fontSize = 11.sp) }
+                            }
+                        }
+                        Divider(color = Line, modifier = Modifier.padding(vertical = 6.dp))
+                        OutlinedTextField(value = sceneDraftName, onValueChange = { sceneDraftName = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("场景名称") })
+                        OutlinedTextField(value = sceneDraftDescription, onValueChange = { sceneDraftDescription = it }, modifier = Modifier.fillMaxWidth(), minLines = 2, label = { Text("场景环境、光线与布局") })
+                        TextButton(enabled = sceneDraftName.isNotBlank() && sceneDraftDescription.isNotBlank(), onClick = {
+                            scope.launch {
+                                try {
+                                    cloudRequest("/v1/ai/video/projects/$selectedVideoProjectId/scenes", session.accessToken, "POST",
+                                        JSONObject().put("name", sceneDraftName.trim()).put("description", sceneDraftDescription.trim()))
+                                    sceneDraftName = ""; sceneDraftDescription = ""
+                                    refreshVideoProjectDetail(selectedVideoProjectId)
+                                    referenceUploadMessage = "场景资料已添加，请为场景选择参考图。"
+                                } catch (e: Exception) { referenceUploadMessage = e.message ?: "场景资料添加失败" }
+                            }
+                        }) { Text("添加场景") }
+                        val scenes = detail.optJSONArray("scenes") ?: JSONArray()
+                        for (index in 0 until scenes.length()) {
+                            val item = scenes.optJSONObject(index) ?: continue
+                            Row(Modifier.fillMaxWidth().background(AppBg, RoundedCornerShape(8.dp)).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(item.optString("name"), color = Ink, fontSize = 11.sp)
+                                    Text(if (item.optString("imageObjectKey").isNotBlank()) "参考图已上传" else "尚未上传参考图", color = Sub, fontSize = 10.sp)
+                                }
+                                TextButton(onClick = {
+                                    pendingReferenceKind = "scenes"; pendingReferenceId = item.optString("id")
+                                    videoReferenceImagePicker.launch("image/*")
+                                }) { Text("选择图片", fontSize = 11.sp) }
+                            }
+                        }
+                        if (referenceUploadMessage.isNotBlank()) Text(referenceUploadMessage, color = Green, fontSize = 10.sp)
                     }
                     if (activeVideoUrl.isNotBlank()) {
                         Text("视频预览", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
