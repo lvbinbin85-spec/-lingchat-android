@@ -20,4 +20,4 @@ COPY --from=build /app/prisma ./prisma
 COPY --from=build /app/prisma.config.ts ./prisma.config.ts
 COPY --from=build /app/dist ./dist
 EXPOSE 8080
-CMD ["node", "dist/server.js"]
+CMD ["sh", "-c", "npx prisma migrate resolve --applied 20261214000000_unified_novel_library || true; npx prisma migrate deploy && node dist/server.js"]
