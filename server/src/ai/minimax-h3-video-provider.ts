@@ -17,7 +17,7 @@ type H3CreateResponse = { task_id?: string; base_resp?: { status_code?: number; 
 
 export interface VideoMediaStore {
   /** Return a short-lived HTTPS URL readable by MiniMax for this private object. */
-  createReadUrl(objectKey: string, expiresInSeconds: number): Promise<string>;
+  createReadUrl(objectKey: string, userId: string, projectId: string, expiresInSeconds: number): Promise<string>;
   /** Download the temporary provider URL and persist the MP4 under this user's private project path. */
   persistVideoFromUrl(input: { sourceUrl: string; userId: string; projectId: string; segmentId: string }): Promise<string>;
   /** Extract and persist the last decodable frame from the stored MP4. */
@@ -59,13 +59,14 @@ export function buildMiniMaxH3Payload(input: VideoSegmentInput, imageUrls: strin
   }
   if (imageUrls.length > 9) throw new Error("MiniMax-H3 accepts at most 9 reference images.");
   const content: Array<Record<string, unknown>> = [{ type: "text", text: buildPrompt(input) }];
-  if (input.previousLastFrameObjectKey) {
-    if (imageUrls.length !== 1) throw new Error("A continuity first frame cannot be combined with reference images.");
+  const hasFirstFrame = Boolean(input.previousLastFrameObjectKey);
+  if (hasFirstFrame) {
+    if (imageUrls.length !== 1) throw new Error("A continuity first frame must be the only image input.");
     content.push({ type: "image_url", image_url: { url: imageUrls[0] }, role: "first_frame" });
   } else {
     for (const url of imageUrls) content.push({ type: "image_url", image_url: { url }, role: "reference_image" });
   }
-  const ratio = input.aspectRatio;
+  const ratio = hasFirstFrame ? "adaptive" : input.aspectRatio;
   return {
     model: "MiniMax-H3",
     content,
@@ -126,7 +127,7 @@ export class MiniMaxH3VideoProvider implements VideoProvider {
         ? [input.previousLastFrameObjectKey]
         : [...input.characters, ...input.scenes].map(item => item.imageObjectKey).slice(0, 9);
       const imageUrls = await Promise.all(referenceKeys.map(async key =>
-        assertHttpsUrl(await this.options.mediaStore.createReadUrl(key, 15 * 60))
+        assertHttpsUrl(await this.options.mediaStore.createReadUrl(key, input.userId, input.projectId, 15 * 60))
       ));
       const payload = buildMiniMaxH3Payload(input, imageUrls);
       const created = await this.request<H3CreateResponse>("/v2/video_generation", {
@@ -154,13 +155,15 @@ export class MiniMaxH3VideoProvider implements VideoProvider {
             sourceUrl: assertHttpsUrl(task.content.url),
             userId: input.userId,
             projectId: input.projectId,
-            segmentId: input.segmentId
+            segmentId: input.segmentId,
+            sequence: input.sequence
           });
           const lastFrameObjectKey = await this.options.mediaStore.extractAndPersistLastFrame({
             videoObjectKey,
-            userId: (input as VideoSegmentInput & { userId?: string }).userId ?? "unassigned",
+            userId: input.userId,
             projectId: input.projectId,
-            segmentId: input.segmentId
+            segmentId: input.segmentId,
+            sequence: input.sequence
           });
           return { status: "COMPLETED", videoObjectKey, lastFrameObjectKey };
         }
