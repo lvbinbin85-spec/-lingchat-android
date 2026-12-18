@@ -11,7 +11,14 @@ type ClaimedSegment = {
   attemptCount: number;
   firstFrameObjectKey: string | null;
   leaseToken: string;
-  project: { id: string; userId: string };
+  project: {
+    id: string;
+    userId: string;
+    aspectRatio: "16:9" | "9:16" | "1:1";
+    style: string;
+    characters: Array<{ name: string; description: string; imageObjectKey: string }>;
+    scenes: Array<{ name: string; description: string; imageObjectKey: string }>;
+  };
 };
 
 const apiBaseUrl = (process.env.API_BASE_URL ?? "").replace(/\/+$/, "");
@@ -62,6 +69,18 @@ async function processOne(): Promise<boolean> {
     prompt: segment.prompt,
     continuityPrompt: segment.continuityPrompt,
     attemptCount: segment.attemptCount,
+    aspectRatio: segment.project.aspectRatio,
+    style: segment.project.style,
+    characters: segment.project.characters.filter((item) => Boolean(item.imageObjectKey)).map((item) => ({
+      name: item.name,
+      description: item.description,
+      imageObjectKey: item.imageObjectKey
+    })),
+    scenes: segment.project.scenes.filter((item) => Boolean(item.imageObjectKey)).map((item) => ({
+      name: item.name,
+      description: item.description,
+      imageObjectKey: item.imageObjectKey
+    })),
     previousLastFrameObjectKey: segment.firstFrameObjectKey
   };
   // Real video providers can take several minutes. Keep the 15-minute
