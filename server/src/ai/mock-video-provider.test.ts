@@ -1,0 +1,23 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { MockVideoProvider } from "./mock-video-provider.js";
+
+test("mock provider deterministically reports a non-generative failure without creating fake media", async () => {
+  const provider = new MockVideoProvider();
+  const result = await provider.generate({
+    segmentId: "segment-test",
+    projectId: "project-test",
+    sequence: 1,
+    duration: 15,
+    prompt: "测试镜头",
+    continuityPrompt: "保持角色一致",
+    attemptCount: 1,
+    previousLastFrameObjectKey: null
+  });
+  assert.equal(provider.name, "mock-no-charge");
+  assert.equal(result.status, "FAILED");
+  if (result.status === "FAILED") {
+    assert.match(result.failureMessage, /不生成视频文件/);
+    assert.match(result.failureMessage, /自动重试/);
+  }
+});
