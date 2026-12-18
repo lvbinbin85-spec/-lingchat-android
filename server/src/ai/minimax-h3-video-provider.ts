@@ -58,7 +58,7 @@ function buildPrompt(input: VideoSegmentInput): string {
     input.style.trim() ? "Visual style: " + input.style.trim() : "",
     ...identity,
     ...locations
-  ].filter(Boolean).join("\\n\\n");
+  ].filter(Boolean).join("\n\n");
   if (!prompt.trim()) throw new Error("MiniMax-H3 requires a non-empty prompt.");
   if (prompt.length > 7000) throw new Error("MiniMax-H3 prompt and continuity notes exceed 7000 characters.");
   return prompt;
