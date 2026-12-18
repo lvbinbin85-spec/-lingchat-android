@@ -2,7 +2,7 @@ name: Backend validation
 
 on:
   push:
-    branches: ["main", "feature/one-to-one-only"]
+    branches: ["main", "feature/one-to-one-only", "feature/automatic-device-sessions"]
     paths:
       - "server/**"
       - ".github/workflows/backend.yml"
