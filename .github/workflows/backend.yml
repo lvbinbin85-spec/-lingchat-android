@@ -997,11 +997,11 @@ jobs:
 
           sender=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8086/v1/auth/register \
             -H "Content-Type: application/json" \
-            -d '{"identifier":"fcm-sender@example.test","displayName":"CI 推送发送者","password":"fcm-sender-password-123"}')
+            -d '{"identifier":"fcm-sender@example.test","displayName":"CI 推送发送者","password":"fcm-sender-password-123","deviceId":"44444444-4444-4444-8444-444444444444"}')
           sender_token=$(printf '%s' "$sender" | jq -r '.accessToken')
           recipient=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8086/v1/auth/register \
             -H "Content-Type: application/json" \
-            -d '{"identifier":"fcm-recipient@example.test","displayName":"CI 推送接收者","password":"fcm-recipient-password-123"}')
+            -d '{"identifier":"fcm-recipient@example.test","displayName":"CI 推送接收者","password":"fcm-recipient-password-123","deviceId":"55555555-5555-4555-8555-555555555555"}')
           recipient_token=$(printf '%s' "$recipient" | jq -r '.accessToken')
           recipient_id=$(printf '%s' "$recipient" | jq -r '.user.id')
 
@@ -1020,10 +1020,16 @@ jobs:
           sender_device="ci-fcm-sender-device-token-0000000001"
           recipient_device="ci-fcm-recipient-device-token-0000001"
           for token in "$sender_device" "$recipient_device"; do
-            if [ "$token" = "$sender_device" ]; then auth_token="$sender_token"; else auth_token="$recipient_token"; fi
+            if [ "$token" = "$sender_device" ]; then
+              auth_token="$sender_token"
+              install_id="44444444-4444-4444-8444-444444444444"
+            else
+              auth_token="$recipient_token"
+              install_id="55555555-5555-4555-8555-555555555555"
+            fi
             curl --fail --silent --show-error -X POST http://127.0.0.1:8086/v1/push/devices \
               -H "Authorization: Bearer $auth_token" -H "Content-Type: application/json" \
-              -d "$(jq -nc --arg token "$token" '{token:$token,platform:"ANDROID"}')" > /dev/null
+              -d "$(jq -nc --arg token "$token" --arg deviceId "$install_id" '{token:$token,platform:"ANDROID",deviceId:$deviceId}')" > /dev/null
           done
 
           printf -v text_content '通知预览第一行\n第二行'
