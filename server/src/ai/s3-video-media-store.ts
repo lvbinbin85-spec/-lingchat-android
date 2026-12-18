@@ -55,7 +55,9 @@ export class S3VideoMediaStore {
     const segmentFramePrefix = "users/" + safeSegment(userId) + "/video-projects/" + safeSegment(projectId) + "/segments/";
     const isReference = objectKey.startsWith(prefix);
     const isPriorFrame = objectKey.startsWith(segmentFramePrefix) && /\/segments\/[0-9]+\/last-frame\.jpg$/.test(objectKey);
-    if ((!isReference && !isPriorFrame) || objectKey.includes("..") || objectKey.includes("\\")) {
+    const finalVideoKey = "users/" + safeSegment(userId) + "/video-projects/" + safeSegment(projectId) + "/final.mp4";
+    const isFinalVideo = objectKey === finalVideoKey;
+    if ((!isReference && !isPriorFrame && !isFinalVideo) || objectKey.includes("..") || objectKey.includes("\\")) {
       throw new Error("Reference object key is outside the private video project namespace.");
     }
     const url = await getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key: objectKey }), {
@@ -128,7 +130,7 @@ export class S3VideoMediaStore {
     let totalBytes = 0;
     try {
       for (let index = 0; index < input.segmentObjectKeys.length; index += 1) {
-        const expectedKey = this.outputPrefix(input.userId, input.projectId, index) + "video.mp4";
+        const expectedKey = this.outputPrefix(input.userId, input.projectId, index + 1) + "video.mp4";
         const key = input.segmentObjectKeys[index];
         if (key !== expectedKey) throw new Error("Video segment order or storage namespace is invalid.");
         const object = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
@@ -140,7 +142,7 @@ export class S3VideoMediaStore {
         await writeFile(localPath, bytes, { mode: 0o600 });
         downloaded.push(localPath);
       }
-      const manifest = "ffconcat version 1.0\\n" + downloaded.map(path => "file '" + path + "'").join("\\n") + "\\n";
+      const manifest = "ffconcat version 1.0\n" + downloaded.map(path => "file '" + path + "'").join("\n") + "\n";
       await writeFile(listPath, manifest, { mode: 0o600 });
       await execFileAsync("ffmpeg", [
         "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", listPath,
