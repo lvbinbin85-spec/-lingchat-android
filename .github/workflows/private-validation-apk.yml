@@ -4,8 +4,10 @@ on:
   push:
     branches:
       - feature/unified-novel-home-ui-20261214
+      - integration/0.9.70-release-candidate
     paths:
       - "app/**"
+      - ".github/workflows/private-validation-apk.yml"
   workflow_dispatch:
     inputs:
       build_apk:
