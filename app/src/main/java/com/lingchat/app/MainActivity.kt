@@ -313,7 +313,9 @@ private val initialMessages = mapOf(
 private fun XiaXiaoJiApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var activeAccount by remember { mutableStateOf(loadCloudSession(prefs)) }
+    var sessionBootstrapComplete by remember { mutableStateOf(activeAccount == null) }
     var selectedTab by remember { mutableStateOf(MainTab.Messages) }
     var activeChat by remember { mutableStateOf<Conversation?>(null) }
     var activeCall by remember { mutableStateOf<ActiveCall?>(null) }
@@ -322,6 +324,25 @@ private fun XiaXiaoJiApp() {
     var showGroupSettings by remember { mutableStateOf(false) }
     var detailTitle by remember { mutableStateOf<String?>(null) }
     val signedIn = activeAccount
+    LaunchedEffect(signedIn?.userId) {
+        val current = signedIn
+        if (current != null) {
+            when (withContext(Dispatchers.IO) { CloudSessionVault.refreshSession(context) }) {
+                SessionRefreshResult.SUCCESS -> {
+                    CloudSessionVault.readSession(context)?.let { restored ->
+                        if (restored.userId == current.userId) activeAccount = restored
+                    }
+                }
+                SessionRefreshResult.UNAUTHORIZED -> {
+                    clearCloudSession(prefs)
+                    activeAccount = null
+                }
+                SessionRefreshResult.TRANSIENT_FAILURE,
+                SessionRefreshResult.NO_SESSION -> Unit
+            }
+        }
+        sessionBootstrapComplete = true
+    }
     if (signedIn != null) {
         BackHandler(enabled = showGroupSettings || activeChat != null || detailTitle != null || selectedTab != MainTab.Messages) {
             when {
@@ -332,6 +353,17 @@ private fun XiaXiaoJiApp() {
             }
         }
     }
+    if (!sessionBootstrapComplete && signedIn != null) {
+        Box(Modifier.fillMaxSize().background(AppBg), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = Green)
+                Spacer(Modifier.height(12.dp))
+                Text("正在安全恢复登录状态…", color = Sub, fontSize = 13.sp)
+            }
+        }
+        return
+    }
+
     if (signedIn == null) {
         AuthScreen(
             onLogin = { session ->
@@ -339,12 +371,12 @@ private fun XiaXiaoJiApp() {
                 migrateLegacyDataOnce(prefs, prefix)
                 saveCloudSession(prefs, session)
                 activeAccount = session
+                sessionBootstrapComplete = false
             }
         )
         return
     }
 
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val storagePrefix = remember(signedIn.userId) { accountStoragePrefix(signedIn.userId) }
     val cloudConversationsKey = storagePrefix + "_cloud_conversations"
     val deletedConversationKey = storagePrefix + "_deleted_conversations"
@@ -662,6 +694,7 @@ private fun XiaXiaoJiApp() {
             avatarUrl = signedIn.avatarUrl,
             accessToken = signedIn.accessToken,
             onLogout = {
+                scope.launch(Dispatchers.IO) { CloudSessionVault.revokeSession(context, signedIn) }
                 clearCloudSession(prefs)
                 activeAccount = null
             },
@@ -810,49 +843,6 @@ private fun XiaXiaoJiApp() {
 }
 
 
-private data class CloudSession(
-    val userId: String,
-    val identifier: String,
-    val displayName: String,
-    val accessToken: String,
-    val bio: String = "",
-    val avatarUrl: String? = null
-)
-
-private const val API_BASE_URL = "https://xiaxiaoji-api-difc.onrender.com"
-
-private fun loadCloudSession(prefs: android.content.SharedPreferences): CloudSession? {
-    val token = prefs.getString("cloud_access_token", null) ?: return null
-    val userId = prefs.getString("cloud_user_id", null) ?: return null
-    val identifier = prefs.getString("cloud_identifier", null) ?: return null
-    val displayName = prefs.getString("cloud_display_name", null) ?: return null
-    val bio = prefs.getString("cloud_bio", "").orEmpty()
-    val avatarUrl = prefs.getString("cloud_avatar_url", null)
-    return CloudSession(userId, identifier, displayName, token, bio, avatarUrl)
-}
-
-private fun saveCloudSession(prefs: android.content.SharedPreferences, session: CloudSession) {
-    prefs.edit()
-        .putString("cloud_access_token", session.accessToken)
-        .putString("cloud_user_id", session.userId)
-        .putString("cloud_identifier", session.identifier)
-        .putString("cloud_display_name", session.displayName)
-        .putString("cloud_bio", session.bio)
-        .putString("cloud_avatar_url", session.avatarUrl)
-        .apply()
-}
-
-private fun clearCloudSession(prefs: android.content.SharedPreferences) {
-    prefs.edit()
-        .remove("cloud_access_token")
-        .remove("cloud_user_id")
-        .remove("cloud_identifier")
-        .remove("cloud_display_name")
-        .remove("cloud_bio")
-        .remove("cloud_avatar_url")
-        .apply()
-}
-
 private suspend fun cloudRequest(
     path: String,
     token: String,
@@ -880,49 +870,9 @@ private suspend fun cloudRequest(
         } finally { c.disconnect() }
     }
 
-private suspend fun requestCloudAuth(path: String, payload: JSONObject): CloudSession =
-    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val connection = (java.net.URL(API_BASE_URL + path).openConnection() as java.net.HttpURLConnection)
-        try {
-            connection.requestMethod = "POST"
-            connection.connectTimeout = 15000
-            connection.readTimeout = 20000
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.setRequestProperty("Accept", "application/json")
-            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-            val status = connection.responseCode
-            val responseText = (if (status in 200..299) connection.inputStream else connection.errorStream)
-                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            val response = runCatching { JSONObject(responseText) }.getOrElse { JSONObject() }
-            if (status !in 200..299) {
-                throw IllegalStateException(
-                    response.optString("message").ifBlank {
-                        when (response.optString("error")) {
-                            "IDENTIFIER_TAKEN" -> "这个账号已经注册，请切换到登录。"
-                            "INVALID_CREDENTIALS" -> "账号或密码不正确。"
-                            "INVALID_INPUT" -> "信息格式不正确，请检查账号和密码（密码至少 8 位）。"
-                            else -> "请求失败（$status），请稍后重试。"
-                        }
-                    }
-                )
-            }
-            val user = response.getJSONObject("user")
-            CloudSession(
-                userId = user.getString("id"),
-                identifier = user.getString("identifier"),
-                displayName = user.getString("displayName"),
-                accessToken = response.getString("accessToken"),
-                bio = user.optString("bio"),
-                avatarUrl = user.optString("avatarUrl").takeIf { it.isNotBlank() && it != "null" }
-            )
-        } finally {
-            connection.disconnect()
-        }
-    }
-
 @Composable
 private fun AuthScreen(onLogin: (CloudSession) -> Unit) {
+    val context = LocalContext.current
     var registerMode by remember { mutableStateOf(true) }
     var identifier by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
@@ -999,9 +949,11 @@ private fun AuthScreen(onLogin: (CloudSession) -> Unit) {
                             error = ""
                             scope.launch {
                                 try {
+                                    val authPrefs = context.getSharedPreferences("xia_xiao_ji_local", Context.MODE_PRIVATE)
                                     val payload = JSONObject()
                                         .put("identifier", id)
                                         .put("password", password)
+                                        .put("deviceId", CloudSessionVault.getOrCreateInstallationId(authPrefs))
                                     if (registerMode) payload.put("displayName", displayName.trim())
                                     val session = requestCloudAuth(
                                         if (registerMode) "/v1/auth/register" else "/v1/auth/login",
