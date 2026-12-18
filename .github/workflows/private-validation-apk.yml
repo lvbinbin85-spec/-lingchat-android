@@ -1,4 +1,5 @@
 name: Private signed validation APK (0.9.70 release validation)
+# Retry validation on the current candidate head; concurrency replaces any stale run.
 
 on:
   push:
