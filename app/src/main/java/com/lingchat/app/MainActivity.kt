@@ -2234,7 +2234,7 @@ private fun AssistantScreen(session: CloudSession) {
                         messages = messages + ChatMessage("视频任务未能提交：" + aiError, false, "现在")
                     } finally { sending = false }
                 }
-            }) { Text("确认生成") }
+            }) { Text(if (videoDuration > 12) "确认创建项目" else "确认生成") }
         },
         dismissButton = { TextButton(onClick = { showVideoConfirm = false }) { Text("取消") } }
     )
