@@ -1,5 +1,6 @@
 import { MockVideoProvider } from "../ai/mock-video-provider.js";
 import type { VideoSegmentInput, VideoProviderResult } from "../ai/video-provider.js";
+import { runWithLeaseHeartbeat } from "./lease-heartbeat.js";
 
 type ClaimedSegment = {
   id: string;
@@ -83,32 +84,20 @@ async function processOne(): Promise<boolean> {
     })),
     previousLastFrameObjectKey: segment.firstFrameObjectKey
   };
-  // Real video providers can take several minutes. Keep the 15-minute
-  // database lease alive while generation is in progress so another worker
-  // cannot reclaim the same segment and race its result.
-  let heartbeatInFlight = false;
-  const heartbeat = setInterval(async () => {
-    if (heartbeatInFlight) return;
-    heartbeatInFlight = true;
-    try {
+  // A failed renewal means this worker no longer owns the segment.
+  // Abort provider work where supported and, critically, never submit a
+  // result with an expired lease token.
+  const result: VideoProviderResult = await runWithLeaseHeartbeat({
+    intervalMs: 4 * 60 * 1000,
+    renew: async () => {
       await requestJson(
         "/internal/ai/video/segments/" + encodeURIComponent(segment.id) + "/heartbeat",
         {},
         segment.leaseToken
       );
-    } catch (error) {
-      console.error("[video-worker] lease heartbeat failed for segment", segment.id, error instanceof Error ? error.message : error);
-    } finally {
-      heartbeatInFlight = false;
-    }
-  }, 4 * 60 * 1000);
-
-  let result: VideoProviderResult;
-  try {
-    result = await provider.generate(input);
-  } finally {
-    clearInterval(heartbeat);
-  }
+    },
+    operation: (signal) => provider.generate({ ...input, signal })
+  });
   await requestJson(
     "/internal/ai/video/segments/" + encodeURIComponent(segment.id) + "/result",
     result,
