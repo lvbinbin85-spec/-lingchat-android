@@ -38,3 +38,19 @@ test("allows provider work to finish while lease renewals succeed", async () => 
   assert.equal(result, "completed");
   assert.ok(renewals >= 1);
 });
+
+test("treats a synchronous renewal throw as lease loss", async () => {
+  await assert.rejects(
+    runWithLeaseHeartbeat({
+      intervalMs: 5,
+      renew: () => { throw new Error("synchronous renewal failure"); },
+      operation: async (signal) => {
+        await new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return "must-not-be-accepted";
+      }
+    }),
+    VideoLeaseLostError
+  );
+});
