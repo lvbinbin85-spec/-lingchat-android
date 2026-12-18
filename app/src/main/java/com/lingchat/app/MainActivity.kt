@@ -96,6 +96,7 @@ private val PanelRaised = Color(0xFF282F37)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ensureNotificationChannels(this)
         window.statusBarColor = android.graphics.Color.rgb(17, 20, 24)
         window.navigationBarColor = android.graphics.Color.rgb(17, 20, 24)
         window.decorView.systemUiVisibility = 0
@@ -343,6 +344,17 @@ private fun XiaXiaoJiApp() {
         }
         sessionBootstrapComplete = true
     }
+
+    LaunchedEffect(signedIn?.accessToken, sessionBootstrapComplete) {
+        val current = signedIn
+        if (current != null && sessionBootstrapComplete) {
+            withContext(Dispatchers.IO) {
+                PushNotifications.scheduleAutomaticDeviceMaintenance(context)
+                PushNotifications.registerCurrentToken(context, current.accessToken)
+            }
+        }
+    }
+
     if (signedIn != null) {
         BackHandler(enabled = showGroupSettings || activeChat != null || detailTitle != null || selectedTab != MainTab.Messages) {
             when {
@@ -694,7 +706,11 @@ private fun XiaXiaoJiApp() {
             avatarUrl = signedIn.avatarUrl,
             accessToken = signedIn.accessToken,
             onLogout = {
-                scope.launch(Dispatchers.IO) { CloudSessionVault.revokeSession(context, signedIn) }
+                scope.launch(Dispatchers.IO) {
+                    PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
+                    PushNotifications.cancelAutomaticDeviceMaintenance(context)
+                    CloudSessionVault.revokeSession(context, signedIn)
+                }
                 clearCloudSession(prefs)
                 activeAccount = null
             },
