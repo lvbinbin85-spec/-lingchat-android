@@ -17,6 +17,8 @@ export type VideoSegmentInput = {
   characters: VideoReferenceInput[];
   scenes: VideoReferenceInput[];
   previousLastFrameObjectKey: string | null;
+  /** Aborted when the worker loses ownership of this segment lease. */
+  signal?: AbortSignal;
 };
 
 export type VideoProviderResult =
