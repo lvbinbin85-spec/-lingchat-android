@@ -14,7 +14,7 @@ type ClaimedSegment = {
   project: { id: string; userId: string };
 };
 
-const apiBaseUrl = (process.env.API_BASE_URL ?? "").replace(/\\/$/, "");
+const apiBaseUrl = (process.env.API_BASE_URL ?? "").replace(/\/+$/, "");
 const workerToken = process.env.VIDEO_WORKER_TOKEN ?? "";
 const pollMs = Math.max(1000, Number(process.env.VIDEO_WORKER_POLL_MS ?? 5000));
 
