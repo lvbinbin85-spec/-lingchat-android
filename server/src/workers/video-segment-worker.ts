@@ -1,7 +1,15 @@
 import { MockVideoProvider } from "../ai/mock-video-provider.js";
 import type { VideoSegmentInput } from "../ai/video-provider.js";
 
-type ClaimedSegment = VideoSegmentInput & {
+type ClaimedSegment = {
+  id: string;
+  projectId: string;
+  sequence: number;
+  duration: number;
+  prompt: string;
+  continuityPrompt: string;
+  attemptCount: number;
+  firstFrameObjectKey: string | null;
   leaseToken: string;
   project: { id: string; userId: string };
 };
@@ -46,13 +54,23 @@ async function processOne(): Promise<boolean> {
   const claimed = await requestJson<{ segment: ClaimedSegment | null }>("/internal/ai/video/segments/claim", {});
   if (!claimed.segment) return false;
   const segment = claimed.segment;
-  const result = await provider.generate(segment);
+  const input: VideoSegmentInput = {
+    segmentId: segment.id,
+    projectId: segment.projectId,
+    sequence: segment.sequence,
+    duration: segment.duration,
+    prompt: segment.prompt,
+    continuityPrompt: segment.continuityPrompt,
+    attemptCount: segment.attemptCount,
+    previousLastFrameObjectKey: segment.firstFrameObjectKey
+  };
+  const result = await provider.generate(input);
   await requestJson(
-    "/internal/ai/video/segments/" + encodeURIComponent(segment.segmentId) + "/result",
+    "/internal/ai/video/segments/" + encodeURIComponent(segment.id) + "/result",
     result,
     segment.leaseToken
   );
-  console.info("[video-worker]", provider.name, "reported mock failure for segment", segment.segmentId, "attempt", segment.attemptCount);
+  console.info("[video-worker]", provider.name, "reported mock failure for segment", segment.id, "attempt", segment.attemptCount);
   return true;
 }
 
