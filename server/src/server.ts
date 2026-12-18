@@ -1583,6 +1583,114 @@ app.get("/v1/ai/capabilities", async (request, reply) => {
     smsOtp: false
   } };
 });
+const videoProjectCreateSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  prompt: z.string().trim().min(3).max(8000),
+  targetDuration: z.union([z.literal(5), z.literal(10), z.literal(15), z.literal(30), z.literal(60), z.literal(120)]),
+  aspectRatio: z.enum(["16:9", "9:16", "1:1"]).default("16:9"),
+  style: z.string().trim().max(500).default("")
+});
+const videoReferenceSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  description: z.string().trim().min(1).max(4000)
+});
+
+function buildVideoSegmentPlan(prompt: string, totalDuration: number) {
+  const segmentDurations: number[] = [];
+  let remaining = totalDuration;
+  while (remaining > 0) {
+    const duration = Math.min(15, remaining);
+    segmentDurations.push(duration);
+    remaining -= duration;
+  }
+  return segmentDurations.map((duration, index) => {
+    const sequence = index + 1;
+    const total = segmentDurations.length;
+    const continuityPrompt = index === 0
+      ? "建立本项目的人物、服装、场景和视觉风格基准；为下一段保留清晰、稳定的动作收尾。"
+      : "严格延续上一段末帧中的人物身份、脸部特征、发型、服装、道具、场景、光线、色调和运动方向；从上一段动作自然继续，不要重置人物或场景。";
+    return {
+      sequence,
+      duration,
+      prompt: prompt + "\\n\\n分段说明：第 " + sequence + "/" + total + " 段。保持全片角色、服装、场景和镜头风格一致；本段时长约 " + duration + " 秒。",
+      continuityPrompt
+    };
+  });
+}
+
+app.post("/v1/ai/video/projects", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = videoProjectCreateSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", message: parsed.error.issues[0]?.message ?? "视频项目参数不正确。" });
+  const segments = buildVideoSegmentPlan(parsed.data.prompt, parsed.data.targetDuration);
+  const project = await prisma.videoProject.create({
+    data: {
+      userId,
+      title: parsed.data.title,
+      prompt: parsed.data.prompt,
+      targetDuration: parsed.data.targetDuration,
+      aspectRatio: parsed.data.aspectRatio,
+      style: parsed.data.style,
+      segments: { create: segments }
+    },
+    include: { segments: { orderBy: { sequence: "asc" } } }
+  });
+  return reply.code(201).send({ project });
+});
+
+app.get("/v1/ai/video/projects", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projects = await prisma.videoProject.findMany({
+    where: { userId },
+    orderBy: { updatedAt: "desc" },
+    take: 50,
+    include: { _count: { select: { segments: true, characters: true, scenes: true } } }
+  });
+  return { projects };
+});
+
+app.get("/v1/ai/video/projects/:projectId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projectId = (request.params as { projectId: string }).projectId;
+  const project = await prisma.videoProject.findFirst({
+    where: { id: projectId, userId },
+    include: {
+      characters: { orderBy: { createdAt: "asc" } },
+      scenes: { orderBy: { createdAt: "asc" } },
+      segments: { orderBy: { sequence: "asc" } }
+    }
+  });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  return { project };
+});
+
+app.post("/v1/ai/video/projects/:projectId/characters", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projectId = (request.params as { projectId: string }).projectId;
+  const parsed = videoReferenceSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", message: "人物参考资料不正确。" });
+  const project = await prisma.videoProject.findFirst({ where: { id: projectId, userId }, select: { id: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  const character = await prisma.videoCharacterReference.create({ data: { projectId, ...parsed.data } });
+  return reply.code(201).send({ character });
+});
+
+app.post("/v1/ai/video/projects/:projectId/scenes", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projectId = (request.params as { projectId: string }).projectId;
+  const parsed = videoReferenceSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", message: "场景参考资料不正确。" });
+  const project = await prisma.videoProject.findFirst({ where: { id: projectId, userId }, select: { id: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  const scene = await prisma.videoSceneReference.create({ data: { projectId, ...parsed.data } });
+  return reply.code(201).send({ scene });
+});
+
 const aiImageSchema = z.object({
   prompt: z.string().trim().min(1, "请先输入图片描述。").max(8000, "图片描述不能超过 8000 字。"),
   size: z.enum(["1024x1024", "1536x1024", "1024x1536"]).default("1024x1024")
