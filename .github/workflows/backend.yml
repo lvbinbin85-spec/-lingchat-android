@@ -2,7 +2,7 @@ name: Backend validation
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "integration/0.9.70-mainline-port"]
     paths:
       - "server/**"
       - ".github/workflows/backend.yml"
@@ -59,6 +59,36 @@ jobs:
         run: npx prisma migrate deploy
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+      - name: Verify upgrade preserves a legacy PushDevice table and rows
+        run: |
+          set -euo pipefail
+          export PGPASSWORD=test
+          createdb -h localhost -U test xiaxiaoji_legacy
+          psql -h localhost -U test -d xiaxiaoji_legacy -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE "User" ("id" TEXT PRIMARY KEY);
+          INSERT INTO "User" ("id") VALUES ('legacy-user');
+          CREATE TABLE "PushDevice" (
+            "id" TEXT PRIMARY KEY,
+            "userId" TEXT NOT NULL REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+            "token" TEXT NOT NULL,
+            "platform" TEXT NOT NULL DEFAULT 'ANDROID',
+            "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            "updatedAt" TIMESTAMP(3) NOT NULL,
+            "lastSeenAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+          );
+          CREATE UNIQUE INDEX "PushDevice_token_key" ON "PushDevice"("token");
+          CREATE INDEX "PushDevice_userId_lastSeenAt_idx" ON "PushDevice"("userId", "lastSeenAt");
+          INSERT INTO "PushDevice" ("id","userId","token","updatedAt")
+            VALUES ('legacy-device-row','legacy-user','legacy-fcm-token',CURRENT_TIMESTAMP);
+          SQL
+          psql -h localhost -U test -d xiaxiaoji_legacy -v ON_ERROR_STOP=1 -f prisma/migrations/20261219000000_installation_sessions_and_push_devices/migration.sql
+          psql -h localhost -U test -d xiaxiaoji_legacy -v ON_ERROR_STOP=1 -Atc \
+            "SELECT CASE WHEN count(*) = 1 AND min(\"id\") = 'legacy-device-row' AND min(\"deviceId\") IS NULL THEN 'legacy-row-preserved' ELSE 'legacy-row-check-failed' END FROM \"PushDevice\";" | grep -qx 'legacy-row-preserved'
+          psql -h localhost -U test -d xiaxiaoji_legacy -v ON_ERROR_STOP=1 -Atc \
+            "SELECT to_regclass('\"AuthSession\"') IS NOT NULL;" | grep -qx 't'
+          echo "Legacy PushDevice row preserved; AuthSession and new deviceId schema created."
+        env:
+          PGPASSWORD: test
       - name: Start API and verify health
         run: |
           npm start > /tmp/xiaxiaoji-api.log 2>&1 &
@@ -143,6 +173,101 @@ jobs:
           echo "THIRD_TOKEN=$third_token" >> "$GITHUB_ENV"
           echo "THIRD_ID=$third_id" >> "$GITHUB_ENV"
           echo "GROUP_ID=$group_id" >> "$GITHUB_ENV"
+      - name: Smoke test multi-device sessions, refresh rotation and push binding
+        env:
+          JWT_SECRET: ci-only-secret-with-more-than-thirty-two-characters
+        run: |
+          set -euo pipefail
+          device_one="11111111-1111-4111-8111-111111111111"
+          # Exercise pre-0.9.70 signed JWTs, which did not include a jti claim.
+          legacy_account=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"identifier":"legacy-no-jti@example.test","displayName":"旧令牌升级测试","password":"legacy-session-password"}')
+          legacy_user_id=$(printf '%s' "$legacy_account" | jq -r '.user.id')
+          legacy_device_id="33333333-3333-4333-8333-333333333333"
+          legacy_token=$(node - "$legacy_user_id" <<'NODE'
+          const crypto = require("node:crypto");
+          const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+          const now = Math.floor(Date.now() / 1000);
+          const header = encode({ alg: "HS256", typ: "JWT" });
+          const payload = encode({ sub: process.argv[2], iat: now, exp: now + 3600 });
+          const unsigned = header + "." + payload;
+          const signature = crypto.createHmac("sha256", process.env.JWT_SECRET).update(unsigned).digest("base64url");
+          process.stdout.write(unsigned + "." + signature);
+          NODE
+          )
+          legacy_upgrade=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/session/upgrade \
+            -H "Authorization: Bearer $legacy_token" -H "Content-Type: application/json" \
+            -d "{\"deviceId\":\"$legacy_device_id\"}")
+          test "$(printf '%s' "$legacy_upgrade" | jq -r '.deviceId')" = "$legacy_device_id"
+          test -n "$(printf '%s' "$legacy_upgrade" | jq -r '.refreshToken')"
+          legacy_replay_status=$(curl --silent --output /tmp/legacy-upgrade-replay.json --write-out "%{http_code}" \
+            -X POST http://127.0.0.1:8080/v1/auth/session/upgrade -H "Authorization: Bearer $legacy_token" \
+            -H "Content-Type: application/json" -d '{"deviceId":"44444444-4444-4444-8444-444444444444"}')
+          test "$legacy_replay_status" = "401"
+
+          device_two="22222222-2222-4222-8222-222222222222"
+          account=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/register \
+            -H "Content-Type: application/json" \
+            -d "{\"identifier\":\"sessions@example.test\",\"displayName\":\"多设备测试\",\"password\":\"session-test-password\",\"deviceId\":\"$device_one\"}")
+          token_one=$(printf '%s' "$account" | jq -r '.accessToken')
+          session_one=$(printf '%s' "$account" | jq -r '.sessionId')
+          refresh_one=$(printf '%s' "$account" | jq -r '.refreshToken')
+          test -n "$token_one" && test "$session_one" != "null" && test -n "$refresh_one"
+
+          second=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/login \
+            -H "Content-Type: application/json" \
+            -d "{\"identifier\":\"sessions@example.test\",\"password\":\"session-test-password\",\"deviceId\":\"$device_two\"}")
+          token_two=$(printf '%s' "$second" | jq -r '.accessToken')
+          session_two=$(printf '%s' "$second" | jq -r '.sessionId')
+          refresh_two=$(printf '%s' "$second" | jq -r '.refreshToken')
+          test "$session_one" != "$session_two"
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/me -H "Authorization: Bearer $token_one" | jq -e '.user.identifier == "sessions@example.test"'
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/me -H "Authorization: Bearer $token_two" | jq -e '.user.identifier == "sessions@example.test"'
+
+          rotated=$(curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/refresh \
+            -H "Content-Type: application/json" \
+            -d "{\"sessionId\":\"$session_one\",\"deviceId\":\"$device_one\",\"refreshToken\":\"$refresh_one\"}")
+          token_one_rotated=$(printf '%s' "$rotated" | jq -r '.accessToken')
+          refresh_one_rotated=$(printf '%s' "$rotated" | jq -r '.refreshToken')
+          replay_status=$(curl --silent --output /tmp/refresh-replay.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/auth/refresh \
+            -H "Content-Type: application/json" \
+            -d "{\"sessionId\":\"$session_one\",\"deviceId\":\"$device_one\",\"refreshToken\":\"$refresh_one\"}")
+          test "$replay_status" = "401"
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/me -H "Authorization: Bearer $token_one_rotated" | jq -e '.user.identifier == "sessions@example.test"'
+
+          fcm_token="fcm-test-token-0123456789-abcdef0123456789"
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/push/devices \
+            -H "Authorization: Bearer $token_two" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$fcm_token\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_two\"}" > /dev/null
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/push/devices/status \
+            -H "Authorization: Bearer $token_two" | jq -e '.deviceCount == 1'
+          # Legacy installed clients do not send deviceId. The API must infer
+          # the installation from the authenticated session instead of breaking FCM.
+          legacy_fcm_token="fcm-legacy-client-token-0123456789-abcdef0123456789"
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/push/devices \
+            -H "Authorization: Bearer $token_two" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$legacy_fcm_token\",\"platform\":\"ANDROID\"}" > /dev/null
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/push/devices/status \
+            -H "Authorization: Bearer $token_two" | jq -e '.deviceCount == 1'
+          mismatch_status=$(curl --silent --output /tmp/push-device-mismatch.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/push/devices \
+            -H "Authorization: Bearer $token_two" -H "Content-Type: application/json" \
+            -d "{\"token\":\"another-fcm-test-token-0123456789-abcdef\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_one\"}")
+          test "$mismatch_status" = "403"
+
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/auth/logout \
+            -H "Content-Type: application/json" \
+            -d "{\"sessionId\":\"$session_one\",\"deviceId\":\"$device_one\",\"refreshToken\":\"$refresh_one_rotated\"}" > /dev/null
+          revoked_status=$(curl --silent --output /tmp/revoked-session.json --write-out "%{http_code}" http://127.0.0.1:8080/v1/me -H "Authorization: Bearer $token_one_rotated")
+          test "$revoked_status" = "401"
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/me -H "Authorization: Bearer $token_two" | jq -e '.user.identifier == "sessions@example.test"'
+          curl --fail --silent --show-error -X DELETE http://127.0.0.1:8080/v1/push/devices \
+            -H "Authorization: Bearer $token_two" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$fcm_token\"}" > /dev/null
+          curl --fail --silent --show-error -X DELETE http://127.0.0.1:8080/v1/push/devices \
+            -H "Authorization: Bearer $token_two" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$legacy_fcm_token\"}" > /dev/null
+          echo "Multi-device session isolation, refresh replay rejection, single-device logout and push binding passed."
       - name: Smoke test realtime WebSocket delivery
         run: |
           node --input-type=module <<'NODE'
