@@ -1675,6 +1675,89 @@ app.post("/v1/ai/video/projects/:projectId/queue", { config: { rateLimit: { max:
   });
 });
 
+
+const videoSegmentResultSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("COMPLETED"),
+    videoObjectKey: z.string().trim().min(1).max(500),
+    lastFrameObjectKey: z.string().trim().min(1).max(500)
+  }),
+  z.object({
+    status: z.literal("FAILED"),
+    failureMessage: z.string().trim().min(1).max(1000)
+  })
+]);
+
+app.post("/internal/ai/video/segments/:segmentId/result", async (request, reply) => {
+  const expected = process.env.VIDEO_WORKER_TOKEN ?? "";
+  const supplied = request.headers["x-video-worker-token"];
+  if (expected.length < 32 || typeof supplied !== "string" || supplied.length !== expected.length) {
+    return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+  }
+  const expectedDigest = createHmac("sha256", expected).update("xiaxiaoji-video-worker").digest();
+  const suppliedDigest = createHmac("sha256", supplied).update("xiaxiaoji-video-worker").digest();
+  if (!expectedDigest.equals(suppliedDigest)) return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+
+  const parsed = videoSegmentResultSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_SEGMENT_RESULT" });
+  const segmentId = (request.params as { segmentId: string }).segmentId;
+  const segment = await prisma.videoSegment.findUnique({
+    where: { id: segmentId },
+    include: { project: { select: { id: true, userId: true } } }
+  });
+  if (!segment) return reply.code(404).send({ error: "VIDEO_SEGMENT_NOT_FOUND" });
+  if (segment.status !== "PROCESSING") return reply.code(409).send({ error: "VIDEO_SEGMENT_NOT_PROCESSING" });
+
+  if (parsed.data.status === "COMPLETED") {
+    const prefix = "users/" + segment.project.userId + "/video-projects/" + segment.projectId + "/segments/" + segment.sequence + "/";
+    if (!parsed.data.videoObjectKey.startsWith(prefix) || !parsed.data.lastFrameObjectKey.startsWith(prefix) ||
+        parsed.data.videoObjectKey.includes("..") || parsed.data.lastFrameObjectKey.includes("..")) {
+      return reply.code(400).send({ error: "INVALID_SEGMENT_OUTPUT_KEY" });
+    }
+    const storage = getStorageClient();
+    const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+    if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED" });
+    try {
+      const [video, frame] = await Promise.all([
+        storage.send(new HeadObjectCommand({ Bucket: bucket, Key: parsed.data.videoObjectKey })),
+        storage.send(new HeadObjectCommand({ Bucket: bucket, Key: parsed.data.lastFrameObjectKey }))
+      ]);
+      if (video.ContentType !== "video/mp4" || !frame.ContentType || !["image/jpeg", "image/png", "image/webp"].includes(frame.ContentType)) {
+        return reply.code(400).send({ error: "INVALID_SEGMENT_OUTPUT_TYPE" });
+      }
+    } catch {
+      return reply.code(400).send({ error: "SEGMENT_OUTPUT_NOT_UPLOADED" });
+    }
+    await prisma.videoSegment.update({
+      where: { id: segmentId },
+      data: {
+        status: "COMPLETED",
+        videoObjectKey: parsed.data.videoObjectKey,
+        lastFrameObjectKey: parsed.data.lastFrameObjectKey,
+        failureMessage: null
+      }
+    });
+    const remaining = await prisma.videoSegment.count({
+      where: { projectId: segment.projectId, status: { not: "COMPLETED" } }
+    });
+    await prisma.videoProject.update({
+      where: { id: segment.projectId },
+      data: { status: remaining === 0 ? "COMPLETED" : "PROCESSING" }
+    });
+    return { segmentId, status: "COMPLETED", remainingSegments: remaining };
+  }
+
+  await prisma.videoSegment.update({
+    where: { id: segmentId },
+    data: { status: "FAILED", failureMessage: parsed.data.failureMessage.slice(0, 1000) }
+  });
+  await prisma.videoProject.update({
+    where: { id: segment.projectId },
+    data: { status: "FAILED" }
+  });
+  return { segmentId, status: "FAILED" };
+});
+
 app.post("/internal/ai/video/segments/claim", async (request, reply) => {
   const expected = process.env.VIDEO_WORKER_TOKEN ?? "";
   const supplied = request.headers["x-video-worker-token"];
