@@ -84,7 +84,7 @@ jobs:
           echo "ANDROID_RELEASE_KEY_ALIAS=$ANDROID_RELEASE_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ANDROID_RELEASE_KEY_PASSWORD=$ANDROID_RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
       - name: Build signed release APK
-        run: gradle --no-daemon --stacktrace --console=plain :app:assembleRelease
+        run: gradle --no-daemon --stacktrace --info --console=plain :app:assembleRelease
       - name: Verify APK signature, package and version
         shell: bash
         run: |
