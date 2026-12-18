@@ -2114,7 +2114,7 @@ private fun AssistantScreen(session: CloudSession) {
                 )
                 Spacer(Modifier.width(8.dp))
                 Button(
-                    enabled = !sending && (aiMode != "video" || videoServiceEnabled),
+                    enabled = !sending && (aiMode != "video" || videoDuration > 12 || videoServiceEnabled),
                     onClick = {
                         if (draft.isNotBlank() && !sending) {
                             if (aiMode == "video") {
