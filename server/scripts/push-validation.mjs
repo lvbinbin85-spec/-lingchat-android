@@ -44,16 +44,18 @@ async function request(path, { token, method = "GET", body } = {}) {
 }
 
 async function createAccount(label) {
+  const deviceId = randomUUID();
   const result = await request("/v1/auth/register", {
     method: "POST",
     body: {
       identifier: "push-ci-" + label + "-" + Date.now() + "@example.test",
       displayName: "推送测试" + label,
-      password: "push-ci-password-123"
+      password: "push-ci-password-123",
+      deviceId
     }
   });
   assert(result.body?.accessToken, "registration did not return an access token for " + label);
-  return { accessToken: result.body.accessToken, user: result.body.user };
+  return { accessToken: result.body.accessToken, user: result.body.user, deviceId };
 }
 
 async function addFriend(sender, receiver) {
@@ -84,13 +86,13 @@ async function registerDevice(account, tokenValue) {
   const result = await request("/v1/push/devices", {
     token: account.accessToken,
     method: "POST",
-    body: { token: tokenValue, platform: "ANDROID" }
+    body: { token: tokenValue, platform: "ANDROID", deviceId: account.deviceId }
   });
   assert(result.status === 204, "device registration did not return HTTP 204");
   const verified = await request("/v1/push/devices/verify", {
     token: account.accessToken,
     method: "POST",
-    body: { token: tokenValue, platform: "ANDROID" }
+    body: { token: tokenValue, platform: "ANDROID", deviceId: account.deviceId }
   });
   assert(verified.body?.currentDeviceRegistered === true, "current device token was not linked to the account");
   return verified.body;
@@ -170,6 +172,7 @@ async function main() {
   for (let index = 0; index < recipientADevices.length; index++) {
     const installation = {
       ...recipientA,
+      deviceId: randomUUID(),
       accessToken: createInstallationSession(recipientA.user.id)
     };
     recipientAStatus = await registerDevice(installation, recipientADevices[index]);
