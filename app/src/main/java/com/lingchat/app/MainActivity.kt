@@ -714,12 +714,13 @@ private fun XiaXiaoJiApp() {
             avatarUrl = signedIn.avatarUrl,
             accessToken = signedIn.accessToken,
             onLogout = {
+                // Stop queued token refresh/registration work before revoking the
+                // session. revokeSession clears the encrypted local session while
+                // holding the same lock used by refreshSession().
+                PushNotifications.cancelAutomaticDeviceMaintenance(context)
                 scope.launch(Dispatchers.IO) {
-                    PushNotifications.unregisterCurrentToken(context, signedIn.accessToken)
-                    PushNotifications.cancelAutomaticDeviceMaintenance(context)
                     CloudSessionVault.revokeSession(context, signedIn)
                 }
-                clearCloudSession(prefs)
                 activeAccount = null
             },
             onOpen = { detailTitle = it }
