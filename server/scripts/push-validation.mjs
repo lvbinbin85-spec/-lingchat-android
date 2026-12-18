@@ -170,11 +170,18 @@ async function main() {
   // separate real app installs do. No two-device assumption is built into CI.
   let recipientAStatus;
   for (let index = 0; index < recipientADevices.length; index++) {
+    const deviceId = randomUUID();
+    const upgraded = await request("/v1/auth/session/upgrade", {
+      token: createInstallationSession(recipientA.user.id),
+      method: "POST",
+      body: { deviceId }
+    });
     const installation = {
       ...recipientA,
-      deviceId: randomUUID(),
-      accessToken: createInstallationSession(recipientA.user.id)
+      deviceId,
+      accessToken: upgraded.body?.accessToken
     };
+    assert(installation.accessToken, "legacy installation session upgrade failed");
     recipientAStatus = await registerDevice(installation, recipientADevices[index]);
     assert(
       recipientAStatus.deviceCount === index + 1,
