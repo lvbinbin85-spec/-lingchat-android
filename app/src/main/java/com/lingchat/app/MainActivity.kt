@@ -13,6 +13,12 @@ import android.os.Handler
 import android.os.Looper
 import android.net.Uri
 import android.content.Intent
+import android.content.ContentValues
+import android.provider.MediaStore
+import android.os.Environment
+import android.widget.VideoView
+import android.widget.MediaController
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Dispatchers
@@ -2031,6 +2037,81 @@ private fun AssistantScreen(session: CloudSession) {
     var videoImageUrl by remember { mutableStateOf("") }
     var showVideoConfirm by remember { mutableStateOf(false) }
     var videoServiceEnabled by remember { mutableStateOf(false) }
+    var videoProjects by remember(session.userId) { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var activeVideoProjectId by remember(session.userId) { mutableStateOf("") }
+    var activeVideoUrl by remember(session.userId) { mutableStateOf("") }
+    var videoProjectError by remember { mutableStateOf("") }
+    var savingVideo by remember { mutableStateOf(false) }
+    suspend fun refreshVideoProjects() {
+        try {
+            val response = cloudRequest("/v1/ai/video/projects", session.accessToken)
+            val array = response.optJSONArray("projects")
+            videoProjects = (0 until (array?.length() ?: 0)).mapNotNull { array?.optJSONObject(it) }
+            videoProjectError = ""
+        } catch (e: Exception) {
+            videoProjectError = e.message ?: "项目列表加载失败"
+        }
+    }
+    suspend fun loadVideoPreview(projectId: String) {
+        try {
+            val result = cloudRequest("/v1/ai/video/projects/$projectId/video-url", session.accessToken)
+            activeVideoProjectId = projectId
+            activeVideoUrl = result.getString("url")
+            videoProjectError = ""
+        } catch (e: Exception) {
+            videoProjectError = e.message ?: "视频暂时无法播放"
+        }
+    }
+    suspend fun saveVideoToGallery(projectId: String) {
+        if (savingVideo) return
+        savingVideo = true
+        try {
+            val result = cloudRequest("/v1/ai/video/projects/$projectId/video-url", session.accessToken)
+            val url = result.getString("url")
+            withContext(Dispatchers.IO) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, "夏小集_${projectId.take(12)}.mp4")
+                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/夏小集")
+                        put(MediaStore.Video.Media.IS_PENDING, 1)
+                    }
+                }
+                val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("无法创建相册视频文件")
+                try {
+                    val connection = (java.net.URL(url).openConnection() as java.net.HttpURLConnection)
+                    connection.connectTimeout = 15000
+                    connection.readTimeout = 120000
+                    try {
+                        val status = connection.responseCode
+                        if (status !in 200..299) throw IllegalStateException("视频下载失败（HTTP $status）")
+                        context.contentResolver.openOutputStream(uri, "w")?.use { output ->
+                            connection.inputStream.use { input -> input.copyTo(output) }
+                        } ?: throw IllegalStateException("无法写入相册")
+                    } finally { connection.disconnect() }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                        context.contentResolver.update(uri, done, null, null)
+                    }
+                } catch (e: Exception) {
+                    context.contentResolver.delete(uri, null, null)
+                    throw e
+                }
+            }
+            videoProjectError = "已保存到手机相册的“夏小集”文件夹"
+        } catch (e: Exception) {
+            videoProjectError = e.message ?: "保存视频失败"
+        } finally { savingVideo = false }
+    }
+    LaunchedEffect(aiMode, session.accessToken) {
+        if (aiMode == "video") {
+            while (true) {
+                refreshVideoProjects()
+                delay(10000L)
+            }
+        }
+    }
     LaunchedEffect(session.accessToken) {
         try {
             val capabilities = cloudRequest("/v1/ai/capabilities", session.accessToken).optJSONObject("capabilities")
@@ -2102,6 +2183,59 @@ private fun AssistantScreen(session: CloudSession) {
                     }
                     OutlinedTextField(value = videoImageUrl, onValueChange = { videoImageUrl = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("可选：公开 HTTPS 图片地址，用于图生视频") })
                     Text(if (videoDuration > 12) "连续剧情项目 · 自动拆分分段 · 当前创建项目规划，不会调用收费模型" else if (videoServiceEnabled) "Agnes Video 2.5 Flash · 720P · 单段短视频" else "短视频服务暂不可用；长视频可先创建分段项目规划。", color = Sub, fontSize = 10.sp)
+                    if (videoProjects.isNotEmpty()) {
+                        Text("我的连续视频项目", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+                        videoProjects.take(5).forEach { project ->
+                            val projectId = project.optString("id")
+                            val status = project.optString("status")
+                            val count = project.optJSONObject("_count")?.optInt("segments") ?: 0
+                            val statusLabel = when (status) {
+                                "COMPLETED" -> "已完成"
+                                "ASSEMBLING", "MERGING" -> "正在合成"
+                                "ASSEMBLY_FAILED" -> "合成失败，可重试"
+                                "QUEUED" -> "排队中"
+                                "PROCESSING" -> "生成中"
+                                "FAILED" -> "生成失败"
+                                else -> "待完善"
+                            }
+                            Row(Modifier.fillMaxWidth().padding(top = 5.dp).background(AppBg, RoundedCornerShape(10.dp)).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(project.optString("title", "连续视频项目"), color = Ink, fontSize = 11.sp, maxLines = 1)
+                                    Text("$statusLabel · $count 个片段 · ${project.optInt("targetDuration")} 秒", color = Sub, fontSize = 10.sp)
+                                }
+                                if (status == "COMPLETED") {
+                                    TextButton(onClick = { scope.launch { loadVideoPreview(projectId) } }) { Text("预览", fontSize = 11.sp) }
+                                    TextButton(enabled = !savingVideo, onClick = { scope.launch { saveVideoToGallery(projectId) } }) { Text(if (savingVideo) "保存中" else "保存", fontSize = 11.sp) }
+                                } else if (status == "ASSEMBLY_FAILED") {
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            try {
+                                                cloudRequest("/v1/ai/video/projects/$projectId/assemble", session.accessToken, "POST", JSONObject())
+                                                refreshVideoProjects()
+                                            } catch (e: Exception) { videoProjectError = e.message ?: "重新合成失败" }
+                                        }
+                                    }) { Text("重试合成", fontSize = 11.sp) }
+                                }
+                            }
+                        }
+                    } else {
+                        Text("创建的连续视频项目会显示在这里；完成合成后可预览并保存到手机相册。", color = Sub, fontSize = 10.sp, modifier = Modifier.padding(top = 6.dp))
+                    }
+                    if (activeVideoUrl.isNotBlank()) {
+                        Text("视频预览", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+                        AndroidView(
+                            modifier = Modifier.fillMaxWidth().height(190.dp).clip(RoundedCornerShape(10.dp)),
+                            factory = { viewContext ->
+                                VideoView(viewContext).apply {
+                                    setMediaController(MediaController(viewContext))
+                                    setVideoURI(Uri.parse(activeVideoUrl))
+                                    setOnPreparedListener { player -> player.isLooping = false; start() }
+                                }
+                            },
+                            update = { view -> if (view.tag != activeVideoUrl) { view.tag = activeVideoUrl; view.setVideoURI(Uri.parse(activeVideoUrl)) } }
+                        )
+                    }
+                    if (videoProjectError.isNotBlank()) Text(videoProjectError, color = Color(0xFFB45309), fontSize = 10.sp)
                 }
             }
             Row(Modifier.fillMaxWidth().background(White).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2180,7 +2314,7 @@ private fun AssistantScreen(session: CloudSession) {
                                 .put("style", "")
                             val project = cloudRequest("/v1/ai/video/projects", session.accessToken, "POST", payload).getJSONObject("project")
                             val segmentCount = project.optJSONArray("segments")?.length() ?: 0
-                            messages = messages + ChatMessage("连续视频项目已创建：${videoDuration} 秒，已规划 ${segmentCount} 个片段。当前已保存项目和分段计划；人物/场景参考、模型逐段生成及自动合成将在后续阶段接入。本次没有调用视频模型。项目编号：${project.optString("id")}", false, "现在")
+                            messages = messages + ChatMessage("连续视频项目已创建：${videoDuration} 秒，已规划 ${segmentCount} 个片段。可在下方“我的连续视频项目”查看状态；生成服务启用并完成合成后，可直接预览或保存到手机相册。本次没有调用视频模型。项目编号：${project.optString("id")}", false, "现在")
                         } else {
                             val payload = JSONObject().put("prompt", prompt).put("duration", videoDuration).put("aspectRatio", videoAspectRatio)
                             if (videoImageUrl.startsWith("https://")) payload.put("imageUrl", videoImageUrl.trim())
