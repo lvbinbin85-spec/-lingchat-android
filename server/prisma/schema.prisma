@@ -250,6 +250,10 @@ model VideoSegment {
   videoObjectKey     String?
   providerTaskId     String?
   failureMessage     String?
+  attemptCount       Int      @default(0)
+  lockedAt           DateTime?
+  leaseExpiresAt     DateTime?
+  nextAttemptAt      DateTime?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
   project            VideoProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
@@ -257,6 +261,7 @@ model VideoSegment {
   @@unique([projectId, sequence])
   @@index([projectId, status, sequence])
   @@index([providerTaskId])
+  @@index([status, nextAttemptAt, leaseExpiresAt, createdAt])
 }
 
 model Favorite {
