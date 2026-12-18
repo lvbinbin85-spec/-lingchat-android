@@ -27,7 +27,7 @@ if (process.env.VIDEO_PROVIDER !== "minimax-h3") {
 
 const store = new S3VideoMediaStore();
 const provider = new MiniMaxH3VideoProvider({ apiKey, mediaStore: {
-  createReadUrl: (key, expiry) => store.createReadUrl(key, expiry),
+  createReadUrl: (key, userId, projectId, expiry) => store.createReadUrl(key, userId, projectId, expiry),
   persistVideoFromUrl: (args) => store.persistVideoFromUrl(args),
   extractAndPersistLastFrame: (args) => store.extractAndPersistLastFrame(args)
 } });
