@@ -59,6 +59,37 @@ jobs:
         run: npx prisma migrate deploy
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/xiaxiaoji_test?schema=public
+      - name: Verify upgrade preserves a legacy PushDevice table and rows
+        working-directory: .
+        run: |
+          set -euo pipefail
+          createdb -h localhost -U test xiaxiaoji_legacy
+          export PGPASSWORD=test
+          psql -h localhost -U test -d xiaxiaoji_legacy -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE "User" ("id" TEXT PRIMARY KEY);
+          INSERT INTO "User" ("id") VALUES ('legacy-user');
+          CREATE TABLE "PushDevice" (
+            "id" TEXT PRIMARY KEY,
+            "userId" TEXT NOT NULL REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+            "token" TEXT NOT NULL,
+            "platform" TEXT NOT NULL DEFAULT 'ANDROID',
+            "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            "updatedAt" TIMESTAMP(3) NOT NULL,
+            "lastSeenAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+          );
+          CREATE UNIQUE INDEX "PushDevice_token_key" ON "PushDevice"("token");
+          CREATE INDEX "PushDevice_userId_lastSeenAt_idx" ON "PushDevice"("userId", "lastSeenAt");
+          INSERT INTO "PushDevice" ("id","userId","token","updatedAt")
+            VALUES ('legacy-device-row','legacy-user','legacy-fcm-token',CURRENT_TIMESTAMP);
+          SQL
+          psql -h localhost -U test -d xiaxiaoji_legacy -v ON_ERROR_STOP=1 -f prisma/migrations/20261219000000_installation_sessions_and_push_devices/migration.sql
+          psql -h localhost -U test -d xiaxiaoji_legacy -v ON_ERROR_STOP=1 -Atc \
+            "SELECT CASE WHEN count(*) = 1 AND min(\"id\") = 'legacy-device-row' AND min(\"deviceId\") IS NULL THEN 'legacy-row-preserved' ELSE 'legacy-row-check-failed' END FROM \"PushDevice\";" | grep -qx 'legacy-row-preserved'
+          psql -h localhost -U test -d xiaxiaoji_legacy -v ON_ERROR_STOP=1 -Atc \
+            "SELECT to_regclass('\"AuthSession\"') IS NOT NULL;" | grep -qx 't'
+          echo "Legacy PushDevice row preserved; AuthSession and new deviceId schema created."
+        env:
+          PGPASSWORD: test
       - name: Start API and verify health
         run: |
           npm start > /tmp/xiaxiaoji-api.log 2>&1 &
