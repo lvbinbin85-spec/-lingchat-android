@@ -8,10 +8,12 @@ import bcrypt from "bcryptjs";
 import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { z } from "zod";
-import { createHash, createHmac } from "node:crypto";
-import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AccessToken } from "livekit-server-sdk";
+import { buildVideoSegmentPlan } from "./ai/video-project-planning.js";
+import { S3VideoMediaStore } from "./ai/s3-video-media-store.js";
 
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? "0.0.0.0";
@@ -1583,6 +1585,524 @@ app.get("/v1/ai/capabilities", async (request, reply) => {
     smsOtp: false
   } };
 });
+const videoProjectCreateSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  prompt: z.string().trim().min(3).max(8000),
+  targetDuration: z.union([z.literal(5), z.literal(10), z.literal(15), z.literal(30), z.literal(60), z.literal(120)]),
+  aspectRatio: z.enum(["16:9", "9:16", "1:1"]).default("16:9"),
+  style: z.string().trim().max(500).default("")
+});
+const videoReferenceSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  description: z.string().trim().min(1).max(4000)
+});
+
+app.post("/v1/ai/video/projects", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const parsed = videoProjectCreateSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", message: parsed.error.issues[0]?.message ?? "视频项目参数不正确。" });
+  const segments = buildVideoSegmentPlan(parsed.data.prompt, parsed.data.targetDuration);
+  const project = await prisma.videoProject.create({
+    data: {
+      userId,
+      title: parsed.data.title,
+      prompt: parsed.data.prompt,
+      targetDuration: parsed.data.targetDuration,
+      aspectRatio: parsed.data.aspectRatio,
+      style: parsed.data.style,
+      segments: { create: segments }
+    },
+    include: { segments: { orderBy: { sequence: "asc" } } }
+  });
+  return reply.code(201).send({ project });
+});
+
+app.get("/v1/ai/video/projects", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projects = await prisma.videoProject.findMany({
+    where: { userId },
+    orderBy: { updatedAt: "desc" },
+    take: 50,
+    include: { _count: { select: { segments: true, characters: true, scenes: true } } }
+  });
+  return { projects };
+});
+
+
+app.post("/v1/ai/video/projects/:projectId/queue", { config: { rateLimit: { max: 5, timeWindow: "1 minute" } } }, async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projectId = (request.params as { projectId: string }).projectId;
+  const project = await prisma.videoProject.findFirst({
+    where: { id: projectId, userId },
+    include: {
+      characters: { select: { id: true, imageObjectKey: true } },
+      scenes: { select: { id: true, imageObjectKey: true } },
+      segments: { select: { id: true, status: true } }
+    }
+  });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  if (project.status === "QUEUED" || project.status === "PROCESSING") {
+    return reply.code(409).send({ error: "VIDEO_PROJECT_ALREADY_QUEUED", status: project.status });
+  }
+  if (project.segments.length === 0) return reply.code(409).send({ error: "VIDEO_PROJECT_HAS_NO_SEGMENTS" });
+  const missingCharacters = project.characters.filter((item) => !item.imageObjectKey).length;
+  const missingScenes = project.scenes.filter((item) => !item.imageObjectKey).length;
+  if (missingCharacters || missingScenes) {
+    return reply.code(409).send({
+      error: "VIDEO_REFERENCES_INCOMPLETE",
+      message: "请先完成已添加人物和场景的参考图上传，或删除尚未完成的参考资料。",
+      missingCharacters,
+      missingScenes
+    });
+  }
+  const queued = await prisma.$transaction(async (tx) => {
+    const changed = await tx.videoSegment.updateMany({
+      where: { projectId, status: { in: ["PLANNED", "FAILED"] } },
+      data: { status: "QUEUED", failureMessage: null, providerTaskId: null, attemptCount: 0, lockedAt: null, leaseExpiresAt: null, leaseToken: null, nextAttemptAt: new Date() }
+    });
+    if (changed.count === 0) return 0;
+    await tx.videoProject.update({ where: { id: projectId }, data: { status: "QUEUED" } });
+    return changed.count;
+  });
+  if (queued === 0) return reply.code(409).send({ error: "VIDEO_PROJECT_NOT_QUEUEABLE" });
+  return reply.code(202).send({
+    projectId,
+    status: "QUEUED",
+    queuedSegments: queued,
+    message: "分段任务已写入数据库队列；后台生成工作进程尚未启用，因此当前不会调用视频模型。"
+  });
+});
+
+
+const videoSegmentResultSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("COMPLETED"),
+    videoObjectKey: z.string().trim().min(1).max(500),
+    lastFrameObjectKey: z.string().trim().min(1).max(500)
+  }),
+  z.object({
+    status: z.literal("FAILED"),
+    failureMessage: z.string().trim().min(1).max(1000)
+  })
+]);
+
+app.post("/internal/ai/video/segments/:segmentId/result", async (request, reply) => {
+  const expected = process.env.VIDEO_WORKER_TOKEN ?? "";
+  const supplied = request.headers["x-video-worker-token"];
+  if (expected.length < 32 || typeof supplied !== "string" || supplied.length !== expected.length) {
+    return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+  }
+  const expectedDigest = createHmac("sha256", expected).update("xiaxiaoji-video-worker").digest();
+  const suppliedDigest = createHmac("sha256", supplied).update("xiaxiaoji-video-worker").digest();
+  if (!timingSafeEqual(expectedDigest, suppliedDigest)) return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+
+  const parsed = videoSegmentResultSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_SEGMENT_RESULT" });
+  const segmentId = (request.params as { segmentId: string }).segmentId;
+  const segment = await prisma.videoSegment.findUnique({
+    where: { id: segmentId },
+    include: { project: { select: { id: true, userId: true } } }
+  });
+  if (!segment) return reply.code(404).send({ error: "VIDEO_SEGMENT_NOT_FOUND" });
+  const suppliedLeaseToken = request.headers["x-video-segment-lease-token"];
+  if (typeof suppliedLeaseToken !== "string" || !segment.leaseToken) return reply.code(409).send({ error: "VIDEO_SEGMENT_LEASE_MISMATCH" });
+  const storedLeaseDigest = createHash("sha256").update(segment.leaseToken).digest();
+  const suppliedLeaseDigest = createHash("sha256").update(suppliedLeaseToken).digest();
+  if (!timingSafeEqual(storedLeaseDigest, suppliedLeaseDigest)) return reply.code(409).send({ error: "VIDEO_SEGMENT_LEASE_MISMATCH" });
+  if (segment.status !== "PROCESSING") return reply.code(409).send({ error: "VIDEO_SEGMENT_NOT_PROCESSING" });
+
+  if (parsed.data.status === "COMPLETED") {
+    const prefix = "users/" + segment.project.userId + "/video-projects/" + segment.projectId + "/segments/" + segment.sequence + "/";
+    if (!parsed.data.videoObjectKey.startsWith(prefix) || !parsed.data.lastFrameObjectKey.startsWith(prefix) ||
+        parsed.data.videoObjectKey.includes("..") || parsed.data.lastFrameObjectKey.includes("..")) {
+      return reply.code(400).send({ error: "INVALID_SEGMENT_OUTPUT_KEY" });
+    }
+    const storage = getStorageClient();
+    const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+    if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED" });
+    try {
+      const [video, frame] = await Promise.all([
+        storage.send(new HeadObjectCommand({ Bucket: bucket, Key: parsed.data.videoObjectKey })),
+        storage.send(new HeadObjectCommand({ Bucket: bucket, Key: parsed.data.lastFrameObjectKey }))
+      ]);
+      if (video.ContentType !== "video/mp4" || !frame.ContentType || !["image/jpeg", "image/png", "image/webp"].includes(frame.ContentType)) {
+        return reply.code(400).send({ error: "INVALID_SEGMENT_OUTPUT_TYPE" });
+      }
+    } catch {
+      return reply.code(400).send({ error: "SEGMENT_OUTPUT_NOT_UPLOADED" });
+    }
+    const completedUpdate = await prisma.videoSegment.updateMany({
+      where: { id: segmentId, status: "PROCESSING", leaseToken: suppliedLeaseToken },
+      data: {
+        status: "COMPLETED",
+        videoObjectKey: parsed.data.videoObjectKey,
+        lastFrameObjectKey: parsed.data.lastFrameObjectKey,
+        failureMessage: null,
+        lockedAt: null,
+        leaseExpiresAt: null,
+        nextAttemptAt: null,
+        leaseToken: null
+      }
+    });
+    if (completedUpdate.count !== 1) return reply.code(409).send({ error: "VIDEO_SEGMENT_LEASE_MISMATCH" });
+    const remaining = await prisma.videoSegment.count({
+      where: { projectId: segment.projectId, status: { not: "COMPLETED" } }
+    });
+    await prisma.videoProject.update({
+      where: { id: segment.projectId },
+      data: { status: remaining === 0 ? "ASSEMBLING" : "PROCESSING" }
+    });
+    let projectStatus = remaining === 0 ? "ASSEMBLING" : "PROCESSING";
+    if (remaining === 0) {
+      try {
+        const assembled = await assembleVideoProject(segment.projectId, segment.project.userId);
+        projectStatus = assembled.status;
+      } catch (error) {
+        request.log.error({ errorName: error instanceof Error ? error.name : "UnknownError" }, "Video project assembly failed");
+        projectStatus = "ASSEMBLY_FAILED";
+      }
+    }
+    return { segmentId, status: "COMPLETED", remainingSegments: remaining, projectStatus };
+  }
+
+  const willRetry = segment.attemptCount < 3;
+  const retryAt = willRetry ? new Date(Date.now() + segment.attemptCount * 30 * 1000) : null;
+  const failedUpdate = await prisma.videoSegment.updateMany({
+    where: { id: segmentId, status: "PROCESSING", leaseToken: suppliedLeaseToken },
+    data: {
+      status: willRetry ? "QUEUED" : "FAILED",
+      failureMessage: parsed.data.failureMessage.slice(0, 1000),
+      lockedAt: null,
+      leaseExpiresAt: null,
+      nextAttemptAt: retryAt,
+      leaseToken: null
+    }
+  });
+  if (failedUpdate.count !== 1) return reply.code(409).send({ error: "VIDEO_SEGMENT_LEASE_MISMATCH" });
+  await prisma.videoProject.update({
+    where: { id: segment.projectId },
+    data: { status: willRetry ? "QUEUED" : "FAILED" }
+  });
+  return { segmentId, status: willRetry ? "QUEUED" : "FAILED", willRetry, nextAttemptAt: retryAt };
+});
+
+app.post("/internal/ai/video/segments/:segmentId/heartbeat", async (request, reply) => {
+  const expected = process.env.VIDEO_WORKER_TOKEN ?? "";
+  const supplied = request.headers["x-video-worker-token"];
+  if (expected.length < 32 || typeof supplied !== "string" || supplied.length !== expected.length) {
+    return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+  }
+  const expectedDigest = createHmac("sha256", expected).update("xiaxiaoji-video-worker").digest();
+  const suppliedDigest = createHmac("sha256", supplied).update("xiaxiaoji-video-worker").digest();
+  if (!timingSafeEqual(expectedDigest, suppliedDigest)) return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+  const segmentId = (request.params as { segmentId: string }).segmentId;
+  const leaseToken = request.headers["x-video-segment-lease-token"];
+  if (typeof leaseToken !== "string" || leaseToken.length < 32) return reply.code(409).send({ error: "VIDEO_SEGMENT_LEASE_MISMATCH" });
+  const segment = await prisma.videoSegment.findUnique({ where: { id: segmentId }, select: { status: true, leaseToken: true } });
+  if (!segment || segment.status !== "PROCESSING" || !segment.leaseToken) return reply.code(409).send({ error: "VIDEO_SEGMENT_NOT_PROCESSING" });
+  const storedLeaseDigest = createHash("sha256").update(segment.leaseToken).digest();
+  const suppliedLeaseDigest = createHash("sha256").update(leaseToken).digest();
+  if (!timingSafeEqual(storedLeaseDigest, suppliedLeaseDigest)) return reply.code(409).send({ error: "VIDEO_SEGMENT_LEASE_MISMATCH" });
+  const extended = await prisma.videoSegment.updateMany({ where: { id: segmentId, status: "PROCESSING", leaseToken }, data: { lockedAt: new Date(), leaseExpiresAt: new Date(Date.now() + 15 * 60 * 1000) } });
+  if (extended.count !== 1) return reply.code(409).send({ error: "VIDEO_SEGMENT_LEASE_MISMATCH" });
+  return { segmentId, leaseExtended: true };
+});
+
+app.post("/internal/ai/video/segments/claim", async (request, reply) => {
+  const expected = process.env.VIDEO_WORKER_TOKEN ?? "";
+  const supplied = request.headers["x-video-worker-token"];
+  if (expected.length < 32 || typeof supplied !== "string" || supplied.length !== expected.length) {
+    return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+  }
+  const expectedDigest = createHmac("sha256", expected).update("xiaxiaoji-video-worker").digest();
+  const suppliedDigest = createHmac("sha256", supplied).update("xiaxiaoji-video-worker").digest();
+  if (!timingSafeEqual(expectedDigest, suppliedDigest)) return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+
+  const claimed = await prisma.$transaction(async (tx) => {
+    const expired = await tx.$queryRaw<Array<{ projectId: string }>>`
+      UPDATE "VideoSegment"
+      SET "status" = 'FAILED', "failureMessage" = '后台工作进程租约超时，已达到最大尝试次数', "lockedAt" = NULL, "leaseExpiresAt" = NULL, "leaseToken" = NULL
+      WHERE "status" = 'PROCESSING' AND "leaseExpiresAt" <= NOW() AND "attemptCount" >= 3
+      RETURNING "projectId"
+    `;
+    const expiredProjectIds = [...new Set(expired.map((item) => item.projectId))];
+    if (expiredProjectIds.length) {
+      await tx.videoProject.updateMany({ where: { id: { in: expiredProjectIds } }, data: { status: "FAILED" } });
+    }
+    const rows = await tx.$queryRaw<Array<{ id: string; projectId: string; previousLastFrameObjectKey: string | null }>>`
+      SELECT
+        segment."id",
+        segment."projectId",
+        (
+          SELECT prior."lastFrameObjectKey"
+          FROM "VideoSegment" AS prior
+          WHERE prior."projectId" = segment."projectId"
+            AND prior."sequence" < segment."sequence"
+          ORDER BY prior."sequence" DESC
+          LIMIT 1
+        ) AS "previousLastFrameObjectKey"
+      FROM "VideoSegment" AS segment
+      INNER JOIN "VideoProject" AS project ON project."id" = segment."projectId"
+      WHERE (
+          (segment."status" = 'QUEUED' AND (segment."nextAttemptAt" IS NULL OR segment."nextAttemptAt" <= NOW()) AND segment."attemptCount" < 3)
+          OR (segment."status" = 'PROCESSING' AND segment."leaseExpiresAt" IS NOT NULL AND segment."leaseExpiresAt" <= NOW() AND segment."attemptCount" < 3)
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "VideoSegment" AS earlier
+          WHERE earlier."projectId" = segment."projectId"
+            AND earlier."sequence" < segment."sequence"
+            AND earlier."status" <> 'COMPLETED'
+        )
+      ORDER BY segment."createdAt" ASC, segment."sequence" ASC
+      LIMIT 1
+      FOR UPDATE OF segment SKIP LOCKED
+    `;
+    const row = rows[0];
+    if (!row) return null;
+    const updated = await tx.videoSegment.update({
+      where: { id: row.id },
+      data: { status: "PROCESSING", failureMessage: null, firstFrameObjectKey: row.previousLastFrameObjectKey, attemptCount: { increment: 1 }, lockedAt: new Date(), leaseExpiresAt: new Date(Date.now() + 15 * 60 * 1000), leaseToken: crypto.randomUUID(), nextAttemptAt: null },
+      include: {
+        project: {
+          include: {
+            characters: { select: { id: true, name: true, description: true, imageObjectKey: true } },
+            scenes: { select: { id: true, name: true, description: true, imageObjectKey: true } },
+            segments: { where: { sequence: { lt: 999999 } }, orderBy: { sequence: "asc" }, select: { id: true, sequence: true, status: true, lastFrameObjectKey: true } }
+          }
+        }
+      }
+    });
+    await tx.videoProject.update({ where: { id: row.projectId }, data: { status: "PROCESSING" } });
+    return updated;
+  });
+  return claimed ? { segment: claimed } : { segment: null };
+});
+
+async function assembleVideoProject(projectId: string, userId: string): Promise<{ status: string; videoObjectKey?: string }> {
+  const project = await prisma.videoProject.findFirst({
+    where: { id: projectId, userId },
+    include: { segments: { orderBy: { sequence: "asc" }, select: { sequence: true, status: true, videoObjectKey: true } } }
+  });
+  if (!project) throw new Error("VIDEO_PROJECT_NOT_FOUND");
+  if (project.segments.length === 0 || project.segments.some(segment => segment.status !== "COMPLETED" || !segment.videoObjectKey)) {
+    throw new Error("VIDEO_PROJECT_SEGMENTS_INCOMPLETE");
+  }
+  const lock = await prisma.videoProject.updateMany({
+    where: { id: projectId, userId, status: "ASSEMBLING" },
+    data: { status: "MERGING" }
+  });
+  if (lock.count !== 1) return { status: project.status };
+  try {
+    const store = new S3VideoMediaStore();
+    const videoObjectKey = await store.mergeProjectSegments({
+      userId,
+      projectId,
+      segmentObjectKeys: project.segments.map(segment => segment.videoObjectKey as string)
+    });
+    await prisma.videoProject.update({ where: { id: projectId }, data: { status: "COMPLETED" } });
+    return { status: "COMPLETED", videoObjectKey };
+  } catch (error) {
+    await prisma.videoProject.update({ where: { id: projectId }, data: { status: "ASSEMBLY_FAILED" } });
+    throw error;
+  }
+}
+
+app.post("/v1/ai/video/projects/:projectId/assemble", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projectId = (request.params as { projectId: string }).projectId;
+  const project = await prisma.videoProject.findFirst({ where: { id: projectId, userId }, select: { id: true, status: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  if (project.status !== "ASSEMBLY_FAILED") return reply.code(409).send({ error: "VIDEO_PROJECT_NOT_RETRYABLE", status: project.status });
+  await prisma.videoProject.update({ where: { id: projectId }, data: { status: "ASSEMBLING" } });
+  try {
+    const result = await assembleVideoProject(projectId, userId);
+    return { projectId, ...result };
+  } catch (error) {
+    request.log.error({ errorName: error instanceof Error ? error.name : "UnknownError" }, "Video project assembly retry failed");
+    return reply.code(503).send({ error: "VIDEO_PROJECT_ASSEMBLY_FAILED", message: "视频片段已生成，但合并暂时失败，请稍后重试。" });
+  }
+});
+
+app.get("/v1/ai/video/projects/:projectId/video-url", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projectId = (request.params as { projectId: string }).projectId;
+  const project = await prisma.videoProject.findFirst({ where: { id: projectId, userId }, select: { id: true, status: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  if (project.status !== "COMPLETED") return reply.code(409).send({ error: "VIDEO_PROJECT_NOT_READY", status: project.status });
+  const key = "users/" + userId + "/video-projects/" + projectId + "/final.mp4";
+  const url = await new S3VideoMediaStore().createReadUrl(key, userId, projectId, 300);
+  return { url, expiresIn: 300, contentType: "video/mp4" };
+});
+
+app.get("/v1/ai/video/projects/:projectId", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projectId = (request.params as { projectId: string }).projectId;
+  const project = await prisma.videoProject.findFirst({
+    where: { id: projectId, userId },
+    include: {
+      characters: { orderBy: { createdAt: "asc" } },
+      scenes: { orderBy: { createdAt: "asc" } },
+      segments: { orderBy: { sequence: "asc" } }
+    }
+  });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  return { project };
+});
+
+app.post("/v1/ai/video/projects/:projectId/characters", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projectId = (request.params as { projectId: string }).projectId;
+  const parsed = videoReferenceSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", message: "人物参考资料不正确。" });
+  const project = await prisma.videoProject.findFirst({ where: { id: projectId, userId }, select: { id: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  const character = await prisma.videoCharacterReference.create({ data: { projectId, ...parsed.data } });
+  return reply.code(201).send({ character });
+});
+
+app.post("/v1/ai/video/projects/:projectId/scenes", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projectId = (request.params as { projectId: string }).projectId;
+  const parsed = videoReferenceSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_INPUT", message: "场景参考资料不正确。" });
+  const project = await prisma.videoProject.findFirst({ where: { id: projectId, userId }, select: { id: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  const scene = await prisma.videoSceneReference.create({ data: { projectId, ...parsed.data } });
+  return reply.code(201).send({ scene });
+});
+
+
+const videoReferenceImageSchema = z.object({
+  contentType: z.enum(["image/jpeg", "image/png", "image/webp"]),
+  size: z.number().int().positive().max(10 * 1024 * 1024)
+});
+const videoReferenceImageAttachSchema = z.object({
+  objectKey: z.string().trim().min(1).max(500)
+});
+
+async function createVideoReferenceImageUpload(
+  kind: "characters" | "scenes",
+  userId: string,
+  projectId: string,
+  referenceId: string,
+  request: FastifyRequest,
+  reply: FastifyReply
+) {
+  const parsed = videoReferenceImageSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_REFERENCE_IMAGE", message: "参考图仅支持 JPG、PNG、WebP，且不能超过 10MB。" });
+  const project = await prisma.videoProject.findFirst({ where: { id: projectId, userId }, select: { id: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  const reference = kind === "characters"
+    ? await prisma.videoCharacterReference.findFirst({ where: { id: referenceId, projectId }, select: { id: true } })
+    : await prisma.videoSceneReference.findFirst({ where: { id: referenceId, projectId }, select: { id: true } });
+  if (!reference) return reply.code(404).send({ error: "VIDEO_REFERENCE_NOT_FOUND" });
+  const storage = getStorageClient();
+  const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+  if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED", message: "参考图存储尚未配置。" });
+  const extension = parsed.data.contentType === "image/jpeg" ? "jpg" : parsed.data.contentType === "image/png" ? "png" : "webp";
+  const key = "users/" + userId + "/video-projects/" + projectId + "/references/" + kind + "/" + referenceId + "/" + crypto.randomUUID() + "." + extension;
+  const uploadUrl = await getSignedUrl(storage, new PutObjectCommand({
+    Bucket: bucket, Key: key, ContentType: parsed.data.contentType, ContentLength: parsed.data.size
+  }), { expiresIn: 300 });
+  return { uploadUrl, objectKey: key, contentType: parsed.data.contentType, expiresIn: 300 };
+}
+
+async function attachVideoReferenceImage(
+  kind: "characters" | "scenes",
+  userId: string,
+  projectId: string,
+  referenceId: string,
+  request: FastifyRequest,
+  reply: FastifyReply
+) {
+  const parsed = videoReferenceImageAttachSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error: "INVALID_REFERENCE_IMAGE", message: "参考图文件标识不正确。" });
+  const project = await prisma.videoProject.findFirst({ where: { id: projectId, userId }, select: { id: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  const prefix = "users/" + userId + "/video-projects/" + projectId + "/references/" + kind + "/" + referenceId + "/";
+  if (!parsed.data.objectKey.startsWith(prefix) || parsed.data.objectKey.includes("..")) {
+    return reply.code(400).send({ error: "INVALID_REFERENCE_IMAGE_KEY" });
+  }
+  const reference = kind === "characters"
+    ? await prisma.videoCharacterReference.findFirst({ where: { id: referenceId, projectId }, select: { id: true } })
+    : await prisma.videoSceneReference.findFirst({ where: { id: referenceId, projectId }, select: { id: true } });
+  if (!reference) return reply.code(404).send({ error: "VIDEO_REFERENCE_NOT_FOUND" });
+  const storage = getStorageClient();
+  const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+  if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED" });
+  try {
+    const object = await storage.send(new HeadObjectCommand({ Bucket: bucket, Key: parsed.data.objectKey }));
+    if (!object.ContentType || !["image/jpeg", "image/png", "image/webp"].includes(object.ContentType) ||
+        object.ContentLength == null || object.ContentLength < 1 || object.ContentLength > 10 * 1024 * 1024) {
+      return reply.code(400).send({ error: "INVALID_REFERENCE_IMAGE_OBJECT", message: "上传文件类型或大小不符合要求。" });
+    }
+    const updated = kind === "characters"
+      ? await prisma.videoCharacterReference.update({ where: { id: referenceId }, data: { imageObjectKey: parsed.data.objectKey } })
+      : await prisma.videoSceneReference.update({ where: { id: referenceId }, data: { imageObjectKey: parsed.data.objectKey } });
+    return { reference: updated };
+  } catch (error) {
+    request.log.warn({ errorName: error instanceof Error ? error.name : "UnknownError" }, "Video reference image verification failed");
+    return reply.code(400).send({ error: "REFERENCE_IMAGE_NOT_UPLOADED", message: "尚未检测到上传完成的参考图，请重新上传。" });
+  }
+}
+
+
+app.get("/v1/ai/video/projects/:projectId/references/:kind/:referenceId/image-url", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const params = request.params as { projectId: string; kind: string; referenceId: string };
+  if (params.kind !== "characters" && params.kind !== "scenes") return reply.code(404).send({ error: "VIDEO_REFERENCE_NOT_FOUND" });
+  const project = await prisma.videoProject.findFirst({ where: { id: params.projectId, userId }, select: { id: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  const reference = params.kind === "characters"
+    ? await prisma.videoCharacterReference.findFirst({ where: { id: params.referenceId, projectId: params.projectId }, select: { imageObjectKey: true } })
+    : await prisma.videoSceneReference.findFirst({ where: { id: params.referenceId, projectId: params.projectId }, select: { imageObjectKey: true } });
+  if (!reference?.imageObjectKey) return reply.code(404).send({ error: "VIDEO_REFERENCE_IMAGE_NOT_FOUND" });
+  const storage = getStorageClient();
+  const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+  if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED" });
+  const keyPrefix = "users/" + userId + "/video-projects/" + params.projectId + "/references/" + params.kind + "/" + params.referenceId + "/";
+  if (!reference.imageObjectKey.startsWith(keyPrefix) || reference.imageObjectKey.includes("..")) {
+    return reply.code(404).send({ error: "VIDEO_REFERENCE_IMAGE_NOT_FOUND" });
+  }
+  const url = await getSignedUrl(storage, new GetObjectCommand({ Bucket: bucket, Key: reference.imageObjectKey }), { expiresIn: 300 });
+  return { url, expiresIn: 300 };
+});
+
+app.post("/v1/ai/video/projects/:projectId/characters/:referenceId/image-upload-url", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const params = request.params as { projectId: string; referenceId: string };
+  return createVideoReferenceImageUpload("characters", userId, params.projectId, params.referenceId, request, reply);
+});
+app.post("/v1/ai/video/projects/:projectId/characters/:referenceId/image", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const params = request.params as { projectId: string; referenceId: string };
+  return attachVideoReferenceImage("characters", userId, params.projectId, params.referenceId, request, reply);
+});
+app.post("/v1/ai/video/projects/:projectId/scenes/:referenceId/image-upload-url", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const params = request.params as { projectId: string; referenceId: string };
+  return createVideoReferenceImageUpload("scenes", userId, params.projectId, params.referenceId, request, reply);
+});
+app.post("/v1/ai/video/projects/:projectId/scenes/:referenceId/image", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const params = request.params as { projectId: string; referenceId: string };
+  return attachVideoReferenceImage("scenes", userId, params.projectId, params.referenceId, request, reply);
+});
+
 const aiImageSchema = z.object({
   prompt: z.string().trim().min(1, "请先输入图片描述。").max(8000, "图片描述不能超过 8000 字。"),
   size: z.enum(["1024x1024", "1536x1024", "1024x1536"]).default("1024x1024")
