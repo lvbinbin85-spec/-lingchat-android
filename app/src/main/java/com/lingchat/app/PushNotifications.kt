@@ -118,6 +118,14 @@ object PushNotifications {
         accessToken: String,
         onResult: ((Boolean, String?) -> Unit)? = null
     ) {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            onResult?.let { callback ->
+                Handler(Looper.getMainLooper()).post {
+                    callback(false, "应用未加载 Firebase 配置，暂不启动推送登记")
+                }
+            }
+            return
+        }
         fun report(success: Boolean, detail: String?) {
             if (!success) scheduleAutomaticRegistration(context)
             onResult?.let { callback -> Handler(Looper.getMainLooper()).post { callback(success, detail) } }
@@ -140,6 +148,7 @@ object PushNotifications {
      * Work input never contains account IDs, access tokens or refresh secrets.
      */
     fun scheduleAutomaticDeviceMaintenance(context: Context) {
+        if (FirebaseApp.getApps(context).isEmpty()) return
         scheduleAutomaticRegistration(context, replacePending = true)
         // Jitter first run across installations so a large app rollout does not
         // make every device refresh credentials in the same minute.
