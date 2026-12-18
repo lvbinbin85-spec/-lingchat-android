@@ -62,8 +62,8 @@ jobs:
       - name: Verify upgrade preserves a legacy PushDevice table and rows
         run: |
           set -euo pipefail
-          createdb -h localhost -U test xiaxiaoji_legacy
           export PGPASSWORD=test
+          createdb -h localhost -U test xiaxiaoji_legacy
           psql -h localhost -U test -d xiaxiaoji_legacy -v ON_ERROR_STOP=1 <<'SQL'
           CREATE TABLE "User" ("id" TEXT PRIMARY KEY);
           INSERT INTO "User" ("id") VALUES ('legacy-user');
