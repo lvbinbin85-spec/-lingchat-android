@@ -12,6 +12,7 @@ import { createHash, createHmac } from "node:crypto";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AccessToken } from "livekit-server-sdk";
+import { buildVideoSegmentPlan } from "./ai/video-project-planning.js";
 
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? "0.0.0.0";
@@ -1594,29 +1595,6 @@ const videoReferenceSchema = z.object({
   name: z.string().trim().min(1).max(100),
   description: z.string().trim().min(1).max(4000)
 });
-
-function buildVideoSegmentPlan(prompt: string, totalDuration: number) {
-  const segmentDurations: number[] = [];
-  let remaining = totalDuration;
-  while (remaining > 0) {
-    const duration = Math.min(15, remaining);
-    segmentDurations.push(duration);
-    remaining -= duration;
-  }
-  return segmentDurations.map((duration, index) => {
-    const sequence = index + 1;
-    const total = segmentDurations.length;
-    const continuityPrompt = index === 0
-      ? "建立本项目的人物、服装、场景和视觉风格基准；为下一段保留清晰、稳定的动作收尾。"
-      : "严格延续上一段末帧中的人物身份、脸部特征、发型、服装、道具、场景、光线、色调和运动方向；从上一段动作自然继续，不要重置人物或场景。";
-    return {
-      sequence,
-      duration,
-      prompt: prompt + "\n\n分段说明：第 " + sequence + "/" + total + " 段。保持全片角色、服装、场景和镜头风格一致；本段时长约 " + duration + " 秒。",
-      continuityPrompt
-    };
-  });
-}
 
 app.post("/v1/ai/video/projects", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
   const userId = await authenticate(request, reply);
