@@ -2,7 +2,8 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -148,12 +149,12 @@ export class S3VideoMediaStore {
         "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", listPath,
         "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-movflags", "+faststart", "-y", outputPath
       ], { timeout: 10 * 60 * 1000, maxBuffer: 4 * 1024 * 1024 });
-      const output = await readFile(outputPath);
-      if (output.length < 1024 || output.length > 1024 * 1024 * 1024) throw new Error("Merged video output size is invalid.");
+      const output = await stat(outputPath);
+      if (output.size < 1024 || output.size > 1024 * 1024 * 1024) throw new Error("Merged video output size is invalid.");
       const key = "users/" + safeSegment(input.userId) + "/video-projects/" + safeSegment(input.projectId) + "/final.mp4";
       await this.client.send(new PutObjectCommand({
-        Bucket: this.bucket, Key: key, Body: output, ContentType: "video/mp4",
-        ContentLength: output.length, Metadata: { projectid: safeSegment(input.projectId) }
+        Bucket: this.bucket, Key: key, Body: createReadStream(outputPath), ContentType: "video/mp4",
+        ContentLength: output.size, Metadata: { projectid: safeSegment(input.projectId) }
       }));
       return key;
     } finally {
