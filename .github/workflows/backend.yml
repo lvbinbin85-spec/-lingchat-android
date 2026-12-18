@@ -2,7 +2,7 @@ name: Backend validation
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "integration/0.9.70-mainline-port"]
     paths:
       - "server/**"
       - ".github/workflows/backend.yml"
