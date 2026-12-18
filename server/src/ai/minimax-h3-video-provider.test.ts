@@ -4,7 +4,7 @@ import { buildMiniMaxH3Payload } from "./minimax-h3-video-provider.js";
 import type { VideoSegmentInput } from "./video-provider.js";
 
 const base: VideoSegmentInput = {
-  segmentId: "seg-1", projectId: "project-1", sequence: 0, duration: 10,
+  segmentId: "seg-1", projectId: "project-1", userId: "user-1", sequence: 0, duration: 10,
   prompt: "A traveler walks through the courtyard.", continuityPrompt: "Keep face and costume unchanged.",
   attemptCount: 1, aspectRatio: "16:9", style: "cinematic", characters: [], scenes: [],
   previousLastFrameObjectKey: null
