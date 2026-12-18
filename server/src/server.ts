@@ -1612,7 +1612,7 @@ function buildVideoSegmentPlan(prompt: string, totalDuration: number) {
     return {
       sequence,
       duration,
-      prompt: prompt + "\\n\\n分段说明：第 " + sequence + "/" + total + " 段。保持全片角色、服装、场景和镜头风格一致；本段时长约 " + duration + " 秒。",
+      prompt: prompt + "\n\n分段说明：第 " + sequence + "/" + total + " 段。保持全片角色、服装、场景和镜头风格一致；本段时长约 " + duration + " 秒。",
       continuityPrompt
     };
   });
