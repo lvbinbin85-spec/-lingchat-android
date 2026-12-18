@@ -19,9 +19,9 @@ export interface VideoMediaStore {
   /** Return a short-lived HTTPS URL readable by MiniMax for this private object. */
   createReadUrl(objectKey: string, userId: string, projectId: string, expiresInSeconds: number): Promise<string>;
   /** Download the temporary provider URL and persist the MP4 under this user's private project path. */
-  persistVideoFromUrl(input: { sourceUrl: string; userId: string; projectId: string; segmentId: string }): Promise<string>;
+  persistVideoFromUrl(input: { sourceUrl: string; userId: string; projectId: string; segmentId: string; sequence: number }): Promise<string>;
   /** Extract and persist the last decodable frame from the stored MP4. */
-  extractAndPersistLastFrame(input: { videoObjectKey: string; userId: string; projectId: string; segmentId: string }): Promise<string>;
+  extractAndPersistLastFrame(input: { videoObjectKey: string; userId: string; projectId: string; segmentId: string; sequence: number }): Promise<string>;
 }
 
 export interface MiniMaxH3Options {
@@ -58,10 +58,10 @@ export function buildMiniMaxH3Payload(input: VideoSegmentInput, imageUrls: strin
     throw new Error("MiniMax-H3 segment duration must be an integer from 4 to 15 seconds.");
   }
   if (imageUrls.length > 9) throw new Error("MiniMax-H3 accepts at most 9 reference images.");
+  if (input.previousLastFrameObjectKey && imageUrls.length !== 1) throw new Error("A continuity first frame must be the only image input.");
   const content: Array<Record<string, unknown>> = [{ type: "text", text: buildPrompt(input) }];
   const hasFirstFrame = Boolean(input.previousLastFrameObjectKey);
   if (hasFirstFrame) {
-    if (imageUrls.length !== 1) throw new Error("A continuity first frame must be the only image input.");
     content.push({ type: "image_url", image_url: { url: imageUrls[0] }, role: "first_frame" });
   } else {
     for (const url of imageUrls) content.push({ type: "image_url", image_url: { url }, role: "reference_image" });
@@ -77,9 +77,8 @@ export function buildMiniMaxH3Payload(input: VideoSegmentInput, imageUrls: strin
 }
 
 /**
- * Real H3 provider adapter. It is intentionally not selected by the worker until
- * a private-object-store implementation and production worker deployment exist.
- * No request is made until this provider is explicitly instantiated with an API key.
+ * Real H3 provider adapter. It is selected only by the separately configured
+ * H3 worker; it never runs in the API process and requires an explicit API key.
  */
 export class MiniMaxH3VideoProvider implements VideoProvider {
   readonly name = "minimax-h3";
