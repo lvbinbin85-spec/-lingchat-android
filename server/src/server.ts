@@ -409,7 +409,7 @@ async function createMessage(userId: string, conversationId: string, content: st
   }
   const preview = message.type === "TEXT" ? message.content.slice(0, 160) : "给你发送了一条消息";
   await Promise.all(members
-    .filter((entry) => entry.userId !== userId && (connectedSockets.get(entry.userId)?.size ?? 0) === 0)
+    .filter((entry) => entry.userId !== userId)
     .map((entry) => sendPushToUser(entry.userId, {
       type: "message.new",
       conversationId,
@@ -1020,7 +1020,7 @@ app.post("/v1/conversations/:conversationId/messages", async (request, reply) =>
   }
   const preview = message.type === "TEXT" ? message.content.slice(0, 160) : "给你发送了一条消息";
   await Promise.all(members
-    .filter((entry) => entry.userId !== userId && (connectedSockets.get(entry.userId)?.size ?? 0) === 0)
+    .filter((entry) => entry.userId !== userId)
     .map((entry) => sendPushToUser(entry.userId, {
       type: "message.new",
       conversationId,
@@ -1117,13 +1117,11 @@ app.post("/v1/calls", { config: { rateLimit: { max: 10, timeWindow: "1 minute" }
       callerName: call.callerName,
       mediaType: call.mediaType
     });
-    if ((connectedSockets.get(callee.userId)?.size ?? 0) === 0) {
-      await sendPushToUser(callee.userId, {
-        type: "call.invite",
-        callId: call.callId,
-        conversationId: call.conversationId
-      });
-    }
+    await sendPushToUser(callee.userId, {
+      type: "call.invite",
+      callId: call.callId,
+      conversationId: call.conversationId
+    });
     return reply.code(201).send({
       callId: call.callId,
       roomUrl: process.env.LIVEKIT_URL,
