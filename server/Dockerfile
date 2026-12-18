@@ -19,5 +19,7 @@ COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/prisma ./prisma
 COPY --from=build /app/prisma.config.ts ./prisma.config.ts
 COPY --from=build /app/dist ./dist
+COPY start.sh ./start.sh
+RUN chmod +x ./start.sh
 EXPOSE 8080
-CMD ["sh", "-c", "npx prisma migrate resolve --applied 20261214000000_unified_novel_library || true; npx prisma migrate resolve --rolled-back 20261214020000_novel_chapter_attribution || true; npx prisma migrate deploy && node dist/server.js"]
+CMD ["./start.sh"]
