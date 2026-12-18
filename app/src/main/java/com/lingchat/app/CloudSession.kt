@@ -235,9 +235,17 @@ internal object CloudSessionVault {
                 // automatically after its rolling 365-day inactivity window.
             } finally {
                 connection?.disconnect()
-                // Serialize local logout with refreshSession(): a refresh already
-                // in flight must not write a fresh session back after sign-out.
-                clearCloudSession(prefs)
+                // Serialize local logout with refreshSession(). Do not clear a
+                // different account if the user signed in again while this network
+                // revocation was finishing.
+                val latestSession = readSession(context)
+                val stillSameSession = latestSession?.userId == session.userId &&
+                    if (session.sessionId.isNotBlank()) {
+                        latestSession.sessionId == session.sessionId
+                    } else {
+                        latestSession.accessToken == session.accessToken
+                    }
+                if (stillSameSession) clearCloudSession(prefs)
             }
         }
     }
