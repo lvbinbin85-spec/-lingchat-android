@@ -20,7 +20,7 @@ test("H3 payload sends up to nine character/scene references with reference_imag
 
 test("continuity frame is sent as first_frame and is not mixed with reference images", () => {
   const payload = buildMiniMaxH3Payload({ ...base, previousLastFrameObjectKey: "private/frame.jpg" }, ["https://storage.example/frame.jpg"]);
-  assert.equal(payload.content[1].role, "first_frame");
+  assert.equal(payload.content[1]?.role, "first_frame");
   assert.throws(() => buildMiniMaxH3Payload(base, Array.from({ length: 10 }, (_, i) => "https://storage.example/" + i + ".jpg")), /at most 9/);
 });
 
