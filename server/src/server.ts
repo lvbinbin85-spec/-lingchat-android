@@ -1744,6 +1744,29 @@ async function attachVideoReferenceImage(
   }
 }
 
+
+app.get("/v1/ai/video/projects/:projectId/references/:kind/:referenceId/image-url", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const params = request.params as { projectId: string; kind: string; referenceId: string };
+  if (params.kind !== "characters" && params.kind !== "scenes") return reply.code(404).send({ error: "VIDEO_REFERENCE_NOT_FOUND" });
+  const project = await prisma.videoProject.findFirst({ where: { id: params.projectId, userId }, select: { id: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  const reference = params.kind === "characters"
+    ? await prisma.videoCharacterReference.findFirst({ where: { id: params.referenceId, projectId: params.projectId }, select: { imageObjectKey: true } })
+    : await prisma.videoSceneReference.findFirst({ where: { id: params.referenceId, projectId: params.projectId }, select: { imageObjectKey: true } });
+  if (!reference?.imageObjectKey) return reply.code(404).send({ error: "VIDEO_REFERENCE_IMAGE_NOT_FOUND" });
+  const storage = getStorageClient();
+  const bucket = process.env.XIA_XIAOJI_STORAGE_BUCKET;
+  if (!storage || !bucket) return reply.code(503).send({ error: "STORAGE_NOT_CONFIGURED" });
+  const keyPrefix = "users/" + userId + "/video-projects/" + params.projectId + "/references/" + params.kind + "/" + params.referenceId + "/";
+  if (!reference.imageObjectKey.startsWith(keyPrefix) || reference.imageObjectKey.includes("..")) {
+    return reply.code(404).send({ error: "VIDEO_REFERENCE_IMAGE_NOT_FOUND" });
+  }
+  const url = await getSignedUrl(storage, new GetObjectCommand({ Bucket: bucket, Key: reference.imageObjectKey }), { expiresIn: 300 });
+  return { url, expiresIn: 300 };
+});
+
 app.post("/v1/ai/video/projects/:projectId/characters/:referenceId/image-upload-url", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
