@@ -50,12 +50,9 @@ export class S3VideoMediaStore {
     return "users/" + safeSegment(userId) + "/video-projects/" + safeSegment(projectId) + "/segments/" + sequence + "/";
   }
 
-  async createReadUrl(objectKey: string, expiresInSeconds: number): Promise<string> {
-    const parts = objectKey.split("/");
-    if (parts.length < 7 || parts[0] !== "users" || parts[2] !== "video-projects" ||
-        !/^[a-zA-Z0-9_-]{1,128}$/.test(parts[1] ?? "") ||
-        !/^[a-zA-Z0-9_-]{1,128}$/.test(parts[3] ?? "") ||
-        objectKey.includes("..")) {
+  async createReadUrl(objectKey: string, userId: string, projectId: string, expiresInSeconds: number): Promise<string> {
+    const prefix = this.referencePrefix(userId, projectId);
+    if (!objectKey.startsWith(prefix) || objectKey.includes("..") || objectKey.includes("\\\\")) {
       throw new Error("Reference object key is outside the private video project namespace.");
     }
     const url = await getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key: objectKey }), {
