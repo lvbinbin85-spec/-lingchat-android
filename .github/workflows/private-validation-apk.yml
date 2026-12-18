@@ -1,4 +1,4 @@
-name: Private signed validation APK (novel cover grid)
+name: Private signed validation APK (0.9.70 release validation)
 
 on:
   push:
@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: xiaxiaoji-0-9-69-novel-grid-validation
+  group: xiaxiaoji-0-9-70-release-validation
   cancel-in-progress: true
 
 jobs:
@@ -94,8 +94,8 @@ jobs:
           test -s "$APK"
           "$APKSIGNER" verify --verbose "$APK"
           "$APKSIGNER" verify --print-certs "$APK" | grep -q "Signer #1 certificate SHA-256 digest"
-          test "$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)" = "88"
-          grep -q 'versionName = "0.9.69"' app/build.gradle.kts
+          test "$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)" = "89"
+          grep -q 'versionName = "0.9.70"' app/build.gradle.kts
           sha256sum "$APK"
       - name: Compare official release signing certificate
         shell: bash
@@ -120,7 +120,7 @@ jobs:
       - name: Upload private signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: xiaxiaoji-0.9.69-novel-grid-validation
+          name: xiaxiaoji-0.9.70-release-validation
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
@@ -136,7 +136,7 @@ jobs:
       - name: Download signed APK
         uses: actions/download-artifact@v4
         with:
-          name: xiaxiaoji-0.9.69-novel-grid-validation
+          name: xiaxiaoji-0.9.70-release-validation
           path: dist
       - name: Enable KVM
         run: |
@@ -167,7 +167,7 @@ jobs:
       - name: Download candidate APK
         uses: actions/download-artifact@v4
         with:
-          name: xiaxiaoji-0.9.69-novel-grid-validation
+          name: xiaxiaoji-0.9.70-release-validation
           path: dist
       - name: Download current public release APK
         run: |
@@ -179,7 +179,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Upgrade installed 0.9.57 to 0.9.69
+      - name: Upgrade installed 0.9.57 to 0.9.70
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -192,7 +192,7 @@ jobs:
             adb install dist/xiaxiaoji-0.9.57.apk
             adb shell dumpsys package com.lingchat.app | grep -q "versionCode=76"
             adb install -r dist/app-release.apk
-            adb shell dumpsys package com.lingchat.app | grep -q "versionCode=88"
+            adb shell dumpsys package com.lingchat.app | grep -q "versionCode=89"
             adb shell am start -W -n com.lingchat.app/.MainActivity
             sleep 5
             adb shell pidof com.lingchat.app
@@ -205,7 +205,7 @@ jobs:
       - name: Download signed APK
         uses: actions/download-artifact@v4
         with:
-          name: xiaxiaoji-0.9.69-novel-grid-validation
+          name: xiaxiaoji-0.9.70-release-validation
           path: dist
       - name: Enable KVM
         run: |
