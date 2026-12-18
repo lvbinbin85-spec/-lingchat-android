@@ -183,6 +183,14 @@ jobs:
             -d "{\"token\":\"$fcm_token\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_two\"}" > /dev/null
           curl --fail --silent --show-error http://127.0.0.1:8080/v1/push/devices/status \
             -H "Authorization: Bearer $token_two" | jq -e '.deviceCount == 1'
+          # Legacy installed clients do not send deviceId. The API must infer
+          # the installation from the authenticated session instead of breaking FCM.
+          legacy_fcm_token="fcm-legacy-client-token-0123456789-abcdef0123456789"
+          curl --fail --silent --show-error -X POST http://127.0.0.1:8080/v1/push/devices \
+            -H "Authorization: Bearer $token_two" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$legacy_fcm_token\",\"platform\":\"ANDROID\"}" > /dev/null
+          curl --fail --silent --show-error http://127.0.0.1:8080/v1/push/devices/status \
+            -H "Authorization: Bearer $token_two" | jq -e '.deviceCount == 2'
           mismatch_status=$(curl --silent --output /tmp/push-device-mismatch.json --write-out "%{http_code}" -X POST http://127.0.0.1:8080/v1/push/devices \
             -H "Authorization: Bearer $token_two" -H "Content-Type: application/json" \
             -d "{\"token\":\"another-fcm-test-token-0123456789-abcdef\",\"platform\":\"ANDROID\",\"deviceId\":\"$device_one\"}")
@@ -197,6 +205,9 @@ jobs:
           curl --fail --silent --show-error -X DELETE http://127.0.0.1:8080/v1/push/devices \
             -H "Authorization: Bearer $token_two" -H "Content-Type: application/json" \
             -d "{\"token\":\"$fcm_token\"}" > /dev/null
+          curl --fail --silent --show-error -X DELETE http://127.0.0.1:8080/v1/push/devices \
+            -H "Authorization: Bearer $token_two" -H "Content-Type: application/json" \
+            -d "{\"token\":\"$legacy_fcm_token\"}" > /dev/null
           echo "Multi-device session isolation, refresh replay rejection, single-device logout and push binding passed."
       - name: Smoke test realtime WebSocket delivery
         run: |
