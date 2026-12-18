@@ -1660,7 +1660,7 @@ app.post("/v1/ai/video/projects/:projectId/queue", { config: { rateLimit: { max:
   const queued = await prisma.$transaction(async (tx) => {
     const changed = await tx.videoSegment.updateMany({
       where: { projectId, status: { in: ["PLANNED", "FAILED"] } },
-      data: { status: "QUEUED", failureMessage: null, providerTaskId: null, attemptCount: 0, lockedAt: null, leaseExpiresAt: null, nextAttemptAt: new Date() }
+      data: { status: "QUEUED", failureMessage: null, providerTaskId: null, attemptCount: 0, lockedAt: null, leaseExpiresAt: null, leaseToken: null, nextAttemptAt: new Date() }
     });
     if (changed.count === 0) return 0;
     await tx.videoProject.update({ where: { id: projectId }, data: { status: "QUEUED" } });
@@ -1706,6 +1706,11 @@ app.post("/internal/ai/video/segments/:segmentId/result", async (request, reply)
     include: { project: { select: { id: true, userId: true } } }
   });
   if (!segment) return reply.code(404).send({ error: "VIDEO_SEGMENT_NOT_FOUND" });
+  const suppliedLeaseToken = request.headers["x-video-segment-lease-token"];
+  if (typeof suppliedLeaseToken !== "string" || !segment.leaseToken) return reply.code(409).send({ error: "VIDEO_SEGMENT_LEASE_MISMATCH" });
+  const storedLeaseDigest = createHash("sha256").update(segment.leaseToken).digest();
+  const suppliedLeaseDigest = createHash("sha256").update(suppliedLeaseToken).digest();
+  if (!timingSafeEqual(storedLeaseDigest, suppliedLeaseDigest)) return reply.code(409).send({ error: "VIDEO_SEGMENT_LEASE_MISMATCH" });
   if (segment.status !== "PROCESSING") return reply.code(409).send({ error: "VIDEO_SEGMENT_NOT_PROCESSING" });
 
   if (parsed.data.status === "COMPLETED") {
@@ -1737,7 +1742,8 @@ app.post("/internal/ai/video/segments/:segmentId/result", async (request, reply)
         failureMessage: null,
         lockedAt: null,
         leaseExpiresAt: null,
-        nextAttemptAt: null
+        nextAttemptAt: null,
+        leaseToken: null
       }
     });
     const remaining = await prisma.videoSegment.count({
@@ -1759,7 +1765,8 @@ app.post("/internal/ai/video/segments/:segmentId/result", async (request, reply)
       failureMessage: parsed.data.failureMessage.slice(0, 1000),
       lockedAt: null,
       leaseExpiresAt: null,
-      nextAttemptAt: retryAt
+      nextAttemptAt: retryAt,
+      leaseToken: null
     }
   });
   await prisma.videoProject.update({
@@ -1767,6 +1774,27 @@ app.post("/internal/ai/video/segments/:segmentId/result", async (request, reply)
     data: { status: willRetry ? "QUEUED" : "FAILED" }
   });
   return { segmentId, status: willRetry ? "QUEUED" : "FAILED", willRetry, nextAttemptAt: retryAt };
+});
+
+app.post("/internal/ai/video/segments/:segmentId/heartbeat", async (request, reply) => {
+  const expected = process.env.VIDEO_WORKER_TOKEN ?? "";
+  const supplied = request.headers["x-video-worker-token"];
+  if (expected.length < 32 || typeof supplied !== "string" || supplied.length !== expected.length) {
+    return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+  }
+  const expectedDigest = createHmac("sha256", expected).update("xiaxiaoji-video-worker").digest();
+  const suppliedDigest = createHmac("sha256", supplied).update("xiaxiaoji-video-worker").digest();
+  if (!timingSafeEqual(expectedDigest, suppliedDigest)) return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+  const segmentId = (request.params as { segmentId: string }).segmentId;
+  const leaseToken = request.headers["x-video-segment-lease-token"];
+  if (typeof leaseToken !== "string" || leaseToken.length < 32) return reply.code(409).send({ error: "VIDEO_SEGMENT_LEASE_MISMATCH" });
+  const segment = await prisma.videoSegment.findUnique({ where: { id: segmentId }, select: { status: true, leaseToken: true } });
+  if (!segment || segment.status !== "PROCESSING" || !segment.leaseToken) return reply.code(409).send({ error: "VIDEO_SEGMENT_NOT_PROCESSING" });
+  const storedLeaseDigest = createHash("sha256").update(segment.leaseToken).digest();
+  const suppliedLeaseDigest = createHash("sha256").update(leaseToken).digest();
+  if (!timingSafeEqual(storedLeaseDigest, suppliedLeaseDigest)) return reply.code(409).send({ error: "VIDEO_SEGMENT_LEASE_MISMATCH" });
+  await prisma.videoSegment.update({ where: { id: segmentId }, data: { lockedAt: new Date(), leaseExpiresAt: new Date(Date.now() + 15 * 60 * 1000) } });
+  return { segmentId, leaseExtended: true };
 });
 
 app.post("/internal/ai/video/segments/claim", async (request, reply) => {
@@ -1782,7 +1810,7 @@ app.post("/internal/ai/video/segments/claim", async (request, reply) => {
   const claimed = await prisma.$transaction(async (tx) => {
     const expired = await tx.$queryRaw<Array<{ projectId: string }>>`
       UPDATE "VideoSegment"
-      SET "status" = 'FAILED', "failureMessage" = '后台工作进程租约超时，已达到最大尝试次数', "lockedAt" = NULL, "leaseExpiresAt" = NULL
+      SET "status" = 'FAILED', "failureMessage" = '后台工作进程租约超时，已达到最大尝试次数', "lockedAt" = NULL, "leaseExpiresAt" = NULL, "leaseToken" = NULL
       WHERE "status" = 'PROCESSING' AND "leaseExpiresAt" <= NOW() AND "attemptCount" >= 3
       RETURNING "projectId"
     `;
@@ -1823,7 +1851,7 @@ app.post("/internal/ai/video/segments/claim", async (request, reply) => {
     if (!row) return null;
     const updated = await tx.videoSegment.update({
       where: { id: row.id },
-      data: { status: "PROCESSING", failureMessage: null, firstFrameObjectKey: row.previousLastFrameObjectKey, attemptCount: { increment: 1 }, lockedAt: new Date(), leaseExpiresAt: new Date(Date.now() + 15 * 60 * 1000), nextAttemptAt: null },
+      data: { status: "PROCESSING", failureMessage: null, firstFrameObjectKey: row.previousLastFrameObjectKey, attemptCount: { increment: 1 }, lockedAt: new Date(), leaseExpiresAt: new Date(Date.now() + 15 * 60 * 1000), leaseToken: crypto.randomUUID(), nextAttemptAt: null },
       include: {
         project: {
           include: {
