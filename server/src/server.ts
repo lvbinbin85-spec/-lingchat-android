@@ -438,21 +438,27 @@ app.post("/v1/push/devices", { config: { rateLimit: { max: 200, timeWindow: "1 m
   }
   if (claims.sub !== userId) return reply.code(401).send({ error: "INVALID_DEVICE_SESSION" });
   if (claims.sid) {
-    if (!parsed.data.deviceId) return reply.code(400).send({ error: "DEVICE_ID_REQUIRED" });
+    // Older installed clients authenticate with the new session JWT but do not
+    // send deviceId in their FCM registration payload. Resolve it from the
+    // authenticated session so existing installations keep receiving pushes.
     const owner = await prisma.authSession.findFirst({
-      where: { id: claims.sid, userId, deviceId: parsed.data.deviceId, revokedAt: null, expiresAt: { gt: new Date() } },
-      select: { id: true }
+      where: { id: claims.sid, userId, revokedAt: null, expiresAt: { gt: new Date() } },
+      select: { id: true, deviceId: true }
     });
     if (!owner) return reply.code(403).send({ error: "DEVICE_SESSION_MISMATCH" });
+    if (parsed.data.deviceId && parsed.data.deviceId !== owner.deviceId) {
+      return reply.code(403).send({ error: "DEVICE_SESSION_MISMATCH" });
+    }
+    const boundDeviceId = owner.deviceId;
     try {
       await prisma.$transaction(async (tx) => {
         const existingToken = await tx.pushDevice.findUnique({ where: { token: parsed.data.token }, select: { userId: true, deviceId: true } });
-        if (existingToken?.deviceId && existingToken.deviceId !== parsed.data.deviceId) throw new Error("PUSH_TOKEN_BOUND_TO_OTHER_INSTALLATION");
-        await tx.pushDevice.deleteMany({ where: { deviceId: parsed.data.deviceId, token: { not: parsed.data.token } } });
+        if (existingToken?.deviceId && existingToken.deviceId !== boundDeviceId) throw new Error("PUSH_TOKEN_BOUND_TO_OTHER_INSTALLATION");
+        await tx.pushDevice.deleteMany({ where: { deviceId: boundDeviceId, token: { not: parsed.data.token } } });
         await tx.pushDevice.upsert({
           where: { token: parsed.data.token },
-          create: { userId, deviceId: parsed.data.deviceId, token: parsed.data.token, platform: parsed.data.platform },
-          update: { userId, deviceId: parsed.data.deviceId, platform: parsed.data.platform, lastSeenAt: new Date() }
+          create: { userId, deviceId: boundDeviceId, token: parsed.data.token, platform: parsed.data.platform },
+          update: { userId, deviceId: boundDeviceId, platform: parsed.data.platform, lastSeenAt: new Date() }
         });
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
