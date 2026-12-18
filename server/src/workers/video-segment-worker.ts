@@ -65,6 +65,7 @@ async function processOne(): Promise<boolean> {
   const input: VideoSegmentInput = {
     segmentId: segment.id,
     projectId: segment.projectId,
+    userId: segment.project.userId,
     sequence: segment.sequence,
     duration: segment.duration,
     prompt: segment.prompt,
