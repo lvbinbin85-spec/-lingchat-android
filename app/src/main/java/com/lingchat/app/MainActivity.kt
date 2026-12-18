@@ -2120,7 +2120,7 @@ private fun AssistantScreen(session: CloudSession) {
     }
     suspend fun uploadVideoReferenceImage(kind: String, referenceId: String, uri: Uri) {
         referenceUploadMessage = "正在读取参考图…"
-        val mimeType = context.contentResolver.getType(uri)?.lowercase()
+        val mimeType = context.contentResolver.getType(uri)?.lowercase().orEmpty()
         if (mimeType !in setOf("image/jpeg", "image/png", "image/webp")) {
             referenceUploadMessage = "只支持 JPG、PNG、WebP 图片，请选择其他图片。"
             return
