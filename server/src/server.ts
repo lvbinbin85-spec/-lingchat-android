@@ -1629,6 +1629,93 @@ app.get("/v1/ai/video/projects", async (request, reply) => {
   return { projects };
 });
 
+
+app.post("/v1/ai/video/projects/:projectId/queue", { config: { rateLimit: { max: 5, timeWindow: "1 minute" } } }, async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projectId = (request.params as { projectId: string }).projectId;
+  const project = await prisma.videoProject.findFirst({
+    where: { id: projectId, userId },
+    include: {
+      characters: { select: { id: true, imageObjectKey: true } },
+      scenes: { select: { id: true, imageObjectKey: true } },
+      segments: { select: { id: true, status: true } }
+    }
+  });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  if (project.status === "QUEUED" || project.status === "PROCESSING") {
+    return reply.code(409).send({ error: "VIDEO_PROJECT_ALREADY_QUEUED", status: project.status });
+  }
+  if (project.segments.length === 0) return reply.code(409).send({ error: "VIDEO_PROJECT_HAS_NO_SEGMENTS" });
+  const missingCharacters = project.characters.filter((item) => !item.imageObjectKey).length;
+  const missingScenes = project.scenes.filter((item) => !item.imageObjectKey).length;
+  if (missingCharacters || missingScenes) {
+    return reply.code(409).send({
+      error: "VIDEO_REFERENCES_INCOMPLETE",
+      message: "请先完成已添加人物和场景的参考图上传，或删除尚未完成的参考资料。",
+      missingCharacters,
+      missingScenes
+    });
+  }
+  const queued = await prisma.$transaction(async (tx) => {
+    const changed = await tx.videoSegment.updateMany({
+      where: { projectId, status: { in: ["PLANNED", "FAILED"] } },
+      data: { status: "QUEUED", failureMessage: null, providerTaskId: null }
+    });
+    if (changed.count === 0) return 0;
+    await tx.videoProject.update({ where: { id: projectId }, data: { status: "QUEUED" } });
+    return changed.count;
+  });
+  if (queued === 0) return reply.code(409).send({ error: "VIDEO_PROJECT_NOT_QUEUEABLE" });
+  return reply.code(202).send({
+    projectId,
+    status: "QUEUED",
+    queuedSegments: queued,
+    message: "分段任务已写入数据库队列；后台生成工作进程尚未启用，因此当前不会调用视频模型。"
+  });
+});
+
+app.post("/internal/ai/video/segments/claim", async (request, reply) => {
+  const expected = process.env.VIDEO_WORKER_TOKEN ?? "";
+  const supplied = request.headers["x-video-worker-token"];
+  if (expected.length < 32 || typeof supplied !== "string" || supplied.length !== expected.length) {
+    return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+  }
+  const expectedDigest = createHmac("sha256", expected).update("xiaxiaoji-video-worker").digest();
+  const suppliedDigest = createHmac("sha256", supplied).update("xiaxiaoji-video-worker").digest();
+  if (!expectedDigest.equals(suppliedDigest)) return reply.code(401).send({ error: "WORKER_UNAUTHORIZED" });
+
+  const claimed = await prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<Array<{ id: string; projectId: string }>>`
+      SELECT segment."id", segment."projectId"
+      FROM "VideoSegment" AS segment
+      INNER JOIN "VideoProject" AS project ON project."id" = segment."projectId"
+      WHERE segment."status" = 'QUEUED'
+      ORDER BY segment."createdAt" ASC, segment."sequence" ASC
+      FOR UPDATE OF segment SKIP LOCKED
+      LIMIT 1
+    `;
+    const row = rows[0];
+    if (!row) return null;
+    const updated = await tx.videoSegment.update({
+      where: { id: row.id },
+      data: { status: "PROCESSING", failureMessage: null },
+      include: {
+        project: {
+          include: {
+            characters: { select: { id: true, name: true, description: true, imageObjectKey: true } },
+            scenes: { select: { id: true, name: true, description: true, imageObjectKey: true } },
+            segments: { where: { sequence: { lt: 999999 } }, orderBy: { sequence: "asc" }, select: { id: true, sequence: true, status: true, lastFrameObjectKey: true } }
+          }
+        }
+      }
+    });
+    await tx.videoProject.update({ where: { id: row.projectId }, data: { status: "PROCESSING" } });
+    return updated;
+  });
+  return claimed ? { segment: claimed } : { segment: null };
+});
+
 app.get("/v1/ai/video/projects/:projectId", async (request, reply) => {
   const userId = await authenticate(request, reply);
   if (!userId) return;
