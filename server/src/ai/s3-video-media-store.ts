@@ -116,4 +116,46 @@ export class S3VideoMediaStore {
       await rm(directory, { recursive: true, force: true });
     }
   }
+
+  async mergeProjectSegments(input: { userId: string; projectId: string; segmentObjectKeys: string[] }): Promise<string> {
+    if (input.segmentObjectKeys.length < 1 || input.segmentObjectKeys.length > 12) {
+      throw new Error("Video project must contain between 1 and 12 completed segments.");
+    }
+    const directory = await mkdtemp(join(tmpdir(), "xiaxiaoji-project-"));
+    const listPath = join(directory, "segments.ffconcat");
+    const outputPath = join(directory, "final.mp4");
+    const downloaded: string[] = [];
+    let totalBytes = 0;
+    try {
+      for (let index = 0; index < input.segmentObjectKeys.length; index += 1) {
+        const expectedKey = this.outputPrefix(input.userId, input.projectId, index) + "video.mp4";
+        const key = input.segmentObjectKeys[index];
+        if (key !== expectedKey) throw new Error("Video segment order or storage namespace is invalid.");
+        const object = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+        if (!object.Body || object.ContentType !== "video/mp4") throw new Error("A completed segment is missing or is not MP4.");
+        const bytes = Buffer.from(await object.Body.transformToByteArray());
+        totalBytes += bytes.length;
+        if (bytes.length < 1024 || totalBytes > 1024 * 1024 * 1024) throw new Error("Video project segment storage size is invalid.");
+        const localPath = join(directory, "segment-" + index + ".mp4");
+        await writeFile(localPath, bytes, { mode: 0o600 });
+        downloaded.push(localPath);
+      }
+      const manifest = "ffconcat version 1.0\\n" + downloaded.map(path => "file '" + path + "'").join("\\n") + "\\n";
+      await writeFile(listPath, manifest, { mode: 0o600 });
+      await execFileAsync("ffmpeg", [
+        "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", listPath,
+        "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-movflags", "+faststart", "-y", outputPath
+      ], { timeout: 10 * 60 * 1000, maxBuffer: 4 * 1024 * 1024 });
+      const output = await readFile(outputPath);
+      if (output.length < 1024 || output.length > 1024 * 1024 * 1024) throw new Error("Merged video output size is invalid.");
+      const key = "users/" + safeSegment(input.userId) + "/video-projects/" + safeSegment(input.projectId) + "/final.mp4";
+      await this.client.send(new PutObjectCommand({
+        Bucket: this.bucket, Key: key, Body: output, ContentType: "video/mp4",
+        ContentLength: output.length, Metadata: { projectid: safeSegment(input.projectId) }
+      }));
+      return key;
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
 }
