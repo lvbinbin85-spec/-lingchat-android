@@ -13,6 +13,7 @@ import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from 
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AccessToken } from "livekit-server-sdk";
 import { buildVideoSegmentPlan } from "./ai/video-project-planning.js";
+import { S3VideoMediaStore } from "./ai/s3-video-media-store.js";
 
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? "0.0.0.0";
@@ -1752,9 +1753,19 @@ app.post("/internal/ai/video/segments/:segmentId/result", async (request, reply)
     });
     await prisma.videoProject.update({
       where: { id: segment.projectId },
-      data: { status: remaining === 0 ? "COMPLETED" : "PROCESSING" }
+      data: { status: remaining === 0 ? "ASSEMBLING" : "PROCESSING" }
     });
-    return { segmentId, status: "COMPLETED", remainingSegments: remaining };
+    let projectStatus = remaining === 0 ? "ASSEMBLING" : "PROCESSING";
+    if (remaining === 0) {
+      try {
+        const assembled = await assembleVideoProject(segment.projectId, segment.project.userId);
+        projectStatus = assembled.status;
+      } catch (error) {
+        request.log.error({ errorName: error instanceof Error ? error.name : "UnknownError" }, "Video project assembly failed");
+        projectStatus = "ASSEMBLY_FAILED";
+      }
+    }
+    return { segmentId, status: "COMPLETED", remainingSegments: remaining, projectStatus };
   }
 
   const willRetry = segment.attemptCount < 3;
@@ -1869,6 +1880,64 @@ app.post("/internal/ai/video/segments/claim", async (request, reply) => {
     return updated;
   });
   return claimed ? { segment: claimed } : { segment: null };
+});
+
+async function assembleVideoProject(projectId: string, userId: string): Promise<{ status: string; videoObjectKey?: string }> {
+  const project = await prisma.videoProject.findFirst({
+    where: { id: projectId, userId },
+    include: { segments: { orderBy: { sequence: "asc" }, select: { sequence: true, status: true, videoObjectKey: true } } }
+  });
+  if (!project) throw new Error("VIDEO_PROJECT_NOT_FOUND");
+  if (project.segments.length === 0 || project.segments.some(segment => segment.status !== "COMPLETED" || !segment.videoObjectKey)) {
+    throw new Error("VIDEO_PROJECT_SEGMENTS_INCOMPLETE");
+  }
+  const lock = await prisma.videoProject.updateMany({
+    where: { id: projectId, userId, status: "ASSEMBLING" },
+    data: { status: "MERGING" }
+  });
+  if (lock.count !== 1) return { status: project.status };
+  try {
+    const store = new S3VideoMediaStore();
+    const videoObjectKey = await store.mergeProjectSegments({
+      userId,
+      projectId,
+      segmentObjectKeys: project.segments.map(segment => segment.videoObjectKey as string)
+    });
+    await prisma.videoProject.update({ where: { id: projectId }, data: { status: "COMPLETED" } });
+    return { status: "COMPLETED", videoObjectKey };
+  } catch (error) {
+    await prisma.videoProject.update({ where: { id: projectId }, data: { status: "ASSEMBLY_FAILED" } });
+    throw error;
+  }
+}
+
+app.post("/v1/ai/video/projects/:projectId/assemble", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projectId = (request.params as { projectId: string }).projectId;
+  const project = await prisma.videoProject.findFirst({ where: { id: projectId, userId }, select: { id: true, status: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  if (project.status !== "ASSEMBLY_FAILED") return reply.code(409).send({ error: "VIDEO_PROJECT_NOT_RETRYABLE", status: project.status });
+  await prisma.videoProject.update({ where: { id: projectId }, data: { status: "ASSEMBLING" } });
+  try {
+    const result = await assembleVideoProject(projectId, userId);
+    return { projectId, ...result };
+  } catch (error) {
+    request.log.error({ errorName: error instanceof Error ? error.name : "UnknownError" }, "Video project assembly retry failed");
+    return reply.code(503).send({ error: "VIDEO_PROJECT_ASSEMBLY_FAILED", message: "视频片段已生成，但合并暂时失败，请稍后重试。" });
+  }
+});
+
+app.get("/v1/ai/video/projects/:projectId/video-url", async (request, reply) => {
+  const userId = await authenticate(request, reply);
+  if (!userId) return;
+  const projectId = (request.params as { projectId: string }).projectId;
+  const project = await prisma.videoProject.findFirst({ where: { id: projectId, userId }, select: { id: true, status: true } });
+  if (!project) return reply.code(404).send({ error: "VIDEO_PROJECT_NOT_FOUND" });
+  if (project.status !== "COMPLETED") return reply.code(409).send({ error: "VIDEO_PROJECT_NOT_READY", status: project.status });
+  const key = "users/" + userId + "/video-projects/" + projectId + "/final.mp4";
+  const url = await new S3VideoMediaStore().createReadUrl(key, userId, projectId, 300);
+  return { url, expiresIn: 300, contentType: "video/mp4" };
 });
 
 app.get("/v1/ai/video/projects/:projectId", async (request, reply) => {
